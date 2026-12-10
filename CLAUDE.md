@@ -68,9 +68,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `series_key` and `group_*` fields; `?series=<key>` lists its seasons (sort `season`).
 - Search (`q`): words of 3+ letters match anywhere, shorter words and numbers only whole words; apostrophes
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
+- A scan also reads quality and edition from the folder it starts in and the folders above it (`scanner.folder_tags`:
+  `\\saxonnuc\jk8tba\1080p TrueHD` -> 1080p, TrueHD) for entries whose own names do not say; a 3D or TrueHD
+  folder also wins over WebRip.
 - Scan imports store `scan_path`, `scan_name`, `scan_file` and `scanned_at` (what was found on disk), shown
   under "Found by folder scan" in the title window for troubleshooting.
-- Organize (`/api/organize`, `#/organize`): groups by TMDB franchise (`titles.tmdb_collection*`, filled by the
+- Organize (`/api/organize`, `#/organize`, a card on Extra tools, not in the sidebar): groups by TMDB franchise (`titles.tmdb_collection*`, filled by the
   look-up job; "X Prequel Collection" joins "X Collection"), `items.collection`, series key, and for titles TMDB
   does not know, `organize.name_key()` ("Rocky II" -> "rocky"). Only hdd drives; 3D, TrueHD and UHD (2160p) copies are
   left out entirely (`SPECIAL_SQL`: the user keeps them in their own places); a film already on the target in

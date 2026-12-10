@@ -22,8 +22,8 @@ SKIP_DIRS = {"$recycle.bin", "system volume information", "recycler", "$windows.
 
 QUALITY_RX = [("2160p", r"2160p|\b4k\b|\buhd\b"), ("1080p", r"1080p"), ("1080i", r"1080i"),
               ("720p", r"720p"), ("480p", r"480p|\bdvdrip\b|\bxvid\b|\bdivx\b"), ("576p", r"576p")]
-REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half-?sbs)\b"), ("3D-FULLSBS", r"\b(f-?sbs|full-?sbs)\b"),
-             ("3D-HALFOU", r"\b(h-?ou|half-?ou|half-?tab)\b"), ("3D-OVERUNDER", r"\b(ou|tab|over-?under)\b"),
+REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half[ -]?sbs)\b"), ("3D-FULLSBS", r"\b(f-?sbs|full[ -]?sbs)\b"),
+             ("3D-HALFOU", r"\b(h-?ou|half[ -]?ou|half[ -]?tab)\b"), ("3D-OVERUNDER", r"\b(ou|tab|over-?under)\b"),
              ("TrueHD", r"truehd"),
              ("WebRip", r"\bweb[ ._-]?(rip|dl|hd)\b|\bwebr\b")]
 # Any web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is catalogued as WebRip and named "WebR" by the renamer.
@@ -293,11 +293,41 @@ def _listdir(path):
         raise ValueError(f"Cannot read {path}: {e.strerror or e}")
 
 
+SPECIAL_REMARK_RX = re.compile(r"^(3D|TrueHD)", re.I)
+
+
+def folder_tags(path):
+    """Quality and edition written on the folders a scan starts in: "\\\\saxonnuc\\jk8tba\\1080p TrueHD" -> 1080p, TrueHD.
+    The nearest folder wins; the drive or share itself is not read."""
+    rest = os.path.splitdrive(path)[1]
+    quality = remark = None
+    for part in reversed([p for p in re.split(r"[\\/]+", rest) if p]):
+        info = parse_name(part)
+        quality = quality or info["quality"]
+        remark = remark or info["remark"]
+    return quality, remark
+
+
+def _inherit(entries, quality, remark):
+    """Fill what an entry's own names do not say from the folder tags. A 3D or TrueHD folder also wins over
+    WebRip: you keep those copies there on purpose."""
+    for e in entries:
+        e["quality"] = e["quality"] or quality
+        if remark and (not e["remark"] or (e["remark"] == "WebRip" and SPECIAL_REMARK_RX.match(remark))):
+            e["remark"] = remark
+    return entries
+
+
 def scan(path):
     """Detect the titles in a folder. Returns a list of entries (nothing is written)."""
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
+    path_out, entries = _scan(path)
+    return path_out, _inherit(entries, *folder_tags(path))
+
+
+def _scan(path):
     root_name = os.path.basename(path.rstrip("\\/")) or path
     if looks_like_series(path, root_name, nested=False):
         return path, series_entries(path, root_name)
