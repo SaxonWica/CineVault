@@ -654,6 +654,7 @@ async function renderLibrary(container = view, params = parseHash().params, opts
     </tr>`;
   };
 
+  state.sheetRow = mode === "table" ? rowHtml : null;
   if (mode === "table") {
     let openTimer = null;
     body.addEventListener("click", e => {
@@ -1232,56 +1233,117 @@ function browseFolders(start, onPick) {
 
 /* ---------------------------------------------------------------- server update / restart */
 
+// "3 hours", "2 days" ... for a duration in milliseconds.
+function humanSpan(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "less than a minute";
+  if (m < 60) return `${m} minute${m === 1 ? "" : "s"}`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} hour${h === 1 ? "" : "s"}`;
+  const d = Math.round(h / 24);
+  if (d < 45) return `${d} day${d === 1 ? "" : "s"}`;
+  const mo = Math.round(d / 30);
+  if (mo < 12) return `${mo} month${mo === 1 ? "" : "s"}`;
+  const y = Math.round(d / 365);
+  return `${y} year${y === 1 ? "" : "s"}`;
+}
+
+// "today, 14:32" / "yesterday, 09:10" / "3 days ago" next to a full date.
+function friendlyDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso), now = new Date();
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((day(now) - day(d)) / 86400000);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const date = d.toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
+  if (diffDays === 0) return `today at ${time}`;
+  if (diffDays === 1) return `yesterday at ${time}`;
+  if (diffDays < 7) return `${date} (${diffDays} days ago)`;
+  return date;
+}
+
 async function setupServerPanel() {
-  const info = $("#serverInfo"), out = $("#srvOutput");
+  const info = $("#serverInfo"), out = $("#srvOutput"), prog = $("#srvProgress");
   const btns = [$("#srvUpdate"), $("#srvRestart")];
   let sys;
   try { sys = await api("/api/system"); } catch (e) { info.textContent = e.message; return; }
-  const when = d => d ? new Date(d).toLocaleString() : "";
   info.innerHTML = sys.git
-    ? `Version <b>${esc(sys.commit)}</b> on ${esc(sys.branch)} · ${esc(when(sys.date))}<br><span class="faint">${esc(sys.subject)} · running since ${esc(when(sys.started))} · Python ${esc(sys.python)}</span>`
+    ? `<div class="ver-line"><b>CineVault ${sys.build ? `build ${sys.build}` : esc(sys.commit)}</b>
+         <span class="muted">· updated ${esc(friendlyDate(sys.date))}</span></div>
+       <div class="ver-sub">Latest change: ${esc(sys.subject)}</div>
+       <div class="ver-sub faint">Server running for ${esc(humanSpan(Date.now() - new Date(sys.started)))}
+         · Python ${esc(sys.python)} · <span title="git commit on branch ${esc(sys.branch)}">${esc(sys.commit)}</span></div>`
     : `<span class="over-note">Not a git checkout: updating is unavailable.</span> <span class="faint">${esc(sys.error || "")}</span>`;
   $("#srvUpdate").disabled = !sys.git;
   if (!sys.supervised) {
     btns.forEach(b => { b.title = "Start CineVault with “py app.py” so it can restart itself"; });
     $("#srvRestart").disabled = true;
   }
-  const show = text => { out.hidden = false; out.textContent = text; };
+  const enable = () => btns.forEach(b => b.disabled = (b.id === "srvRestart" && !sys.supervised) || (b.id === "srvUpdate" && !sys.git));
 
-  // Wait for the new server process to answer, then reload the page so the browser gets the new version.
+  // progress bar + step label + optional "what's new" list and technical details
+  const setProgress = (pct, label, cls = "") => {
+    prog.hidden = false;
+    prog.className = `srv-progress ${cls}`;
+    prog.innerHTML = `<div class="srv-step"><span>${esc(label)}</span><b>${Math.round(pct)}%</b></div>
+      <div class="bar progress"><i style="width:${Math.max(2, pct).toFixed(1)}%"></i></div>`;
+  };
+  const showResult = (r) => {
+    const items = (r.changes || []).map(c => `<li>${esc(c)}</li>`).join("");
+    out.hidden = !items && !r.output;
+    out.innerHTML = (items ? `<div class="srv-new"><b>New in this update</b><ul>${items}</ul></div>` : "")
+      + (r.output ? `<details ${r.ok === false ? "open" : ""}><summary>Technical details</summary><pre class="srv-output">${esc(r.output)}</pre></details>` : "");
+  };
+
+  // After a restart: creep the bar from 85% toward 99% until the new server answers, then reload.
   const waitForRestart = () => {
     const t0 = Date.now();
     const poll = async () => {
+      const secs = (Date.now() - t0) / 1000;
+      setProgress(85 + 14 * (1 - Math.exp(-secs / 6)), "Restarting the server");
       try {
         const now = await api("/api/system");
-        if (now.started !== sys.started) { toast(`Server restarted · version ${now.commit || ""}`, "ok"); setTimeout(() => location.reload(), 600); return; }
+        if (now.started !== sys.started) {
+          setProgress(100, `Done · now running build ${now.build || now.commit || ""}`, "ok");
+          toast("Server updated and restarted", "ok");
+          setTimeout(() => location.reload(), 1200);
+          return;
+        }
       } catch (e) { /* still restarting */ }
-      if (Date.now() - t0 > 90000) { show(out.textContent + "\n\nThe server has not come back after 90 seconds. Check the computer it runs on."); btns.forEach(b => b.disabled = false); return; }
-      setTimeout(poll, 1500);
+      if (secs > 90) { setProgress(100, "The server has not come back after 90 seconds. Check the computer it runs on.", "err"); enable(); return; }
+      setTimeout(poll, 1000);
     };
-    setTimeout(poll, 2000);
+    setTimeout(poll, 1500);
+  };
+
+  const followUpdate = async () => {
+    let r;
+    try { r = await api("/api/system/update"); } catch (e) { setTimeout(followUpdate, 1000); return; }
+    setProgress(r.percent || 0, r.label || "Updating", r.done && r.ok === false ? "err" : (r.done && !r.restarting ? "ok" : ""));
+    if (!r.done) { setTimeout(followUpdate, 400); return; }
+    showResult(r);
+    if (r.ok === false) { toast("Update failed. See the details below.", "err"); enable(); return; }
+    if (!r.updated) { toast("CineVault is up to date", "ok"); enable(); return; }
+    if (r.restarting) waitForRestart();
   };
 
   $("#srvUpdate").onclick = async () => {
     btns.forEach(b => b.disabled = true);
-    show("Getting the latest version…");
-    try {
-      const r = await api("/api/system/update", { method: "POST" });
-      let text = r.output || "";
-      if (r.changes) text = `New in this update:\n${r.changes}\n\n${text}`;
-      if (!r.ok) { show(text); toast("Update failed. See the details below.", "err"); btns.forEach(b => b.disabled = false); return; }
-      if (!r.updated) { show(text + "\n\nAlready up to date."); toast("CineVault is up to date", "ok"); btns.forEach(b => b.disabled = !sys.supervised && b.id === "srvRestart"); return; }
-      if (!r.restarting) { show(text + "\n\nUpdated. Restart CineVault by hand to use the new version."); return; }
-      show(text + "\n\nRestarting…");
-      waitForRestart();
-    } catch (e) { show(e.message); toast(e.message, "err"); btns.forEach(b => b.disabled = false); }
+    out.hidden = true;
+    setProgress(0, "Starting the update");
+    try { await api("/api/system/update", { method: "POST" }); followUpdate(); }
+    catch (e) { setProgress(100, e.message, "err"); toast(e.message, "err"); enable(); }
   };
   $("#srvRestart").onclick = async () => {
     if (!confirm("Restart the CineVault server now?")) return;
     btns.forEach(b => b.disabled = true);
-    try { await api("/api/system/restart", { method: "POST" }); show("Restarting…"); waitForRestart(); }
-    catch (e) { show(e.message); toast(e.message, "err"); btns.forEach(b => b.disabled = false); }
+    out.hidden = true;
+    try { await api("/api/system/restart", { method: "POST" }); waitForRestart(); }
+    catch (e) { setProgress(100, e.message, "err"); toast(e.message, "err"); enable(); }
   };
+
+  // An update already running (page reloaded mid-way): keep following it.
+  try { const r = await api("/api/system/update"); if (r.running) { btns.forEach(b => b.disabled = true); followUpdate(); } } catch (e) { /* ignore */ }
 }
 
 /* ---------------------------------------------------------------- settings */
@@ -1361,9 +1423,10 @@ async function renderSettings() {
         <button class="btn primary" id="srvUpdate">Update and restart server</button>
         <button class="btn" id="srvRestart">Restart server</button>
       </div>
-      <p class="faint" style="margin-top:8px">Update gets the latest version from GitHub (<code>git pull</code>), installs any new libraries, and restarts CineVault if anything changed.
+      <p class="faint" style="margin-top:8px">Update downloads the latest version from GitHub, installs any new libraries, and restarts CineVault if anything changed.
         A running movie-info fetch stops on restart; start it again afterwards. Your catalogue is not touched.</p>
-      <pre id="srvOutput" class="srv-output" hidden></pre>
+      <div id="srvProgress" class="srv-progress" hidden></div>
+      <div id="srvOutput" hidden></div>
     </div>
 
     <div class="card-panel">
@@ -1474,9 +1537,38 @@ function modal(html, { narrow = false, onClose } = {}) {
 
 /* ---------------------------------------------------------------- item detail */
 
+// A title's detail (from /api/items/<id>) in the shape the list views use.
+function listShape(it) {
+  const meta = it.meta || {};
+  return { ...it, imdb_title: meta.title, imdb_rating: meta.imdb_rating, rt_rating: meta.rt_rating,
+           genre: meta.genre, director: meta.director, runtime: meta.runtime, metascore: meta.metascore,
+           other_copies: (it.copies || []).length };
+}
+
+// Redraw a title's tile or table row in the current page after it changed in its window.
+function refreshItemInView(it) {
+  const els = $$(`[data-id="${it.id}"]`, view);
+  let handled = 0;
+  for (const el of els) {
+    const tmp = document.createElement(el.tagName === "TR" ? "tbody" : "div");
+    if (el.classList.contains("card")) tmp.innerHTML = cardHtml(listShape(it));
+    else if (el.tagName === "TR" && state.sheetRow && el.closest(".sheet")) tmp.innerHTML = state.sheetRow(listShape(it));
+    else continue;
+    el.replaceWith(tmp.firstElementChild);
+    handled++;
+  }
+  if (els.length && !handled) route();   // other lists (duplicates, drive tables): just draw the page again
+}
+
+let itemModal = null;
+
 async function openItem(id) {
+  if (itemModal) itemModal.close();   // opening another copy: close (and apply) the current one first
   $("#modalRoot").innerHTML = "";
-  const m = modal(`<div class="loading">Loading…</div>`);
+  const m = modal(`<div class="loading">Loading…</div>`, {
+    onClose: () => { if (itemModal === m) itemModal = null; if (m.changed) refreshItemInView(m.changed); },
+  });
+  itemModal = m;
   let item;
   try { item = await api(`/api/items/${id}`); }
   catch (e) { m.set(`<div class="modal-body">${esc(e.message)}</div>`); return; }
@@ -1484,6 +1576,8 @@ async function openItem(id) {
 }
 
 function renderItem(m, it) {
+  if (m.shown) m.changed = it;
+  m.shown = true;
   const meta = it.meta;
   const poster = it.poster;
   const card = { ...it, poster, imdb_title: meta?.title };

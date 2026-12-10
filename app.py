@@ -3,6 +3,7 @@
 Run:  python app.py   then open http://127.0.0.1:5000
 """
 import io
+import re
 import os
 import subprocess
 import sys
@@ -901,6 +902,14 @@ def export_xlsx():
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
+@app.after_request
+def no_api_cache(resp):
+    # The catalogue changes all the time: never let a browser reuse an old API answer.
+    if request.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.errorhandler(400)
 @app.errorhandler(403)
 @app.errorhandler(404)
@@ -946,6 +955,8 @@ def version_info():
         commit, date, subject = (out.split("\t") + ["", "", ""])[:3]
         info.update(commit=commit, date=date, subject=subject)
         info["branch"] = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=15)[1]
+        code, count = run_cmd(["git", "rev-list", "--count", "HEAD"], timeout=15)
+        info["build"] = int(count) if code == 0 and count.isdigit() else None
     else:
         info["error"] = out
     return info
@@ -961,34 +972,121 @@ def system_info():
     return jsonify(version_info())
 
 
+# The update runs in a background thread; the page polls GET /api/system/update for its progress.
+UPDATE = {"running": False}
+UPDATE_LOCK = threading.Lock()
+GIT_PROGRESS_RX = re.compile(r"(Counting|Compressing|Receiving|Resolving) (?:objects|deltas):\s+(\d+)%")
+
+
+def _update_state(**kw):
+    with UPDATE_LOCK:
+        UPDATE.update(kw)
+
+
+def _git_fetch_with_progress(log):
+    """git fetch --progress, turning git's percentages into 10..60 % of the update."""
+    weights = {"Counting": (0, 5), "Compressing": (5, 10), "Receiving": (10, 45), "Resolving": (45, 50)}
+    try:
+        proc = subprocess.Popen(["git", "fetch", "--progress"], cwd=APP_DIR, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    except FileNotFoundError:
+        return 127, "git was not found. Is it installed and on the PATH?"
+    out, buf = [], b""
+    while True:
+        chunk = proc.stdout.read(64)
+        if not chunk:
+            break
+        buf += chunk
+        parts = re.split(rb"[\r\n]", buf)
+        buf = parts.pop()
+        for raw in parts:
+            line = raw.decode("utf-8", "replace").strip()
+            m = GIT_PROGRESS_RX.search(line)
+            if m:
+                lo, hi = weights[m.group(1)]
+                _update_state(percent=10 + lo + (hi - lo) * int(m.group(2)) / 100)
+            elif line:
+                out.append(line)
+    if buf.strip():
+        out.append(buf.decode("utf-8", "replace").strip())
+    try:
+        code = proc.wait(timeout=180)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return 124, "git fetch did not finish within 3 minutes."
+    return code, "\n".join(out)
+
+
+def _run_update():
+    log = []
+
+    def fail(msg, **kw):
+        _update_state(running=False, done=True, ok=False, label=msg, output="\n\n".join(log), **kw)
+
+    try:
+        _update_state(step="check", label="Checking the current version", percent=3)
+        code, before = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)
+        if code:
+            return fail(f"This copy of CineVault is not a git checkout, so it cannot update itself. {before}")
+
+        _update_state(step="download", label="Downloading the latest version from GitHub", percent=10)
+        code, out = _git_fetch_with_progress(log)
+        log.append(f"$ git fetch\n{out}".strip())
+        if code:
+            return fail("Downloading the update failed. See the details.")
+
+        _update_state(step="apply", label="Applying the update", percent=62)
+        code, out = run_cmd(["git", "merge", "--ff-only", "@{u}"], timeout=60)
+        log.append(f"$ git merge --ff-only\n{out}")
+        if code:
+            return fail("The update could not be applied (local changes on this computer?). See the details.")
+        after = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)[1]
+        if after == before:
+            return _update_state(running=False, done=True, ok=True, updated=False, percent=100,
+                                 label="CineVault is already up to date", output="\n\n".join(log))
+
+        changes = run_cmd(["git", "log", "--format=%s", f"{before}..{after}"], timeout=15)[1]
+        changed_files = run_cmd(["git", "diff", "--name-only", before, after], timeout=15)[1].split()
+        _update_state(changes=[c for c in changes.splitlines() if c.strip()], updated=True, percent=70)
+        if "requirements.txt" in changed_files:
+            _update_state(step="install", label="Installing new libraries", percent=72)
+            pip = [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"]
+            if sys.prefix == sys.base_prefix:     # not a virtual environment: install for this user
+                pip.insert(4, "--user")
+            code, out = run_cmd(pip, timeout=600)
+            log.append(f"$ {' '.join(pip[1:])}\n{out}")
+            if code:
+                return fail("Installing the new libraries failed, so the server was not restarted.")
+
+        if SUPERVISED:
+            _update_state(running=False, done=True, ok=True, restarting=True, step="restart", percent=85,
+                          label="Restarting the server", output="\n\n".join(log))
+            schedule_restart()
+        else:
+            _update_state(running=False, done=True, ok=True, restarting=False, percent=100,
+                          label="Updated. Restart CineVault by hand to use the new version.", output="\n\n".join(log))
+    except Exception as e:     # never leave the page waiting on a dead thread
+        fail(f"The update stopped with an error: {e}")
+
+
+@app.get("/api/system/update")
+def system_update_status():
+    with UPDATE_LOCK:
+        return jsonify(dict(UPDATE))
+
+
 @app.post("/api/system/update")
 def system_update():
-    """git pull; install requirements if they changed; restart when the code changed."""
+    """Start the update: git fetch + fast-forward, install requirements if they changed, restart."""
     local_only("Updating the server")
-    code, before = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)
-    if code:
-        abort(400, f"This copy of CineVault is not a git checkout, so it cannot update itself. {before}")
-    code, out = run_cmd(["git", "pull", "--ff-only"], timeout=180)
-    log = [f"$ git pull --ff-only\n{out}"]
-    if code:
-        return jsonify({"ok": False, "updated": False, "restarting": False, "output": "\n\n".join(log)})
-    after = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)[1]
-    if after == before:
-        return jsonify({"ok": True, "updated": False, "restarting": False, "output": "\n\n".join(log)})
-    changes = run_cmd(["git", "log", "--format=%h %s", f"{before}..{after}"], timeout=15)[1]
-    changed_files = run_cmd(["git", "diff", "--name-only", before, after], timeout=15)[1].split()
-    if "requirements.txt" in changed_files:
-        pip = [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"]
-        if sys.prefix == sys.base_prefix:     # not a virtual environment: install for this user
-            pip.insert(4, "--user")
-        code, out = run_cmd(pip, timeout=600)
-        log.append(f"$ {' '.join(pip[1:])}\n{out}")
-        if code:
-            return jsonify({"ok": False, "updated": True, "restarting": False, "changes": changes,
-                            "output": "\n\n".join(log) + "\n\nInstalling the new libraries failed, so the server was not restarted."})
-    if SUPERVISED:
-        schedule_restart()
-    return jsonify({"ok": True, "updated": True, "restarting": SUPERVISED, "changes": changes, "output": "\n\n".join(log)})
+    with UPDATE_LOCK:
+        if UPDATE.get("running"):
+            abort(409, "An update is already running.")
+        UPDATE.clear()
+        UPDATE.update(running=True, done=False, ok=None, updated=False, restarting=False, changes=[],
+                      step="check", label="Starting the update", percent=0, output="")
+    threading.Thread(target=_run_update, daemon=True).start()
+    return system_update_status()
 
 
 @app.post("/api/system/restart")

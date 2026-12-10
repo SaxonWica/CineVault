@@ -400,6 +400,19 @@ input[type=file] { color: var(--muted); }
 .srv-output { margin-top: 12px; max-height: 300px; overflow: auto; background: var(--bg, #0d0f14); border: 1px solid var(--line);
   border-radius: 8px; padding: 10px 12px; font-size: 12px; white-space: pre-wrap; color: var(--muted); }
 
+.ver-line { font-size: 15px; color: var(--text); }
+.ver-sub { margin-top: 3px; }
+.srv-progress { margin-top: 14px; max-width: 560px; }
+.srv-step { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--muted); }
+.srv-step b { color: var(--text); font-variant-numeric: tabular-nums; }
+.srv-progress .bar > i { transition: width .35s ease; }
+.srv-progress.ok .bar > i { background: #5cc98a; }
+.srv-progress.err .bar > i { background: var(--danger); }
+.srv-progress.err .srv-step span { color: var(--danger); }
+#srvOutput { margin-top: 12px; }
+.srv-new ul { margin: 6px 0 10px 18px; color: var(--muted); line-height: 1.6; }
+#srvOutput summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+
 /* rescan */
 .chip.status-new { background: rgba(80, 200, 120, .15); color: #6fd99a; }
 .chip.status-missing { background: rgba(240, 90, 90, .15); color: #f08a8a; }
