@@ -6,6 +6,18 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $("#view");
 
 const KIND_LABEL = { movie: "Movie", series: "Series", short: "Short", documentary: "Documentary", music: "Music", other: "Other" };
+// The film's language as the collection writes it ("KR" after the year), same list as scanner.LANG_CODES.
+const LANG_NAMES = { KR: "Korean", CN: "Chinese", HK: "Cantonese", TW: "Taiwanese", JP: "Japanese", ID: "Indonesian",
+  TH: "Thai", PH: "Filipino", VN: "Vietnamese", MY: "Malay", IN: "Indian", HI: "Hindi", FR: "French", IT: "Italian",
+  ITA: "Italian", DE: "German", SP: "Spanish", ES: "Spanish", PT: "Portuguese", BR: "Portuguese", NL: "Dutch",
+  DN: "Danish", DK: "Danish", SW: "Swedish", SE: "Swedish", NO: "Norwegian", FI: "Finnish", RU: "Russian",
+  PL: "Polish", TR: "Turkish", AR: "Arabic", IR: "Persian", GR: "Greek", HU: "Hungarian", CZ: "Czech",
+  IS: "Icelandic", EN: "English" };
+const langName = code => code ? (LANG_NAMES[String(code).toUpperCase()] || code) : "";
+// Subtitles as the catalogue writes them: "EN", "EN, ID", or NoSub (searched for, none exist).
+const isNoSub = v => /^no ?subs?$/i.test(String(v || "").trim());
+const subsHtml = v => !v ? "" : isNoSub(v) ? `<span class="chip warn" title="Searched for subtitles: none available">NoSub</span>` : esc(v);
+const langHtml = v => v ? `<span title="${esc(langName(v))}">${esc(v)}</span>` : "";
 const META_LABEL = { pending: "Not fetched", matched: "Matched", suspect: "Doubtful match", not_found: "No match", ignored: "Ignored" };
 
 const state = { facets: null, drives: [], settings: null };
@@ -97,6 +109,8 @@ function posterHtml(it, { tags = true, lazy = true } = {}) {
   if (tags) {
     const x = [];
     if (it.remark && it.remark.startsWith("3D") && !it.film_copies) x.push(`<span>3D</span>`);
+    if (it.audio && it.audio.toUpperCase() !== "EN") x.push(`<span class="lang" title="${esc(langName(it.audio))}">${esc(it.audio)}</span>`);
+    if (isNoSub(it.subtitle)) x.push(`<span class="nosub" title="No subtitles available">NoSub</span>`);
     if (it.series_key) x.push(`<span class="copies" title="${it.group_count} entries">${it.group_count}</span>`);
     else if (it.other_copies && !it.film_copies) x.push(`<span class="copies" title="You have ${it.other_copies} other cop${it.other_copies > 1 ? "ies" : "y"}">×${it.other_copies + 1}</span>`);
     const q = it.film_copies ? filmVersions(it).join(" · ") : !it.series_key && it.quality;
@@ -557,7 +571,8 @@ const SHEET_COLS = [
   { f: "container", label: "Type", sort: "container", edit: "text", show: it => esc(it.container ?? "") },
   { f: "remark", label: "Edition", sort: "remark", edit: "text", show: it => chip3d(it.remark) },
   { f: "size_bytes", label: "Size", sort: "size", cls: "num", show: it => fmtBytes(it.size_bytes) },
-  { f: "subtitle", label: "Subs", sort: "subtitle", edit: "text", show: it => esc(it.subtitle ?? "") },
+  { f: "audio", label: "Lang", sort: "audio", edit: "text", show: it => langHtml(it.audio) },
+  { f: "subtitle", label: "Subs", sort: "subtitle", edit: "text", show: it => subsHtml(it.subtitle) },
   { f: "collection", label: "Collection", sort: "collection", edit: "text", show: it => esc(it.collection ?? "") },
   { f: "action_plan", label: "Action plan", sort: "action_plan", edit: "text", show: it => it.action_plan ? `<span class="chip warn">${esc(it.action_plan)}</span>` : "" },
   { f: "imdb_rating", label: "IMDb", sort: "imdb", cls: "num", show: it => it.imdb_rating != null ? `<span class="rate imdb">${it.imdb_rating.toFixed(1)}</span>` : "" },
@@ -601,6 +616,8 @@ async function renderLibrary(container = view, params = parseHash().params, opts
       ${sel("decade", "Any decade", decades)}
       ${sel("min_imdb", "Any IMDb", [["8", "IMDb 8+"], ["7", "IMDb 7+"], ["6", "IMDb 6+"], ["5", "IMDb 5+"]])}
       ${sel("min_rt", "Any RT", [["90", "RT 90%+"], ["75", "RT 75%+"], ["60", "RT 60%+ (fresh)"]])}
+      ${facets.audios?.length ? sel("audio", "Any language", facets.audios.map(a => [a, `${a} · ${langName(a)}`])) : ""}
+      ${sel("subtitle", "Any subtitles", pairs(facets.subtitles || []))}
       ${sel("meta", "Any info status", Object.entries(META_LABEL))}
       ${sel("has_action", "Any action plan", [["1", "Has an action plan"]])}
       <span class="spacer"></span>
@@ -1039,6 +1056,8 @@ async function renderTools(parts, params) {
       <a class="tool-card" href="${t.href || `#/tools/${t.id}`}"><div class="tool-icon">${t.icon}</div>
         <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
 }
+
+const DRIVE_TAG = "CineVault-drive.json";
 
 let lastSubCheck = null;   // the subtitle check's result, kept while you move around the app
 
@@ -1784,7 +1803,8 @@ function renderScanConfirm(scan, drives, facets) {
   scan.entries.forEach(e => { if (e.status) counts[e.status]++; });
   view.innerHTML = `
     <div class="page-head"><div><h1>${isRescan ? `Rescan ${esc(scan.drive)}` : "Confirm scanned titles"}</h1>
-      <div class="sub">${scan.entries.length} found in <b>${esc(scan.path)}</b>${scan.volume_label ? ` (disk name ${esc(scan.volume_label)})` : ""} · ${fmtBytes(scan.total_bytes)}</div>
+      <div class="sub">${scan.entries.length} found in <b>${esc(scan.path)}</b>${scan.volume_label ? ` (disk name ${esc(scan.volume_label)})` : ""} · ${fmtBytes(scan.total_bytes)}
+        ${scan.disk_tag?.drive ? ` · <span class="chip status-new" title="Found ${esc(DRIVE_TAG)} at ${esc(scan.disk_root)}">Recognised as ${esc(scan.disk_tag.drive)}</span>` : ""}</div>
       ${isRescan ? `<div class="chips" style="margin-top:8px">
           <span class="chip status-new">${counts.new} new</span><span class="chip warn">${counts.changed} changed</span>
           <span class="chip">${counts.same} unchanged</span><a href="#" class="chip status-missing" id="toMissing" title="Show them">${missing.length} no longer on the drive</a></div>
@@ -1796,13 +1816,15 @@ function renderScanConfirm(scan, drives, facets) {
         <input type="text" id="confDrive" list="confDrives" placeholder="Drive label" style="width:200px" value="${esc(scan.drive)}" ${isRescan ? "readonly" : ""}>
         <datalist id="confDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>
       <div id="driveInfo" class="muted"></div>
+      <label class="inline mark-disk" title="A small hidden file with this drive's id, so later scans and Open folder recognise the disk whatever its letter">
+        <input type="checkbox" id="markDisk"> <span id="markDiskText"></span></label>
       <span style="flex:1"></span>
       <button class="btn small" data-tick="all">Tick all</button>
       <button class="btn small" data-tick="none">Untick all</button>
       ${isRescan ? "" : `<button class="btn small" data-tick="new" title="Untick titles you already have anywhere">Only titles not in the catalogue</button>`}
     </div>
     <div class="table-wrap sheet scan-table"><table>
-      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Edition</th><th>Quality</th><th>Season</th><th>Episodes</th><th>Size</th><th>${isRescan ? "Status" : "Already in catalogue"}</th>
+      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Edition</th><th>Quality</th><th title="Film language, from the code after the year (KR, CN, JP...)">Lang</th><th title="EN: English subtitles found inside the video or next to it. NoSub: written in the folder name">Subs</th><th>Season</th><th>Episodes</th><th>Size</th><th>${isRescan ? "Status" : "Already in catalogue"}</th>
         <th>Kind</th><th>Type</th><th>Collection</th></tr></thead>
       <tbody>${scan.entries.map(e => `
         <tr data-i="${e.i}">
@@ -1812,6 +1834,9 @@ function renderScanConfirm(scan, drives, facets) {
           <td><input class="cell-in" data-k="year" value="${esc(e.year ?? "")}" style="width:64px"></td>
           <td><input class="cell-in" data-k="remark" list="dl-r" value="${esc(e.remark ?? "")}" style="width:118px" placeholder="—"></td>
           <td><input class="cell-in" data-k="quality" list="dl-q" value="${esc(e.quality ?? "")}" style="width:76px"></td>
+          <td><input class="cell-in" data-k="audio" value="${esc(e.audio ?? "")}" style="width:46px" placeholder="—" title="${esc(langName(e.audio))}"></td>
+          <td><input class="cell-in" data-k="subtitle" value="${esc(e.subtitle ?? "")}" style="width:64px" placeholder="—"
+            title="${esc(e.sub_status === "english" ? "English subtitles found" : e.sub_status === "partly" ? "English subtitles for some videos" : e.sub_langs?.length ? `Subtitles found: ${e.sub_langs.join(", ")} (no English)` : e.sub_status === "none" ? "No subtitles found" : "")}"></td>
           <td><input class="cell-in" data-k="season" value="${esc(e.season ?? "")}" style="width:70px" placeholder="—"></td>
           <td><input class="cell-in" data-k="episodes" value="${esc(e.episodes ?? "")}" style="width:96px" placeholder="—"></td>
           <td class="num">${fmtBytes(e.size_bytes)}</td>
@@ -1869,6 +1894,14 @@ function renderScanConfirm(scan, drives, facets) {
       : `${esc(d.label)} has ${fmtInt(d.items)} titles · ${fmtBytes(d.used_bytes)} used${d.capacity_bytes ? ` of ${fmtBytes(d.capacity_bytes, 1)} · after this: ${
           d.capacity_bytes - d.used_bytes - bytes < 0 ? `<span class="over-note">${fmtBytes(bytes - (d.capacity_bytes - d.used_bytes))} over capacity</span>` : `${fmtBytes(d.capacity_bytes - d.used_bytes - bytes)} free`}` : ""}`;
     }
+    const tagFor = scan.disk_tag?.drive || scan.disk_tag?.label;
+    if (scan.markDisk === undefined) scan.markDisk = !scan.disk_is_system && (!tagFor || !label || tagFor.toLowerCase() === label.toLowerCase());
+    $("#markDisk").checked = scan.markDisk;
+    $("#markDiskText").innerHTML = !label ? `Mark the disk` : tagFor && tagFor.toLowerCase() !== label.toLowerCase()
+      ? `<span class="over-note">This disk is marked as ${esc(tagFor)}.</span> Mark it as ${esc(label)} instead`
+      : tagFor ? `Disk marked as ${esc(label)} <span class="faint">(${esc(DRIVE_TAG)})</span>`
+      : `Mark this disk as ${esc(label)} <span class="faint">(writes ${esc(DRIVE_TAG)} to ${esc(scan.disk_root || "its root")})</span>${
+        scan.disk_is_system ? ` <span class="over-note">This is the Windows disk</span>` : ""}`;
     $$("tr", body).forEach(tr => {
       const e = entry(tr);
       tr.classList.toggle("sel", scan.ticked.has(e.i));
@@ -1925,6 +1958,7 @@ function renderScanConfirm(scan, drives, facets) {
     $$("tr", body).forEach(tr => { $("[data-tick-row]", tr).checked = scan.ticked.has(entry(tr).i); });
     refresh();
   });
+  $("#markDisk").onchange = e => { scan.markDisk = e.target.checked; };
   if (!isRescan) $("#confDrive").oninput = e => {
     const before = scan.drive;
     scan.drive = e.target.value.trim();
@@ -1955,11 +1989,14 @@ function renderScanConfirm(scan, drives, facets) {
         entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
           size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null,
+          audio: e.audio || null, subtitle: e.subtitle || null,
           path: e.path, name: e.name, main_file: e.main_file || null,
           match_id: isRescan && e.match ? e.match.id : undefined })),
         remove_ids: rm,
+        path: scan.path, mark_disk: !!scan.markDisk,
       } });
       lastScan = null;
+      if (r.tag?.error) toast(r.tag.error, "err");
       toast(isRescan ? `${r.drive} updated: ${r.added} added, ${r.updated} updated, ${r.removed} removed` : `Recorded ${r.added} titles on ${r.drive}`, "ok");
       refreshAfterChange();
       go(`drive/${encodeURIComponent(r.drive)}`);
@@ -2377,6 +2414,7 @@ function renderItem(m, it) {
         <div class="inline">
           ${it.drive ? `<a class="btn small ghost" href="#/drive/${encodeURIComponent(it.drive)}" data-act="close">Open drive</a>` : ""}
           <button class="btn small" data-act="move" title="Plan a move to another drive, or record one you have made">Move to another drive…</button>
+          ${it.scan_path && it.can_open ? `<button class="btn small" data-act="open-folder" title="Open the folder in Explorer, on whichever letter the drive is connected now">Open folder</button>` : ""}
         </div></div>
       <div class="specs">
         ${spec("Collection", it.collection ? `<a href="#/library?collection=${encodeURIComponent(it.collection)}" data-act="close" style="color:var(--accent)">${esc(it.collection)}</a>` : "")}
@@ -2384,7 +2422,7 @@ function renderItem(m, it) {
         ${spec("File type", esc(it.container))}
         ${spec("Edition", it.remark ? `<span class="chip ${it.remark.startsWith("3D") ? "three-d" : ""}">${esc(it.remark)}</span>` : "")}
         ${spec("Size", fmtBytes(it.size_bytes, 2))}
-        ${spec("Audio", esc(it.audio))}
+        ${spec("Language", it.audio ? `${esc(langName(it.audio))}${langName(it.audio) !== it.audio ? ` <span class="faint">${esc(it.audio)}</span>` : ""}` : "")}
         ${spec("Subtitles", esc(it.subtitle))}
         ${spec("Season", esc(it.season))}
         ${spec("Episodes", esc(it.episodes))}
@@ -2475,6 +2513,12 @@ function renderItem(m, it) {
   }));
   m.on("ignore", b => busy(b, async () => renderItem(m, await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored" } }))));
   m.on("match", () => openMatch(it, fresh => renderItem(m, fresh)));
+  m.on("open-folder", b => busy(b, async () => {
+    try {
+      const r = await api(`/api/items/${it.id}/open`, { method: "POST" });
+      toast(`Opened ${r.path}`, "ok");
+    } catch (e) { toast(e.message, "err"); }
+  }));
   m.on("copy-path", async () => {
     try { await navigator.clipboard.writeText(it.scan_path); toast("Path copied", "ok"); }
     catch { toast("Copying is blocked here; select the path and copy it", "err"); }

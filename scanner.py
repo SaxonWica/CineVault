@@ -39,6 +39,36 @@ SEASON_RX = re.compile(r"\b(?:s(\d{1,2})(?:e\d{1,3})?|season[ ._-]?(\d{1,2}))\b"
 SITE_PREFIX_RX = re.compile(r"^\s*\[?\s*(?:www\.[\w.-]+|[\w-]+\.(?:org|com|net|to|cc|xyz))\s*\]?\s*-\s+", re.I)
 
 
+# The film's language as the collection writes it after the year: "Emergency Declaration [2022] KR TrueHD".
+LANG_CODES = {
+    "KR": "Korean", "CN": "Chinese", "HK": "Cantonese", "TW": "Taiwanese", "JP": "Japanese", "ID": "Indonesian",
+    "TH": "Thai", "PH": "Filipino", "VN": "Vietnamese", "MY": "Malay", "IN": "Indian", "HI": "Hindi",
+    "FR": "French", "IT": "Italian", "ITA": "Italian", "DE": "German", "SP": "Spanish", "ES": "Spanish",
+    "PT": "Portuguese", "BR": "Portuguese", "NL": "Dutch", "DN": "Danish", "DK": "Danish", "SW": "Swedish",
+    "SE": "Swedish", "NO": "Norwegian", "FI": "Finnish", "RU": "Russian", "PL": "Polish", "TR": "Turkish",
+    "AR": "Arabic", "IR": "Persian", "GR": "Greek", "HU": "Hungarian", "CZ": "Czech", "IS": "Icelandic",
+    "EN": "English",
+}
+NOSUB_RX = re.compile(r"(?<![a-z])no[ ._-]?subs?(?![a-z])", re.I)
+
+
+def name_flags(name):
+    """(language code or None, NoSub) from the words after the year of a folder name: "X [2022] KR NoSub" ->
+    ("KR", True). NoSub means subtitles were searched for and none exist. The title part is never read, so a film
+    called "No" or "It" is not taken for a language."""
+    base = os.path.splitext(name)[0] if os.path.splitext(name)[1].lower() in VIDEO_EXT else name
+    m = None
+    for cand in YEAR_RX.finditer(" " + base):
+        m = cand
+    tail = base[m.end(1) - 1:] if m else ""
+    lang = None
+    for tok in re.findall(r"[A-Za-z]+", tail):
+        if tok.isupper() and tok in LANG_CODES:     # written in capitals, as the collection does
+            lang = tok
+            break
+    return lang, bool(NOSUB_RX.search(tail if m else base[-12:]))
+
+
 def parse_name(name):
     """Guess title, year, quality, edition and season from a folder or file name."""
     base = name

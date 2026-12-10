@@ -349,6 +349,7 @@ def _num(v, cast=float):
 
 def save_title(conn, data, download_poster=True):
     """Upsert an OMDb record into `titles`. Returns imdb_id."""
+    data = correct_year(data, tmdb_key(conn))
     ratings = {r.get("Source"): r.get("Value") for r in data.get("Ratings", [])}
     imdb_id = data["imdbID"]
     poster = data.get("Poster") if data.get("Poster", "N/A") != "N/A" else None
@@ -504,10 +505,61 @@ def _match_via_tmdb(key, tmdb, title, year, kind, variants):
                 continue
         data = _call(key, i=cand["imdb_id"], plot="full")
         calls += 1
+        if data and cy and (_first_year(data.get("Year")) or 0) > cy + 1:
+            data = {**data, "Year": str(cy), "_omdb_year": data.get("Year")}   # OMDb took a re-release date
         ry = _first_year((data or {}).get("Year"))
         if data and data.get("Type") in ACCEPTED_TYPES and (not year or not ry or abs(ry - year) <= 1):
             return data, calls
     return None, calls
+
+
+def tmdb_year(key, imdb_id):
+    """The first release year TMDB has for a film or series, by IMDb ID, or None."""
+    if not key or not imdb_id:
+        return None
+    try:
+        resp = _tmdb_request(key, imdb_id)
+    except requests.RequestException:
+        return None
+    data = _json(resp) if resp.ok else {}
+    for group, field in (("movie_results", "release_date"), ("tv_results", "first_air_date")):
+        for r in data.get(group, []):
+            y = _first_year(r.get(field))
+            if y:
+                return y
+    return None
+
+
+def correct_year(data, tmdb):
+    """OMDb sometimes gives a film the year of a re-release ("Shin Godzilla" 2016 comes back as 2025, from a 2025
+    US release), while IMDb itself and TMDB say 2016. When TMDB's release year is earlier by more than a year,
+    use it. Series keep OMDb's year range ("2019-2023")."""
+    if not data or not tmdb or data.get("Type") != "movie" or data.get("_omdb_year"):
+        return data
+    oy = _first_year(data.get("Year"))
+    ty = tmdb_year(tmdb, data.get("imdbID"))
+    if oy and ty and oy - ty > 1:
+        return {**data, "Year": str(ty), "_omdb_year": data.get("Year")}
+    return data
+
+
+def repair_years(conn):
+    """Correct films saved with OMDb's re-release year (see correct_year): only those whose catalogued copies say an
+    earlier year, so it is a handful of TMDB look-ups. Returns [(imdb_id, old year, new year)]."""
+    tmdb = tmdb_key(conn)
+    if not tmdb:
+        return []
+    rows = conn.execute(
+        "SELECT DISTINCT t.imdb_id, t.year FROM titles t JOIN items i ON i.imdb_id = t.imdb_id "
+        "WHERE t.type = 'movie' AND i.year IS NOT NULL AND CAST(substr(t.year, 1, 4) AS INTEGER) - i.year > 1").fetchall()
+    fixed = []
+    for r in rows:
+        ty = tmdb_year(tmdb, r["imdb_id"])
+        oy = _first_year(r["year"])
+        if ty and oy and oy - ty > 1:
+            conn.execute("UPDATE titles SET year = ? WHERE imdb_id = ?", (str(ty), r["imdb_id"]))
+            fixed.append((r["imdb_id"], r["year"], ty))
+    return fixed
 
 
 def tmdb_poster_url(key, imdb_id):

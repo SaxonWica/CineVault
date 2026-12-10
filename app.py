@@ -14,6 +14,7 @@ from datetime import datetime
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import db
+import drivetag
 import metadata
 import organize
 import renamer
@@ -43,6 +44,7 @@ SORTS = {
     "container": "i.container COLLATE NOCASE, i.title COLLATE NOCASE",
     "remark": "i.remark COLLATE NOCASE, i.title COLLATE NOCASE",
     "subtitle": "i.subtitle COLLATE NOCASE, i.title COLLATE NOCASE",
+    "audio": "i.audio COLLATE NOCASE, i.title COLLATE NOCASE",
     "collection": "i.collection COLLATE NOCASE, i.title COLLATE NOCASE",
     "action_plan": "i.action_plan COLLATE NOCASE, i.title COLLATE NOCASE",
 }
@@ -155,6 +157,7 @@ def facets():
             "remarks": distinct("remark"),
             "collections": distinct("collection"),
             "subtitles": distinct("subtitle"),
+            "audios": distinct("audio"),
             "genres": sorted(genres),
         })
 
@@ -422,7 +425,7 @@ def build_filters(args):
         where.append(f"({cond})")
     for arg, col in [("drive", "i.drive"), ("kind", "i.kind"), ("quality", "i.quality"),
                      ("container", "i.container"), ("collection", "i.collection"),
-                     ("meta", "i.meta_status"), ("subtitle", "i.subtitle")]:
+                     ("meta", "i.meta_status"), ("subtitle", "i.subtitle"), ("audio", "i.audio")]:
         v = args.get(arg)
         if arg == "meta" and v == "suspect":
             where.append(metadata.suspicious_sql())
@@ -557,6 +560,8 @@ def load_item(conn, item_id):
         "AND season IS ? AND episodes IS ? ORDER BY drive",
         (item_id, item["imdb_id"], item["imdb_id"], db.norm(item["title"]), item["year"],
          item["season"], item["episodes"])))
+    from flask import has_request_context
+    item["can_open"] = has_request_context() and request_from_this_computer()   # "Open folder" in Explorer
     return item
 
 
@@ -564,6 +569,61 @@ def load_item(conn, item_id):
 def get_item(item_id):
     with db.connect() as conn:
         return jsonify(load_item(conn, item_id))
+
+
+_own_addresses = None
+
+
+def request_from_this_computer():
+    """Does the browser run on the computer running CineVault (loopback, or one of its own network addresses, as
+    when saxonnuc's own browser opens http://saxonnuc:5000)? Explorer can only be opened for such a browser."""
+    global _own_addresses
+    addr = (request.remote_addr or "").removeprefix("::ffff:")
+    if addr in ("127.0.0.1", "::1"):
+        return True
+    if _own_addresses is None:
+        import socket
+        own = set()
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None):
+                own.add(info[4][0])
+        except OSError:
+            pass
+        _own_addresses = own
+    return addr in _own_addresses
+
+
+def item_location(conn, item_id):
+    r = conn.execute("SELECT i.scan_path, i.drive, d.disk_id, d.last_root FROM items i "
+                     "LEFT JOIN drives d ON d.label = i.drive WHERE i.id = ?", (item_id,)).fetchone()
+    if not r:
+        abort(404)
+    return drivetag.locate(r["scan_path"], r["drive"], r["disk_id"], r["last_root"])
+
+
+@app.get("/api/items/<int:item_id>/location")
+def get_item_location(item_id):
+    """Where the title's folder is now, on whichever letter or share its drive is mounted."""
+    local_only("Finding folders")
+    with db.connect() as conn:
+        return jsonify(item_location(conn, item_id))
+
+
+@app.post("/api/items/<int:item_id>/open")
+def open_item_folder(item_id):
+    """Open the title's folder (or show its video file) in Explorer on the computer running CineVault."""
+    if not request_from_this_computer():
+        abort(403, "Folders open in Explorer on the computer running CineVault, so this only works in a browser "
+                   "on that computer. Copy the path instead.")
+    with db.connect() as conn:
+        loc = item_location(conn, item_id)
+    if not loc.get("exists"):
+        abort(404, loc.get("error") or "Folder not found")
+    try:
+        drivetag.open_in_explorer(loc["path"], select=os.path.isfile(loc["path"]))
+    except OSError as e:
+        abort(500, f"Could not open {loc['path']}: {e}")
+    return jsonify(loc)
 
 
 def clean_payload(data):
@@ -826,20 +886,57 @@ def scan_folder():
         path, entries = scanner.scan(path)
     except ValueError as e:
         abort(400, str(e))
+    add_language_and_subs(entries)
     label = scanner.volume_label(path)
+    root = drivetag.disk_root(path)
+    tag = drivetag.read_tag(root)
     missing = None
     with db.connect() as conn:
         scanner.mark_existing(conn, entries)
         drives = {r["label"].lower(): r["label"] for r in conn.execute("SELECT label FROM drives")}
+        tagged = None
+        if tag:
+            r = conn.execute("SELECT label FROM drives WHERE disk_id = ?", (tag["id"],)).fetchone()
+            tagged = r["label"] if r else None
         if rescan:
             if rescan.lower() not in drives:
                 abort(404, f"Drive {rescan} not found")
             rescan = drives[rescan.lower()]
             missing = scanner.match_drive(conn, rescan, entries)
-    return jsonify({"path": path, "volume_label": label,
-                    "suggested_drive": rescan or drives.get((label or "").lower()),
+    system = os.environ.get("SystemDrive", "C:").rstrip("\\/").lower() + "\\"
+    return jsonify({"path": path, "volume_label": label, "disk_root": root,
+                    "disk_is_system": root.lower() == system,   # the Windows disk: not a movie drive, do not mark it
+                    # the disk's CineVault-drive.json: which drive it belongs to (None: no file, or an unknown id)
+                    "disk_tag": {"drive": tagged, "label": tag.get("label")} if tag else None,
+                    "suggested_drive": rescan or tagged or drives.get((label or "").lower()),
                     "rescan_drive": rescan or None, "missing": missing,
                     "entries": entries, "total_bytes": sum(e["size_bytes"] for e in entries)})
+
+
+def add_language_and_subs(entries):
+    """Language and subtitles for each scanned title: the language code and NoSub written after the year in the
+    folder name, and English subtitles found inside the video or next to it (subtitles.check_entry)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(e):
+        try:
+            return subtitles.check_entry(e)
+        except Exception:          # an unreadable file never stops a scan
+            return None
+
+    with ThreadPoolExecutor(8) as pool:
+        checks = list(pool.map(one, entries))
+    for e, chk in zip(entries, checks):
+        lang, nosub = scanner.name_flags(e["name"].split(" / ")[0])
+        e["audio"] = lang
+        e["sub_status"] = chk["status"] if chk else None
+        e["sub_langs"] = sorted(set((chk or {}).get("inside", [])) | set((chk or {}).get("outside", [])) - {"?"})
+        if chk and chk["status"] in ("english", "partly"):
+            e["subtitle"] = "EN"            # found: wins over a NoSub left in the name
+        elif nosub:
+            e["subtitle"] = "NoSub"
+        else:
+            e["subtitle"] = None
 
 
 @app.post("/api/scan/import")
@@ -857,7 +954,7 @@ def scan_import():
     remove_ids = [int(i) for i in data.get("remove_ids") or []]
     if not entries and not remove_ids:
         abort(400, "Nothing selected")
-    fields = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "subtitle",
+    fields = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "subtitle", "audio",
               "collection", "note", "season", "episodes"]
     rows_in = []
     for e in entries:
@@ -877,11 +974,16 @@ def scan_import():
         for item, match_id in rows_in:
             if match_id and int(match_id) in on_drive:
                 # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
-                keep_existing = ("kind", "collection", "note", "subtitle")
+                keep_existing = ("kind", "collection", "note", "subtitle", "audio")
                 upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k in ("size_bytes", "scan_path", "scan_name", "scan_file"))}
+                # Language and subtitles: what the scan found fills a blank; English subtitles found replace NoSub,
+                # and a new NoSub in the name replaces a blank. Values you typed ("EN, ID") are otherwise kept.
+                sub, lang = item.get("subtitle"), item.get("audio")
                 conn.execute(f"UPDATE items SET {', '.join(f'{c} = ?' for c in upd)}, scanned_at = datetime('now'), "
-                             "updated_at = datetime('now') "
-                             "WHERE id = ?", list(upd.values()) + [int(match_id)])
+                             "subtitle = CASE WHEN ? IS NOT NULL AND (subtitle IS NULL OR subtitle = '' "
+                             "  OR (subtitle = 'NoSub' AND ? = 'EN')) THEN ? ELSE subtitle END, "
+                             "audio = COALESCE(audio, ?), updated_at = datetime('now') "
+                             "WHERE id = ?", list(upd.values()) + [sub, sub, sub, lang, int(match_id)])
                 updated += 1
             else:
                 cols = list(item) + ["drive", "source", "meta_status", "scanned_at"]
@@ -891,7 +993,28 @@ def scan_import():
         stale = [i for i in remove_ids if i in on_drive]
         if stale:
             removed = delete_items(conn, stale)
-    return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive})
+        tag = mark_disk(conn, drive, data.get("path")) if data.get("mark_disk") and data.get("path") else None
+    return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag})
+
+
+def mark_disk(conn, drive, path):
+    """Write CineVault-drive.json at the root of the scanned disk, so later scans and "Open folder" recognise it.
+    Returns {file, written} or {error}; a read-only disk is not an error for the import."""
+    if os.environ.get("CINEVAULT_ALLOW_REMOTE_SCAN") != "1" and \
+            request.remote_addr not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return {"error": "Disks are only marked from the computer running CineVault."}
+    root = drivetag.disk_root(path)
+    row = conn.execute("SELECT disk_id FROM drives WHERE label = ?", (drive,)).fetchone()
+    disk_id = (row and row["disk_id"]) or drivetag.new_id()
+    old = drivetag.read_tag(root)
+    try:
+        file = drivetag.write_tag(root, disk_id, drive)
+    except OSError as e:
+        return {"error": f"Could not write {drivetag.TAG_NAME} to {root}: {e.strerror or e}"}
+    if old and old["id"] != disk_id:     # the disk was marked for another drive: that drive no longer owns it
+        conn.execute("UPDATE drives SET disk_id = NULL WHERE disk_id = ? AND label != ?", (old["id"], drive))
+    conn.execute("UPDATE drives SET disk_id = ?, last_root = ? WHERE label = ?", (disk_id, root, drive))
+    return {"file": file, "written": True, "was": old.get("label") if old and old["id"] != disk_id else None}
 
 
 # ---------------------------------------------------------------- metadata
@@ -1464,6 +1587,21 @@ def supervise(argv):
         time.sleep(0.5)
 
 
+def repair_years_once():
+    """Once per database: correct films stored with OMDb's re-release year (metadata.repair_years)."""
+    try:
+        with db.connect() as conn:
+            if db.get_setting(conn, "years_repaired_v1"):
+                return
+            fixed = metadata.repair_years(conn)
+            if metadata.tmdb_key(conn):
+                db.set_setting(conn, "years_repaired_v1", "1")
+        for imdb_id, old, new in fixed:
+            print(f"Year corrected from TMDB: {imdb_id} {old} -> {new}")
+    except Exception as e:          # never stop the server over this
+        print(f"Year repair skipped: {e}")
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -1482,6 +1620,7 @@ if __name__ == "__main__":
         sys.exit(supervise(sys.argv[1:]))
     if SUPERVISED and os.environ.get("CINEVAULT_PARENT_PID"):
         threading.Thread(target=watch_parent, args=(int(os.environ["CINEVAULT_PARENT_PID"]),), daemon=True).start()
+    threading.Thread(target=repair_years_once, daemon=True).start()
     print(f"CineVault running at http://{args.host}:{args.port}"
           + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))
     app.run(host=args.host, port=args.port, debug=False, threaded=True)

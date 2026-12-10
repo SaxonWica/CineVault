@@ -41,6 +41,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `metadata.py` | OMDb client, title matching, poster download (OMDb link, then TMDB), `BulkFetcher` thread |
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
 | `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
+| `drivetag.py` | CineVault-drive.json at each disk root: recognise a disk on any letter, find a title's folder now |
 | `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
@@ -76,6 +77,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - A scan also reads quality and edition from the folder it starts in and the folders above it (`scanner.folder_tags`:
   `\\saxonnuc\jk8tba\1080p TrueHD` -> 1080p, TrueHD) for entries whose own names do not say; a 3D or TrueHD
   folder also wins over WebRip.
+- Language and subtitles: `items.audio` is the film's language as a code (`KR`, `CN`, `JP`, `ID`...;
+  `scanner.LANG_CODES` / `LANG_NAMES` in app.js), `items.subtitle` is `EN`, `EN, ID`..., or `NoSub` (searched,
+  none exist). A scan reads a capitalised code and `NoSub` after the year of the folder name
+  (`scanner.name_flags`: "X [2022] KR NoSub"; the title part is never read) and runs `subtitles.check_entry`:
+  English found -> `EN` (wins over NoSub). A rescan only fills blanks, replaces NoSub with a found `EN`, and keeps
+  typed values. The library shows language and NoSub tags on posters, Lang/Subs columns and filters.
 - Scan imports store `scan_path`, `scan_name`, `scan_file` and `scanned_at` (what was found on disk), shown
   under "Found by folder scan" in the title window for troubleshooting.
 - Organize (`/api/organize`, `#/organize`, a card on Extra tools, not in the sidebar): groups by TMDB franchise (`titles.tmdb_collection*`, filled by the
@@ -95,6 +102,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`likely`). A different "The"/"A" is not ignored: "Better Man" vs "A Better Man" is usually the wrong film.
   "Remove the match" (match window, review cards) posts `/api/items/<id>/meta_status` with `status='ignored'` and
   `apply_to_copies`: the item and its copies lose the IMDb id and are not fetched again.
+- OMDb sometimes gives a film the year of a re-release (Shin Godzilla tt4262980: OMDb 2025, IMDb and TMDB 2016).
+  `metadata.correct_year` (in `save_title` and the TMDB matching step) uses TMDB's release year when it is more
+  than a year earlier; `repair_years` fixes stored films once at server start (setting `years_repaired_v1`).
 - Copies of an item (`metadata.copies_sql`): same norm title and year, or for a series every season with the same
   norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
@@ -111,6 +121,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Only the entries themselves are renamed, never their contents; undo tokens live in memory (last 20 batches,
   lost on restart). The page gets a pulsing red frame (`body.sensitive`) because it changes real files.
 
+- Drive tags (`drivetag.py`): importing a scan with `mark_disk` writes a hidden `CineVault-drive.json` (`{id, label}`)
+  at the disk root (`E:\` or `\\server\share\`) and stores `drives.disk_id` / `last_root`. `/api/scan` reads it and
+  suggests that drive (`disk_tag`); a disk marked for another drive is taken over only if the user ticks it, and the
+  Windows disk (`disk_is_system`) starts unticked. "Open folder" in the title window (`/api/items/<id>/open`,
+  `/location`) finds where the drive is mounted now (tag on the last root or any letter, else the volume name, else
+  the old path), joins `scan_path` without its root, and opens Explorer. Only for a browser on the server itself
+  (`request_from_this_computer`, also its own LAN addresses); the item JSON has `can_open`.
 - Extra tools → Subtitle check (`#/tools/subtitles`, `/api/tools/subtitles/check`, `local_only`, read-only): runs
   `scanner.scan` on a folder and, per title, reads the subtitle tracks of MKV files (a small EBML reader: SeekHead
   -> Tracks; a missing Language means `eng`, as the Matroska spec says) and MP4/MOV files (moov -> trak -> mdhd/hdlr;

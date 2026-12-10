@@ -554,3 +554,5 @@ body.sensitive::after {
 .sub-detail { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 6px; }
 .sub-file { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .sub-fname { margin-right: 6px; word-break: break-all; }
+.poster .x-tag span.lang { background: rgba(30, 150, 120, .92); }
+.poster .x-tag span.nosub { background: rgba(200, 60, 60, .92); }
