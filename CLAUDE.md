@@ -10,11 +10,18 @@ python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python importer.py "DivX Movies.xlsx"   # first import of the HDD sheet (--replace to re-import)
 .venv\Scripts\python app.py                           # http://127.0.0.1:5000
+py app.py --host 0.0.0.0 --allow-remote-scan          # on the home server (saxonnuc), reachable from the network
 ```
 
 Environment variables: `CINEVAULT_DATA` (data folder, default `data/`), `CINEVAULT_HOST`, `CINEVAULT_PORT`,
 `OMDB_API_KEY`, `TMDB_API_KEY` (keys can also be saved in Settings, stored in the `settings` table),
 `CINEVAULT_ALLOW_REMOTE_SCAN=1` (allow folder scanning from other machines).
+
+Command-line options `--host`, `--port` and `--allow-remote-scan` override those variables.
+
+The user runs it on saxonnuc (Windows, Bitdefender) with the python.org Python and no virtual environment:
+Bitdefender quarantined pip's generated `.exe` launchers and other files, so use `py -m pip`, never `pip.exe`
+or `flask.exe`, and pass settings as command-line options rather than environment variables.
 
 There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests; plain JS front end.
 

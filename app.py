@@ -860,7 +860,17 @@ def json_error(e):
 db.init_db()
 
 if __name__ == "__main__":
-    host = os.environ.get("CINEVAULT_HOST", "127.0.0.1")
-    port = int(os.environ.get("CINEVAULT_PORT", "5000"))
-    print(f"CineVault running at http://{host}:{port}")
-    app.run(host=host, port=port, debug=False, threaded=True)
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Run the CineVault server.")
+    ap.add_argument("--host", default=os.environ.get("CINEVAULT_HOST", "127.0.0.1"),
+                    help="address to listen on; 0.0.0.0 lets other devices on your network connect (default 127.0.0.1)")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("CINEVAULT_PORT", "5000")))
+    ap.add_argument("--allow-remote-scan", action="store_true",
+                    help="allow folder browsing and scanning from other devices, not just this computer")
+    args = ap.parse_args()
+    if args.allow_remote_scan:
+        os.environ["CINEVAULT_ALLOW_REMOTE_SCAN"] = "1"
+    print(f"CineVault running at http://{args.host}:{args.port}"
+          + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))
+    app.run(host=args.host, port=args.port, debug=False, threaded=True)

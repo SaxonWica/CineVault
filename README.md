@@ -14,6 +14,16 @@ python -m venv .venv
 
 Then open http://127.0.0.1:5000.
 
+To use it from other devices on your network (for example when it runs on an always-on PC), start it with:
+
+```powershell
+py app.py --host 0.0.0.0 --allow-remote-scan
+```
+
+and open `http://<that computer's name or IP>:5000`. Allow TCP port 5000 in the firewall (Windows Firewall or
+your antivirus's firewall). `--allow-remote-scan` lets those devices browse and scan the server's folders; leave
+it out to keep scanning to the server itself.
+
 ## Movie information and ratings
 
 IMDb has no free public API, so CineVault uses [OMDb](https://www.omdbapi.com/apikey.aspx),
