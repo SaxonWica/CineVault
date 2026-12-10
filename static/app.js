@@ -1775,6 +1775,60 @@ function openPoster(it, onDone) {
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files[0]); };
 }
 
+// After a match: if the catalogue's title or year differs from IMDb's, ask whether to take IMDb's.
+// Resolves with the (possibly updated) item. Differences in capitals only are not worth asking about.
+function offerImdbNames(it) {
+  const meta = it.meta || {};
+  const imdbTitle = (meta.title || "").trim();
+  const imdbYear = /^\d{4}$/.test(String(meta.year || "").trim()) ? Number(meta.year) : null;   // not "2008–2013"
+  const titleDiff = imdbTitle && imdbTitle.toLowerCase() !== (it.title || "").trim().toLowerCase();
+  const yearDiff = imdbYear && imdbYear !== it.year && it.kind !== "series";
+  if (!titleDiff && !yearDiff) return Promise.resolve(it);
+  const same = c => c.title === it.title && c.year === it.year;    // copies named like this one
+  const copies = (it.copies || []).filter(same);
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = v => { if (!settled) { settled = true; resolve(v); } };
+    const row = (key, label, mine, theirs) => `
+      <label class="name-fix">
+        <input type="checkbox" data-fix="${key}" checked>
+        <span class="nf-label">${label}</span>
+        <span class="nf-old">${esc(mine ?? "—")}</span>
+        <span class="nf-arrow">→</span>
+        <span class="nf-new">${esc(theirs)}</span>
+      </label>`;
+    const c = modal(`
+      <div class="modal-body">
+        <h2>Use IMDb's ${titleDiff && yearDiff ? "title and year" : titleDiff ? "title" : "year"}?</h2>
+        <p class="muted" style="margin:6px 0 14px">This copy is catalogued differently from its IMDb entry. Tick what to correct.</p>
+        ${titleDiff ? row("title", "Title", it.title, imdbTitle) : ""}
+        ${yearDiff ? row("year", "Year", it.year, imdbYear) : ""}
+        ${copies.length ? `<label class="inline muted" style="margin-top:12px"><input type="checkbox" id="nfCopies" checked>
+          Also correct ${copies.length} other cop${copies.length === 1 ? "y" : "ies"} named the same (${esc(copies.map(x => x.drive).join(", "))})</label>` : ""}
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-act="keep">Keep mine</button>
+        <button class="btn primary" data-act="apply">Update</button>
+      </div>`, { narrow: true, onClose: () => finish(it) });
+    c.on("keep", () => c.close());
+    c.on("apply", async b => {
+      const body = {};
+      if ($('[data-fix="title"]', c.el)?.checked) body.title = imdbTitle;
+      if ($('[data-fix="year"]', c.el)?.checked) body.year = imdbYear;
+      if (!Object.keys(body).length) { c.close(); return; }
+      b.disabled = true;
+      try {
+        const ids = [...($("#nfCopies", c.el)?.checked ? copies.map(x => x.id) : [])];
+        for (const id of ids) await api(`/api/items/${id}`, { method: "PUT", body });
+        const updated = await api(`/api/items/${it.id}`, { method: "PUT", body });
+        toast(`Updated to IMDb's ${Object.keys(body).join(" and ")}${ids.length ? ` on ${ids.length + 1} copies` : ""}`, "ok");
+        finish(updated);
+        c.close();
+      } catch (e) { toast(e.message, "err"); b.disabled = false; }
+    });
+  });
+}
+
 function openMatch(it, onDone) {
   const m = modal(`
     <div class="modal-body">
@@ -1810,10 +1864,11 @@ function openMatch(it, onDone) {
     if (!row) return;
     row.style.opacity = .5;
     try {
-      const fresh = await api(`/api/items/${it.id}/match`, { method: "POST", body: { imdb_id: row.dataset.imdb, apply_to_copies: $("#mcopies", m.el).checked } });
+      let fresh = await api(`/api/items/${it.id}/match`, { method: "POST", body: { imdb_id: row.dataset.imdb, apply_to_copies: $("#mcopies", m.el).checked } });
       m.close();
-      onDone(fresh);
       toast("Matched", "ok");
+      fresh = await offerImdbNames(fresh);
+      onDone(fresh);
       refreshAfterChange();
     } catch (err) { toast(err.message, "err"); row.style.opacity = 1; }
   });

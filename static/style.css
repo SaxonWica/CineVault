@@ -417,3 +417,13 @@ input[type=file] { color: var(--muted); }
 .chip.status-missing { background: rgba(240, 90, 90, .15); color: #f08a8a; }
 .missing-panel { margin-top: 16px; }
 .missing-panel h2 { margin: 0; }
+
+/* "use IMDb's title / year" after a match */
+.name-fix { display: grid; grid-template-columns: 20px 46px minmax(0, 1fr) 18px minmax(0, 1fr); gap: 8px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; cursor: pointer; }
+.name-fix .nf-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.name-fix .nf-old { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
+.name-fix .nf-arrow { color: var(--muted); }
+.name-fix .nf-new { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.name-fix:has(input:not(:checked)) .nf-old { text-decoration: none; color: var(--text); }
+.name-fix:has(input:not(:checked)) .nf-new { color: var(--muted); font-weight: 400; }
