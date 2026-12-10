@@ -563,3 +563,4 @@ body.sensitive::after {
 .side-drives a.mounted { background: rgba(79, 192, 141, .10); box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .side-drives a.mounted:hover, .side-drives a.mounted.active { background: rgba(79, 192, 141, .18); }
 tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
+.tmdb-note { margin: -4px 0 12px; font-size: 12px; }

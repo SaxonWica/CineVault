@@ -77,6 +77,10 @@ def search(key, query, year=None, kind=None, tmdb=None):
     """
     out = _omdb_search(key, query, year, kind, fallbacks=False)
     m = re.fullmatch(r"\s*(tt\d{6,10})\s*", query or "")
+    if m and not out and tmdb:                 # an IMDb ID OMDb does not have yet: TMDB may
+        rec = tmdb_record(tmdb, m.group(1))
+        if rec:
+            return [{**_brief(rec), "via": "TMDB"}]
     if tmdb and not m and (query or "").strip():
         seen = {r["imdb_id"] for r in out}
         for c in tmdb_candidates(tmdb, query, year, kind):
@@ -127,7 +131,7 @@ def _brief(r):
         "title": r.get("Title"),
         "year": r.get("Year"),
         "type": r.get("Type"),
-        "poster": r.get("Poster") if r.get("Poster", "N/A") != "N/A" else None,
+        "poster": r.get("Poster") if r.get("Poster") not in (None, "N/A") else None,
     }
 
 
@@ -503,7 +507,7 @@ def _match_via_tmdb(key, tmdb, title, year, kind, variants):
             names = _tmdb_alt_titles(tmdb, cand)
             if max((_best_similarity(n, variants) for n in names), default=0) < MIN_SIMILARITY:
                 continue
-        data = _call(key, i=cand["imdb_id"], plot="full")
+        data = _call(key, i=cand["imdb_id"], plot="full") or tmdb_record(tmdb, cand["imdb_id"])
         calls += 1
         if data and cy and (_first_year(data.get("Year")) or 0) > cy + 1:
             data = {**data, "Year": str(cy), "_omdb_year": data.get("Year")}   # OMDb took a re-release date
@@ -528,6 +532,60 @@ def tmdb_year(key, imdb_id):
             if y:
                 return y
     return None
+
+
+def tmdb_record(key, imdb_id):
+    """An OMDb-shaped record built from TMDB, for titles OMDb does not have yet (new releases: OMDb lags behind
+    IMDb by weeks). No IMDb rating, votes or Rotten Tomatoes score; "_source" is "TMDB". None when TMDB does not
+    know the IMDb ID either."""
+    if not key or not imdb_id:
+        return None
+    try:
+        resp = _tmdb_request(key, imdb_id)
+    except requests.RequestException:
+        return None
+    found = _json(resp) if resp.ok else {}
+    hit, tv = None, False
+    if found.get("movie_results"):
+        hit = found["movie_results"][0]
+    elif found.get("tv_results"):
+        hit, tv = found["tv_results"][0], True
+    if not hit:
+        return None
+    d = _tmdb_get(key, f"/{'tv' if tv else 'movie'}/{hit['id']}", append_to_response="credits")
+    if not d:
+        return None
+    crew = (d.get("credits") or {}).get("crew") or []
+    cast = (d.get("credits") or {}).get("cast") or []
+    date = d.get("first_air_date" if tv else "release_date") or ""
+    year = date[:4]
+    if tv and year:
+        last = (d.get("last_air_date") or "")[:4]
+        year = f"{year}–" if d.get("in_production") else (f"{year}–{last}" if last and last != year else year)
+    try:
+        released = datetime.strptime(date, "%Y-%m-%d").strftime("%d %b %Y") if date else None
+    except ValueError:
+        released = None
+    runtime = d.get("runtime") or ((d.get("episode_run_time") or [None])[0])
+    names = lambda xs, n=4: ", ".join(dict.fromkeys(x for x in xs if x)) if xs else None
+    directors = [c.get("name") for c in crew if c.get("job") == "Director"]
+    if tv and not directors:
+        directors = [c.get("name") for c in d.get("created_by") or []]
+    return {
+        "imdbID": imdb_id, "Title": d.get("name" if tv else "title"), "Year": year or None,
+        "Type": "series" if tv else "movie", "Released": released,
+        "Runtime": f"{runtime} min" if runtime else None,
+        "Genre": names([g.get("name") for g in d.get("genres") or []]),
+        "Director": names(directors[:3]),
+        "Writer": names([c.get("name") for c in crew if c.get("department") == "Writing"][:3]),
+        "Actors": names([c.get("name") for c in cast[:4]]),
+        "Plot": d.get("overview") or None,
+        "Language": names([l.get("english_name") for l in d.get("spoken_languages") or []]),
+        "Country": names([c.get("name") for c in d.get("production_countries") or []]),
+        "Poster": TMDB_IMG.format(d["poster_path"]) if d.get("poster_path") else None,
+        "totalSeasons": str(d["number_of_seasons"]) if tv and d.get("number_of_seasons") else None,
+        "Ratings": [], "_source": "TMDB",
+    }
 
 
 def correct_year(data, tmdb):
@@ -650,9 +708,10 @@ def fetch_for_item(conn, item_id):
 
 
 def refresh_title(conn, imdb_id):
-    data = _call(api_key(conn), i=imdb_id, plot="full")
+    """Fetch a title again; from TMDB when OMDb does not have it (yet)."""
+    data = _call(api_key(conn), i=imdb_id, plot="full") or tmdb_record(tmdb_key(conn), imdb_id)
     if not data:
-        raise OmdbError(f"{imdb_id} not found on OMDb")
+        raise OmdbError(f"{imdb_id} was found neither on OMDb nor on TMDB")
     return save_title(conn, data)
 
 

@@ -414,6 +414,11 @@ def build_filters(args):
     where, params = [], []
     q = args.get("q", "").strip()
     tokens = db.norm(re.sub(r"['’`]", "", q)).split()
+    m = re.fullmatch(r"(?:https?://\S*?/title/)?(tt\d{6,10})\S*", q, re.I)
+    if m:                                  # an IMDb ID (or IMDb link): the titles matched to it
+        where.append("i.imdb_id = ?")
+        params.append(m.group(1).lower())
+        tokens = []
     if tokens:
         # Each word must be found in the title, collection, note, IMDb title, director, cast or year, also
         # inside a word ("fellas" finds Goodfellas); short words and numbers must match a whole word
@@ -556,6 +561,7 @@ def load_item(conn, item_id):
         t = conn.execute("SELECT * FROM titles WHERE imdb_id = ?", (item["imdb_id"],)).fetchone()
         if t:
             meta = dict(t)
+            meta["from_tmdb"] = '"_source": "TMDB"' in (meta.get("raw_json") or "")
             meta.pop("raw_json", None)
             meta["poster"] = poster_src(meta)
             item["meta"] = meta

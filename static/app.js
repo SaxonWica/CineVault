@@ -2500,6 +2500,7 @@ function renderItem(m, it) {
             <button class="btn small" data-act="match">Wrong movie?</button>
           </span></div>` : ""}
         ${ratings}
+        ${meta?.from_tmdb ? `<div class="faint tmdb-note">Details from TMDB: OMDb does not have this title yet (it is new), so there are no IMDb or Rotten Tomatoes ratings. “Refresh ratings” gets them once OMDb has it.</div>` : ""}
         ${metaBlock}
       </div>
     </div>

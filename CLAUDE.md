@@ -105,6 +105,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - OMDb sometimes gives a film the year of a re-release (Shin Godzilla tt4262980: OMDb 2025, IMDb and TMDB 2016).
   `metadata.correct_year` (in `save_title` and the TMDB matching step) uses TMDB's release year when it is more
   than a year earlier; `repair_years` fixes stored films once at server start (setting `years_repaired_v1`).
+- New releases are on IMDb weeks before OMDb has them. `metadata.tmdb_record` builds an OMDb-shaped record from
+  TMDB (no ratings or votes; `_source: TMDB`, shown as `meta.from_tmdb`), used by the match search for an IMDb
+  ID, `refresh_title` and the TMDB matching step when OMDb returns nothing. Library search for `tt…` or an IMDb
+  link lists the titles matched to that ID.
 - Copies of an item (`metadata.copies_sql`): same norm title and year, or for a series every season with the same
   norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
