@@ -1000,12 +1000,27 @@ def refresh_item(item_id):
 
 @app.post("/api/items/<int:item_id>/meta_status")
 def set_meta_status(item_id):
-    status = request.get_json(force=True).get("status")
+    """Drop the IMDb match: 'ignored' (not on IMDb, never fetch again) or 'pending' (fetch again later).
+    With apply_to_copies, copies with the same title and year that share the (wrong) match lose it too."""
+    data = request.get_json(force=True)
+    status = data.get("status")
     if status not in ("pending", "ignored"):
         abort(400, "status must be pending or ignored")
     with db.connect() as conn:
-        conn.execute("UPDATE items SET meta_status = ?, imdb_id = NULL WHERE id = ?", (status, item_id))
-        return jsonify(load_item(conn, item_id))
+        item = conn.execute("SELECT imdb_id, title, year FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not item:
+            abort(404)
+        ids = [item_id]
+        if data.get("apply_to_copies") and item["imdb_id"]:
+            ids = [r[0] for r in conn.execute(
+                "SELECT id FROM items WHERE imdb_id = ? AND norm(title) = ? AND year IS ?",
+                (item["imdb_id"], db.norm(item["title"]), item["year"]))] or [item_id]
+        marks = ",".join("?" * len(ids))
+        conn.execute(f"UPDATE items SET meta_status = ?, imdb_id = NULL, match_source = NULL, "
+                     f"updated_at = datetime('now') WHERE id IN ({marks})", [status] + ids)
+        out = load_item(conn, item_id)
+        out["unmatched"] = len(ids)
+        return jsonify(out)
 
 
 # ---------------------------------------------------------------- posters

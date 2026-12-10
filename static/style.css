@@ -535,4 +535,7 @@ body.sensitive::after {
 .rv-imdb a { color: var(--accent); font-weight: 600; }
 .rv-small { font-size: 12px; margin-top: 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rv-small.faint { text-transform: none; letter-spacing: 0; }
-.rv-text .btn { align-self: flex-start; margin-top: 8px; }
+.rv-text .inline { align-self: flex-start; }
+.match-none { display: flex; gap: 14px; align-items: center; margin-top: 16px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); }
+.match-none b { color: var(--text); }
+.match-none .btn { flex: none; }

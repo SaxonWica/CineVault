@@ -927,7 +927,10 @@ async function renderReview() {
           ${d.director ? `<div class="faint rv-small">Director: ${esc(d.director)}</div>` : ""}
           <div class="rv-small"><span class="chip">${esc(d.doubts.join(" · ") || "doubtful")}</span>
             <span class="faint">${d.copies > 1 ? `${d.copies} copies` : esc(d.drive || "")}</span></div>
-          <button class="btn small ghost" data-open>Open · Wrong movie?</button>
+          <div class="inline" style="margin-top:8px;gap:6px">
+            <button class="btn small ghost" data-open>Open · Wrong movie?</button>
+            <button class="btn small ghost" data-unmatch title="Not on IMDb at all: remove this match, keep the title">Remove match</button>
+          </div>
         </div>
       </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`;
     count();
@@ -940,9 +943,23 @@ async function renderReview() {
     card.classList.toggle("on", e.target.checked);
     count();
   });
-  grid.addEventListener("click", e => {
-    if (!e.target.closest("[data-open]")) return;
-    openItem(Number(e.target.closest(".rv-card").dataset.id));
+  grid.addEventListener("click", async e => {
+    const card = e.target.closest(".rv-card");
+    if (!card) return;
+    const d = list.find(x => x.id === Number(card.dataset.id));
+    if (e.target.closest("[data-open]")) return openItem(d.id);
+    const b = e.target.closest("[data-unmatch]");
+    if (!b) return;
+    if (!confirm(`Remove the match with “${d.imdb_title}”?\n\n“${d.title}”${d.year ? ` (${d.year})` : ""} keeps its catalogue details${d.copies > 1 ? `, and its ${d.copies} copies lose this match too` : ""}. It will not be looked up again; you can still match it by hand later.`)) return;
+    b.disabled = true;
+    try {
+      const r = await api(`/api/items/${d.id}/meta_status`, { method: "POST", body: { status: "ignored", apply_to_copies: true } });
+      toast(r.unmatched > 1 ? `Match removed from ${r.unmatched} copies` : `Match removed from “${d.title}”`, "ok");
+      list = list.filter(x => x.id !== d.id);
+      ticked.delete(d.id);
+      refreshAfterChange();
+      draw();
+    } catch (err) { toast(err.message, "err"); b.disabled = false; }
   });
   $("#rvFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
   $("#rvOdd").onchange = e => { onlyOdd = e.target.checked; draw(); };
@@ -2541,7 +2558,23 @@ function openMatch(it, onDone) {
       </div>
       <label class="inline muted" style="margin-top:10px"><input type="checkbox" id="mcopies" checked> Also apply to unmatched copies with the same title and year</label>
       <div class="match-results" id="mres"></div>
+      ${it.imdb_id ? `<div class="match-none">
+        <div><b>Not on IMDb at all?</b> Remove the match: the title keeps its name, drive and details, but loses the
+          IMDb poster, plot and ratings, and is not looked up again. You can still add a poster yourself with Change poster.</div>
+        <button class="btn" data-act="unmatch">Remove the match</button></div>` : ""}
     </div>`, { narrow: true });
+  m.on("unmatch", async b => {
+    const name = it.meta?.title || it.imdb_title || "the IMDb entry";
+    if (!confirm(`Remove the match with “${name}”?\n\n“${it.title}”${it.year ? ` (${it.year})` : ""} keeps its catalogue details, and copies with the same title and year lose this match too. It will not be looked up again; you can still match it by hand later.`)) return;
+    b.disabled = true;
+    try {
+      const fresh = await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored", apply_to_copies: true } });
+      m.close();
+      toast(fresh.unmatched > 1 ? `Match removed from ${fresh.unmatched} copies` : "Match removed", "ok");
+      onDone(fresh);
+      refreshAfterChange();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
   const search = async () => {
     const res = $("#mres", m.el);
     res.innerHTML = `<div class="loading">Searching…</div>`;
