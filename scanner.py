@@ -325,6 +325,60 @@ def mark_existing(conn, entries):
                          and (e.get("kind") != "series" or not e.get("season") or c.get("season") == e["season"])]
 
 
+def match_drive(conn, drive, entries):
+    """For a rescan: pair each scan entry with the title already recorded on that drive (same title,
+    compatible year, same season and, when both have one, the same episode range). Sets entry["match"]
+    and entry["status"] (new / same / changed) and returns the drive's titles the scan did not find."""
+    from metadata import similarity
+
+    rows = [dict(r) for r in conn.execute(
+        "SELECT i.id, i.title, i.year, i.kind, i.season, i.episodes, i.size_bytes, i.quality, i.container, "
+        "i.remark, i.collection, i.action_plan, i.imdb_id, t.title AS imdb_title FROM items i "
+        "LEFT JOIN titles t ON t.imdb_id = i.imdb_id WHERE i.drive = ? ORDER BY i.id", (drive,))]
+    used = set()
+
+    def score(e, r):
+        if (e.get("season") or None) != (r["season"] or None):
+            return None
+        if e.get("year") and r["year"] and abs(int(e["year"]) - int(r["year"])) > 1:
+            return None
+        if db.norm(e["title"]) == db.norm(r["title"]):
+            s = 10
+        elif similarity(e["title"], r["title"]) >= 0.9 or (r["imdb_title"] and similarity(e["title"], r["imdb_title"]) >= 0.9):
+            s = 5
+        else:
+            return None
+        if e.get("episodes") and r["episodes"]:
+            s += 2 if e["episodes"] == r["episodes"] else -1
+        if e.get("year") and r["year"] == int(e["year"]):
+            s += 1
+        if e.get("remark") == r["remark"]:
+            s += 1
+        if e.get("quality") == r["quality"]:
+            s += 1
+        return s
+
+    for e in entries:
+        best = None
+        for r in rows:
+            if r["id"] in used:
+                continue
+            sc = score(e, r)
+            if sc is not None and (best is None or sc > best[0]):
+                best = (sc, r)
+        if not best:
+            e["match"], e["status"] = None, "new"
+            continue
+        r = best[1]
+        used.add(r["id"])
+        e["match"] = r
+        changed = [k for k in ("size_bytes", "quality", "container", "remark", "episodes")
+                   if e.get(k) not in (None, "") and str(e.get(k)) != str(r[k] if r[k] is not None else "")]
+        e["status"] = "changed" if changed else "same"
+        e["changes"] = changed
+    return [r for r in rows if r["id"] not in used]
+
+
 def volume_label(path):
     """The volume name of the disk a path is on (Windows only), e.g. '4TB-A'."""
     if sys.platform != "win32":

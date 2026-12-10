@@ -576,7 +576,9 @@ def fs_list():
 def scan_folder():
     """Detect titles in a folder. Nothing is recorded until /api/scan/import."""
     local_only()
-    path = (request.get_json(force=True) or {}).get("path", "")
+    data = request.get_json(force=True) or {}
+    path = data.get("path", "")
+    rescan = (data.get("rescan_drive") or "").strip()   # rescanning a drive: compare with what it holds now
     if not path.strip():
         abort(400, "Choose a folder to scan")
     try:
@@ -584,23 +586,35 @@ def scan_folder():
     except ValueError as e:
         abort(400, str(e))
     label = scanner.volume_label(path)
+    missing = None
     with db.connect() as conn:
         scanner.mark_existing(conn, entries)
         drives = {r["label"].lower(): r["label"] for r in conn.execute("SELECT label FROM drives")}
+        if rescan:
+            if rescan.lower() not in drives:
+                abort(404, f"Drive {rescan} not found")
+            rescan = drives[rescan.lower()]
+            missing = scanner.match_drive(conn, rescan, entries)
     return jsonify({"path": path, "volume_label": label,
-                    "suggested_drive": drives.get((label or "").lower()),
+                    "suggested_drive": rescan or drives.get((label or "").lower()),
+                    "rescan_drive": rescan or None, "missing": missing,
                     "entries": entries, "total_bytes": sum(e["size_bytes"] for e in entries)})
 
 
 @app.post("/api/scan/import")
 def scan_import():
-    """Record confirmed scan entries on a drive: {drive, entries: [{title, year, kind, ...}]}."""
+    """Record confirmed scan entries on a drive: {drive, entries: [{title, year, kind, ...}]}.
+
+    Rescan of a drive: entries may carry match_id (a title already on that drive), which is updated in
+    place, keeping its IMDb match, poster, collection, action plan and notes; remove_ids lists titles of
+    that drive the scan did not find and that should be deleted from the catalogue."""
     data = request.get_json(force=True) or {}
     drive = (data.get("drive") or "").strip()
     if not drive:
         abort(400, "Choose the drive to record these titles on")
     entries = data.get("entries") or []
-    if not entries:
+    remove_ids = [int(i) for i in data.get("remove_ids") or []]
+    if not entries and not remove_ids:
         abort(400, "Nothing selected")
     fields = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "subtitle",
               "collection", "note", "season", "episodes"]
@@ -610,14 +624,28 @@ def scan_import():
         if not item.get("title"):
             abort(400, "Every selected row needs a title")
         item.setdefault("kind", "movie")
-        rows_in.append(item)
+        rows_in.append((item, e.get("match_id")))
+    added = updated = removed = 0
     with db.connect() as conn:
         db.ensure_drive(conn, drive)
-        for item in rows_in:
-            cols = list(item) + ["drive", "source", "meta_status"]
-            conn.execute(f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
-                         list(item.values()) + [drive, "scan", "pending"])
-    return jsonify({"added": len(rows_in), "drive": drive})
+        on_drive = {r["id"] for r in conn.execute("SELECT id FROM items WHERE drive = ?", (drive,))}
+        for item, match_id in rows_in:
+            if match_id and int(match_id) in on_drive:
+                # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
+                keep_existing = ("kind", "collection", "note", "subtitle")
+                upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k == "size_bytes")}
+                conn.execute(f"UPDATE items SET {', '.join(f'{c} = ?' for c in upd)}, updated_at = datetime('now') "
+                             "WHERE id = ?", list(upd.values()) + [int(match_id)])
+                updated += 1
+            else:
+                cols = list(item) + ["drive", "source", "meta_status"]
+                conn.execute(f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
+                             list(item.values()) + [drive, "scan", "pending"])
+                added += 1
+        stale = [i for i in remove_ids if i in on_drive]
+        if stale:
+            removed = delete_items(conn, stale)
+    return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive})
 
 
 # ---------------------------------------------------------------- metadata

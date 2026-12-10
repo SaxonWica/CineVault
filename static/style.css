@@ -399,3 +399,9 @@ input[type=file] { color: var(--muted); }
 /* server update output */
 .srv-output { margin-top: 12px; max-height: 300px; overflow: auto; background: var(--bg, #0d0f14); border: 1px solid var(--line);
   border-radius: 8px; padding: 10px 12px; font-size: 12px; white-space: pre-wrap; color: var(--muted); }
+
+/* rescan */
+.chip.status-new { background: rgba(80, 200, 120, .15); color: #6fd99a; }
+.chip.status-missing { background: rgba(240, 90, 90, .15); color: #f08a8a; }
+.missing-panel { margin-top: 16px; }
+.missing-panel h2 { margin: 0; }

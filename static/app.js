@@ -419,7 +419,8 @@ async function renderDrive(label) {
         </div>
         <div class="inline">
           <a class="btn" href="#/library?drive=${encodeURIComponent(d.label)}&view=table">Open as table</a>
-          ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>`}
+          ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>
+            <a class="btn" href="#/scan?rescan=${encodeURIComponent(d.label)}" title="Scan the drive again: update sizes, add new titles, remove titles no longer on it">Rescan drive</a>`}
           <button class="btn" id="fetchDrive">Fetch movie info</button>
           <button class="btn" id="editDrive">Edit drive</button>
         </div>
@@ -945,18 +946,23 @@ async function renderScan(params) {
   const drives = await loadDrives();
   const facets = await loadFacets();
   const p = new URLSearchParams(params);
-  if (lastScan && !p.get("new")) return renderScanConfirm(lastScan, drives, facets);
+  const rescan = p.get("rescan") || "";
+  if (lastScan && !p.get("new") && !(rescan && lastScan.rescan_drive !== rescan)) return renderScanConfirm(lastScan, drives, facets);
   const recent = JSON.parse(localStorage.getItem("cv.scanPaths") || "[]");
+  const byDrive = JSON.parse(localStorage.getItem("cv.scanPathByDrive") || "{}");
   view.innerHTML = `
-    <div class="page-head"><div><h1>Scan folder</h1>
-      <div class="sub">Read a folder or a whole disk and record what is in it on one of your drives. Nothing is recorded until you confirm.</div></div></div>
+    ${rescan ? `<a class="back-link" href="#/drive/${encodeURIComponent(rescan)}"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>${esc(rescan)}</a>` : ""}
+    <div class="page-head"><div><h1>${rescan ? `Rescan ${esc(rescan)}` : "Scan folder"}</h1>
+      <div class="sub">${rescan
+        ? `Scan the drive again to bring its list up to date: sizes and file details are refreshed, new titles are added, and titles no longer on the drive can be removed. Titles found again keep their IMDb info, poster, collection, action plan and notes. Nothing changes until you confirm.`
+        : "Read a folder or a whole disk and record what is in it on one of your drives. Nothing is recorded until you confirm."}</div></div></div>
     <div class="card-panel scan-panel">
-      <div class="field"><label>Folder to scan</label>
-        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(p.get("path") || recent[0] || "")}">
+      <div class="field"><label>Folder to scan${rescan ? ` <span class="faint">(the root of ${esc(rescan)}, or the folder that holds everything on it)</span>` : ""}</label>
+        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(p.get("path") || (rescan && byDrive[rescan]) || recent[0] || "")}">
           <button class="btn" id="browse">Browse…</button></div></div>
-      <div class="field"><label>Record on drive <span class="faint">(you can change it on the next page)</span></label>
+      ${rescan ? `<input type="hidden" id="scanDrive" value="${esc(rescan)}">` : `<div class="field"><label>Record on drive <span class="faint">(you can change it on the next page)</span></label>
         <input type="text" id="scanDrive" list="scanDrives" placeholder="Drive label, e.g. 4TB-G" style="width:220px" value="${esc(p.get("drive") || "")}">
-        <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>
+        <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>`}
       <div class="faint" style="margin:-4px 0 14px">Each sub-folder becomes one title, and so does each video file lying directly in the folder.
         A folder named "[PACK] Name" is a collection: the titles inside it get that collection.</div>
       <button class="btn primary" id="scanGo">Scan</button>
@@ -972,12 +978,29 @@ async function renderScan(params) {
     btn.disabled = true;
     btn.textContent = "Scanning… (large disks can take a minute)";
     try {
-      const r = await api("/api/scan", { method: "POST", body: { path } });
+      const r = await api("/api/scan", { method: "POST", body: { path, rescan_drive: rescan || undefined } });
       localStorage.setItem("cv.scanPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
       r.drive = $("#scanDrive").value.trim() || r.suggested_drive || "";
-      r.entries.forEach((e, i) => { e.i = i; });
+      r.entries.forEach((e, i) => {
+        e.i = i;
+        if (e.match) {   // found again: keep the title as catalogued, not as guessed from the folder name
+          e.title = e.match.title;
+          e.year = e.match.year ?? e.year;
+          e.kind = e.match.kind || e.kind;
+          e.collection = e.match.collection ?? e.collection;
+        }
+      });
+      if (r.rescan_drive) {
+        byDrive[r.rescan_drive] = r.path;
+        localStorage.setItem("cv.scanPathByDrive", JSON.stringify(byDrive));
+        r.removeIds = new Set((r.missing || []).map(m => m.id));
+      }
       lastScan = r;
-      if (!r.entries.length) { lastScan = null; toast("No folders or video files found there", "err"); btn.disabled = false; btn.textContent = "Scan"; return; }
+      if (!r.entries.length) {   // never offer to wipe a drive because a folder was empty or unreachable
+        lastScan = null;
+        toast(rescan ? "Nothing found there. Check the folder: nothing was changed." : "No folders or video files found there", "err");
+        btn.disabled = false; btn.textContent = "Scan"; return;
+      }
       if (location.hash === "#/scan") route(); else go("scan");
     } catch (e) {
       toast(e.message, "err");
@@ -988,26 +1011,34 @@ async function renderScan(params) {
 }
 
 function renderScanConfirm(scan, drives, facets) {
+  const isRescan = !!scan.rescan_drive;
+  const missing = scan.missing || [];
   const onDrive = (e, label) => e.existing.filter(x => (x.drive || "").toLowerCase() === label.toLowerCase());
-  // Tick everything except titles that are already recorded on the chosen drive.
-  if (!scan.ticked) scan.ticked = new Set(scan.entries.filter(e => !onDrive(e, scan.drive).length).map(e => e.i));
+  // New scan: tick everything except titles already recorded on the chosen drive. Rescan: tick everything.
+  if (!scan.ticked) scan.ticked = new Set(scan.entries.filter(e => isRescan || !onDrive(e, scan.drive).length).map(e => e.i));
+  const counts = { new: 0, changed: 0, same: 0 };
+  scan.entries.forEach(e => { if (e.status) counts[e.status]++; });
   view.innerHTML = `
-    <div class="page-head"><div><h1>Confirm scanned titles</h1>
+    <div class="page-head"><div><h1>${isRescan ? `Rescan ${esc(scan.drive)}` : "Confirm scanned titles"}</h1>
       <div class="sub">${scan.entries.length} found in <b>${esc(scan.path)}</b>${scan.volume_label ? ` (disk name ${esc(scan.volume_label)})` : ""} · ${fmtBytes(scan.total_bytes)}</div>
-      <div class="sub faint">Check the titles guessed from the folder names, untick anything you don't want, choose the drive, then record.</div></div>
-      <div class="inline"><button class="btn" id="rescan">Scan another folder</button></div></div>
+      ${isRescan ? `<div class="chips" style="margin-top:8px">
+          <span class="chip status-new">${counts.new} new</span><span class="chip warn">${counts.changed} changed</span>
+          <span class="chip">${counts.same} unchanged</span><a href="#" class="chip status-missing" id="toMissing" title="Show them">${missing.length} no longer on the drive</a></div>
+        <div class="sub faint">Titles found again keep their IMDb info, poster, collection, action plan and notes; their size and file details are refreshed.</div>`
+      : `<div class="sub faint">Check the titles guessed from the folder names, untick anything you don't want, choose the drive, then record.</div>`}</div>
+      <div class="inline"><button class="btn" id="rescan">${isRescan ? "Scan again" : "Scan another folder"}</button></div></div>
     <div class="scan-bar card-panel">
-      <div class="field" style="margin:0"><label>Record on drive</label>
-        <input type="text" id="confDrive" list="confDrives" placeholder="Drive label" style="width:200px" value="${esc(scan.drive)}">
+      <div class="field" style="margin:0"><label>${isRescan ? "Drive" : "Record on drive"}</label>
+        <input type="text" id="confDrive" list="confDrives" placeholder="Drive label" style="width:200px" value="${esc(scan.drive)}" ${isRescan ? "readonly" : ""}>
         <datalist id="confDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>
       <div id="driveInfo" class="muted"></div>
       <span style="flex:1"></span>
       <button class="btn small" data-tick="all">Tick all</button>
       <button class="btn small" data-tick="none">Untick all</button>
-      <button class="btn small" data-tick="new" title="Untick titles you already have anywhere">Only titles not in the catalogue</button>
+      ${isRescan ? "" : `<button class="btn small" data-tick="new" title="Untick titles you already have anywhere">Only titles not in the catalogue</button>`}
     </div>
     <div class="table-wrap sheet scan-table"><table>
-      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Season</th><th>Episodes</th><th>Size</th><th>Already in catalogue</th>
+      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Season</th><th>Episodes</th><th>Size</th><th>${isRescan ? "Status" : "Already in catalogue"}</th>
         <th>Kind</th><th>Quality</th><th>Type</th><th>Edition</th><th>Collection</th></tr></thead>
       <tbody>${scan.entries.map(e => `
         <tr data-i="${e.i}">
@@ -1025,6 +1056,21 @@ function renderScanConfirm(scan, drives, facets) {
           <td><input class="cell-in" data-k="remark" list="dl-r" value="${esc(e.remark ?? "")}" style="width:118px"></td>
           <td><input class="cell-in" data-k="collection" list="dl-col" value="${esc(e.collection ?? "")}" style="width:140px"></td>
         </tr>`).join("")}</tbody></table></div>
+    ${isRescan && missing.length ? `
+    <div class="card-panel missing-panel">
+      <div class="row" style="justify-content:space-between"><h2>No longer on ${esc(scan.drive)} (${missing.length})</h2>
+        <div class="inline"><button class="btn small" data-rm="all">Remove all</button><button class="btn small" data-rm="none">Keep all</button></div></div>
+      <p class="faint">These are recorded on ${esc(scan.drive)} but were not found in this scan. Ticked ones are removed from the catalogue
+        (nothing on disk is touched). Untick any that are still there, for example in a folder you did not scan, or that you moved and will record elsewhere.</p>
+      <div class="table-wrap"><table><thead><tr><th></th><th>Title</th><th>Year</th><th>Season</th><th>Size</th><th>Info</th></tr></thead>
+        <tbody>${missing.map(m => `<tr data-mid="${m.id}">
+          <td><input type="checkbox" data-rm-row ${scan.removeIds.has(m.id) ? "checked" : ""}></td>
+          <td>${esc(m.title)}${m.action_plan ? ` <span class="chip warn">${esc(m.action_plan)}</span>` : ""}</td>
+          <td class="num">${esc(m.year ?? "")}</td><td>${esc(seasonText(m))}</td>
+          <td class="num">${fmtBytes(m.size_bytes)}</td>
+          <td>${m.imdb_id ? `<span class="chip" title="Its IMDb info and poster go with it">IMDb matched</span>` : ""}${m.collection ? ` <span class="faint">${esc(m.collection)}</span>` : ""}</td>
+        </tr>`).join("")}</tbody></table></div>
+    </div>` : ""}
     <datalist id="dl-q">${facets.qualities.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
     <datalist id="dl-c">${facets.containers.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
     <datalist id="dl-r">${facets.remarks.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
@@ -1039,16 +1085,39 @@ function renderScanConfirm(scan, drives, facets) {
     const label = scan.drive;
     const d = drives.find(x => x.label.toLowerCase() === label.toLowerCase());
     const sel = scan.entries.filter(e => scan.ticked.has(e.i));
-    const bytes = sel.reduce((a, e) => a + (e.size_bytes || 0), 0);
+    let bytes = sel.reduce((a, e) => a + (e.size_bytes || 0), 0);
+    if (isRescan) {
+      const add = sel.filter(e => !e.match).length, rm = scan.removeIds.size;
+      const chg = sel.filter(e => e.status === "changed").length, same = sel.filter(e => e.status === "same").length;
+      // what the drive will hold: ticked rows, unticked rows already recorded, and missing titles kept
+      const used = bytes + scan.entries.filter(e => !scan.ticked.has(e.i) && e.match).reduce((a, e) => a + (e.match.size_bytes || 0), 0)
+        + missing.filter(m => !scan.removeIds.has(m.id)).reduce((a, m) => a + (m.size_bytes || 0), 0);
+      $("#tickCount").textContent = `${add} new · ${chg} changed · ${same} unchanged · ${rm} to remove`;
+      $("#scanSave").textContent = `Update ${label}`;
+      $("#scanSave").disabled = !sel.length && !rm;
+      $("#driveInfo").innerHTML = d ? `Now ${fmtInt(d.items)} titles · ${fmtBytes(d.used_bytes)}. After: ${fmtInt(d.items + add - rm)} titles · ${fmtBytes(used)}${
+        d.capacity_bytes ? ` of ${fmtBytes(d.capacity_bytes, 1)}` : ""}` : "";
+    } else {
     $("#tickCount").textContent = `${sel.length} of ${scan.entries.length} ticked · ${fmtBytes(bytes)}`;
     $("#scanSave").textContent = label ? `Record ${sel.length} ${sel.length === 1 ? "title" : "titles"} on ${label}` : "Choose a drive";
     $("#scanSave").disabled = !label || !sel.length;
     $("#driveInfo").innerHTML = !label ? "" : !d ? `<span class="chip warn">New drive</span> ${esc(label)} will be added to your drive list`
       : `${esc(d.label)} has ${fmtInt(d.items)} titles · ${fmtBytes(d.used_bytes)} used${d.capacity_bytes ? ` of ${fmtBytes(d.capacity_bytes, 1)} · after this: ${
           d.capacity_bytes - d.used_bytes - bytes < 0 ? `<span class="over-note">${fmtBytes(bytes - (d.capacity_bytes - d.used_bytes))} over capacity</span>` : `${fmtBytes(d.capacity_bytes - d.used_bytes - bytes)} free`}` : ""}`;
+    }
     $$("tr", body).forEach(tr => {
       const e = entry(tr);
       tr.classList.toggle("sel", scan.ticked.has(e.i));
+      if (isRescan) {
+        const m = e.match;
+        const what = { size_bytes: () => `size ${fmtBytes(m.size_bytes)} → ${fmtBytes(e.size_bytes)}`, quality: () => `${m.quality || "?"} → ${e.quality}`,
+          container: () => `${m.container || "?"} → ${e.container}`, remark: () => `${m.remark || "none"} → ${e.remark}`, episodes: () => `ep ${m.episodes || "?"} → ${e.episodes}` };
+        const others = e.existing.filter(x => (x.drive || "").toLowerCase() !== label.toLowerCase());
+        $(".existing", tr).innerHTML = (e.status === "new" ? `<span class="chip status-new">New</span>`
+          : e.status === "changed" ? `<span class="chip warn" title="${esc((e.changes || []).map(k => what[k]?.()).filter(Boolean).join(" · "))}">Changed</span> <span class="faint">${esc((e.changes || []).map(k => what[k]?.()).filter(Boolean).join(" · "))}</span>`
+          : `<span class="faint">Unchanged</span>`) + others.map(x => ` <span class="chip">On ${esc(x.drive || "?")}</span>`).join("");
+        return;
+      }
       $(".existing", tr).innerHTML = e.existing.map(x => {
         const same = label && (x.drive || "").toLowerCase() === label.toLowerCase();
         return `<span class="chip ${same ? "warn" : ""}" title="${esc([x.title, x.year, seasonText(x), x.quality, x.remark, fmtBytes(x.size_bytes)].filter(Boolean).join(" · "))}">${same ? "Already on this drive" : `On ${esc(x.drive || "?")}`}</span>`;
@@ -1069,6 +1138,22 @@ function renderScanConfirm(scan, drives, facets) {
     const k = e.target.dataset.k;
     if (k) entry(e.target.closest("tr"))[k] = e.target.value;
   });
+  const mp = $(".missing-panel");
+  const tm = $("#toMissing");
+  if (tm) tm.onclick = e => { e.preventDefault(); mp ? mp.scrollIntoView({ behavior: "smooth" }) : toast("Nothing to remove"); };
+  if (mp) {
+    mp.addEventListener("change", e => {
+      if (!e.target.matches("[data-rm-row]")) return;
+      const id = Number(e.target.closest("tr").dataset.mid);
+      e.target.checked ? scan.removeIds.add(id) : scan.removeIds.delete(id);
+      refresh();
+    });
+    $$("[data-rm]", mp).forEach(b => b.onclick = () => {
+      scan.removeIds = new Set(b.dataset.rm === "all" ? missing.map(m => m.id) : []);
+      $$("[data-rm-row]", mp).forEach(c => c.checked = b.dataset.rm === "all");
+      refresh();
+    });
+  }
   $("#tickAll").onchange = e => { scan.ticked = new Set(e.target.checked ? scan.entries.map(x => x.i) : []); $$("[data-tick-row]", body).forEach(c => c.checked = e.target.checked); refresh(); };
   $$("[data-tick]", view).forEach(b => b.onclick = () => {
     const how = b.dataset.tick;
@@ -1076,7 +1161,7 @@ function renderScanConfirm(scan, drives, facets) {
     $$("tr", body).forEach(tr => { $("[data-tick-row]", tr).checked = scan.ticked.has(entry(tr).i); });
     refresh();
   });
-  $("#confDrive").oninput = e => {
+  if (!isRescan) $("#confDrive").oninput = e => {
     const before = scan.drive;
     scan.drive = e.target.value.trim();
     // untick titles already on the newly chosen drive, re-tick those that were only unticked for the old one
@@ -1087,7 +1172,7 @@ function renderScanConfirm(scan, drives, facets) {
     $$("tr", body).forEach(tr => { $("[data-tick-row]", tr).checked = scan.ticked.has(entry(tr).i); });
     refresh();
   };
-  $("#rescan").onclick = () => go("scan", new URLSearchParams({ new: "1", drive: scan.drive }));
+  $("#rescan").onclick = () => { if (isRescan) lastScan = null; go("scan", new URLSearchParams(isRescan ? { new: "1", rescan: scan.drive } : { new: "1", drive: scan.drive })); };
   $("#scanCancel").onclick = () => {
     if (!confirm("Discard this scan? Nothing has been recorded.")) return;
     lastScan = null;
@@ -1096,6 +1181,8 @@ function renderScanConfirm(scan, drives, facets) {
   $("#scanSave").onclick = async () => {
     const sel = scan.entries.filter(e => scan.ticked.has(e.i));
     if (sel.some(e => !String(e.title || "").trim())) return toast("Every ticked row needs a title", "err");
+    const rm = isRescan ? [...scan.removeIds] : [];
+    if (rm.length && !confirm(`Remove ${rm.length} ${rm.length === 1 ? "title" : "titles"} no longer on ${scan.drive} from the catalogue?\n\nNothing on disk is touched.`)) return;
     const btn = $("#scanSave");
     btn.disabled = true;
     try {
@@ -1103,10 +1190,12 @@ function renderScanConfirm(scan, drives, facets) {
         drive: scan.drive,
         entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
-          size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null })),
+          size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null,
+          match_id: isRescan && e.match ? e.match.id : undefined })),
+        remove_ids: rm,
       } });
       lastScan = null;
-      toast(`Recorded ${r.added} titles on ${r.drive}`, "ok");
+      toast(isRescan ? `${r.drive} updated: ${r.added} added, ${r.updated} updated, ${r.removed} removed` : `Recorded ${r.added} titles on ${r.drive}`, "ok");
       refreshAfterChange();
       go(`drive/${encodeURIComponent(r.drive)}`);
     } catch (e) { toast(e.message, "err"); btn.disabled = false; }

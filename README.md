@@ -78,6 +78,11 @@ and Metascore. Get a free key (1,000 lookups a day) and paste it in **Settings**
   which titles are already in the catalogue, and lets you fix titles, untick rows and choose the drive before
   anything is recorded. Scanning only works from the computer running CineVault (start it with
   `--allow-remote` to allow it from other machines).
+- **Rescan drive** (on a drive's page): scan the drive again to bring its list up to date. The confirmation page
+  shows what is new, what changed (size, quality, edition, episodes) and what is no longer on the drive. Titles
+  found again keep their IMDb info, poster, collection, action plan, notes and catalogue title; only their file
+  details are refreshed. Titles no longer found are removed only if you leave them ticked. If the folder turns out
+  empty or unreachable, nothing is changed.
 - **Export**: download the catalogue, with ratings, as an Excel file.
 
 ## Re-importing the spreadsheet

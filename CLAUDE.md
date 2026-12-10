@@ -61,6 +61,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   TrueHD and regular copies are separate versions and not duplicates of each other. Different resolutions of
   the same version (1080p vs 720p) are duplicates, as the user wants.
 - Deleting an item only removes the catalogue entry, never files on disk.
+- Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
+  (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
+  the drive's unmatched items as `missing`. `/api/scan/import` updates entries with `match_id` in place (file
+  fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
 
 ## Conventions
 
