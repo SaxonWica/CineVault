@@ -355,7 +355,7 @@ def collections():
 
 
 # Copies of a different version are not duplicates: a 3D copy (remark 3D-HALFSBS, 3D-OVERUNDER...),
-# an UltraHD copy (quality 2160p) and a TrueHD copy (remark TrueHD / TrueHD Atmos) are each kept
+# an UltraHD copy (quality 2160p) and a TrueHD copy (remark TrueHD; older entries may say TrueHD Atmos) are each kept
 # apart from the regular copy. Two copies of the same version (e.g. 1080p and 720p regular) still show up.
 EDITION_SQL = ("CASE WHEN UPPER(COALESCE(i.remark,'')) LIKE '3D%' THEN '3D' "
                "WHEN i.quality = '2160p' THEN 'UHD' "

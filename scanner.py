@@ -24,7 +24,7 @@ QUALITY_RX = [("2160p", r"2160p|\b4k\b|\buhd\b"), ("1080p", r"1080p"), ("1080i",
               ("720p", r"720p"), ("480p", r"480p|\bdvdrip\b|\bxvid\b|\bdivx\b"), ("576p", r"576p")]
 REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half-?sbs)\b"), ("3D-FULLSBS", r"\b(f-?sbs|full-?sbs)\b"),
              ("3D-HALFOU", r"\b(h-?ou|half-?ou|half-?tab)\b"), ("3D-OVERUNDER", r"\b(ou|tab|over-?under)\b"),
-             ("TrueHD Atmos", r"truehd.{0,4}atmos|atmos.{0,4}truehd"), ("TrueHD", r"truehd"),
+             ("TrueHD", r"truehd"),
              ("WebRip", r"\bweb[ ._-]?(rip|dl|hd)\b|\bwebr\b")]
 # Any web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is catalogued as WebRip and named "WebR" by the renamer.
 # A bare "web" only counts after the title ("Charlotte's Web" is a title, "Avedon 2026 1080p WEB" a release).

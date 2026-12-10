@@ -35,8 +35,10 @@ def edition_tag(info):
     """Tag after the year: 3D, TrueHD and UltraHD (kept apart), and WebR for WEB / WEBRip / WEB-DL releases."""
     tags = []
     remark = info.get("remark") or ""
-    if remark.upper().startswith("3D") or remark.upper().startswith("TRUEHD"):
+    if remark.upper().startswith("3D"):
         tags.append(remark)
+    elif remark.upper().startswith("TRUEHD"):     # just "TrueHD", also for TrueHD Atmos
+        tags.append("TrueHD")
     elif info.get("quality") == "2160p":
         tags.append("2160p")
     if info.get("web") or remark == "WebRip":    # every web download, as scanner.parse_name sees it

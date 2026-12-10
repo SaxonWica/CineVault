@@ -41,6 +41,12 @@ KIND_RULES = [
 ]
 
 
+def clean_remark(v):
+    """The edition from the sheet; "TrueHD Atmos" is catalogued as just "TrueHD"."""
+    s = clean_str(v)
+    return "TrueHD" if s and re.match(r"truehd.*atmos", s, re.I) else s
+
+
 def clean_str(v):
     if v is None:
         return None
@@ -102,7 +108,7 @@ def read_hdd(wb):
             "year": clean_year(rec.get("year")),
             "quality": clean_str(rec.get("quality")),
             "container": clean_str(rec.get("container")),
-            "remark": clean_str(rec.get("remark")),
+            "remark": clean_remark(rec.get("remark")),
             "size_bytes": int(size) if isinstance(size, (int, float)) else None,
             "audio": clean_str(rec.get("audio")),
             "subtitle": clean_str(rec.get("subtitle")),

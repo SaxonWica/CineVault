@@ -57,7 +57,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Drives cards and listed on `#/discs`; the Manage table shows both.
 - Series rows: `season` (e.g. "3") and `episodes` (a range like "13-24"). A copy or duplicate must match title,
   year, season and episodes, so different seasons or episode ranges are never counted as copies.
-- The edition lives in `remark` (`3D-HALFSBS`, `3D-OVERUNDER`, `TrueHD`, `TrueHD Atmos`, `WebRip`, `DVD5`...).
+- The edition lives in `remark` (`3D-HALFSBS`, `3D-OVERUNDER`, `TrueHD` (never `TrueHD Atmos`: scans, the importer and `init_db()` all turn it into `TrueHD`), `WebRip`, `DVD5`...).
   Quality is in `quality` (`2160p` = UltraHD).
 - Duplicates (`/api/duplicates`) group by IMDb id or norm(title)+year **and version**: 3D, UHD (2160p),
   TrueHD and regular copies are separate versions and not duplicates of each other. Different resolutions of

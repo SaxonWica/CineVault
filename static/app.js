@@ -940,7 +940,7 @@ async function renderRenamer(params) {
           <button class="btn" id="renBrowse">Browse…</button></div></div>
       <div class="inline" style="gap:18px;margin:4px 0 14px;flex-wrap:wrap">
         <label class="inline"><input type="checkbox" id="renEdition" ${opts.add_edition ? "checked" : ""}> Add the edition after the year for TrueHD, 3D, 2160p and WebR (WEB / WEBRip)
-          <span class="faint">("Godzilla Minus One [2023] TrueHD Atmos")</span></label>
+          <span class="faint">("Godzilla Minus One [2023] TrueHD")</span></label>
         <label class="inline"><input type="checkbox" id="renFiles" ${opts.files ? "checked" : ""}> Also rename video files lying directly in the folder</label>
       </div>
       <button class="btn primary" id="renScan">Read folder names</button>

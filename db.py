@@ -139,6 +139,8 @@ def init_db():
         for col in ("scan_path", "scan_name", "scan_file", "scanned_at"):
             if col not in have:
                 conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
+        # The edition is just "TrueHD", with or without Atmos.
+        conn.execute("UPDATE items SET remark = 'TrueHD' WHERE remark LIKE 'TrueHD %Atmos'")
 
 
 DRIVE_STATUSES = ("active", "spare", "retired", "failed")
