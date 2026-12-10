@@ -901,6 +901,8 @@ const DUP_SORTS = {
 /* ---------------------------------------------------------------- extra tools */
 
 const TOOLS = [
+  { id: "organize", href: "#/organize", name: "Organize", icon: "⇄",
+    text: "Bring franchises and series spread over several drives together: Hunger Games, Star Wars, all seasons of a series. Shows recommended moves that fit the free space; nothing is moved until you choose." },
   { id: "renamer", name: "Renamer", icon: "✎",
     text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
 ];
@@ -911,7 +913,7 @@ async function renderTools(parts, params) {
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
     <div class="tool-grid">${TOOLS.map(t => `
-      <a class="tool-card" href="#/tools/${t.id}"><div class="tool-icon">${t.icon}</div>
+      <a class="tool-card" href="${t.href || `#/tools/${t.id}`}"><div class="tool-icon">${t.icon}</div>
         <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
 }
 
@@ -1153,6 +1155,7 @@ async function renderOrganize() {
   let filter = "", showHidden = false, poll = null;
 
   view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
     <div class="page-head"><div><h1>Organize</h1>
       <div class="sub">Franchises and series spread over several drives, with a recommendation for bringing each one together on one drive.
         These are suggestions only: nothing changes until you choose to add a recommendation to the action plan or mark it as moved.</div>
@@ -2527,7 +2530,7 @@ async function openEdit(it, onDone) {
 async function route() {
   const { parts, params } = parseHash();
   const name = parts[0] || "home";
-  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives")));
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || (name === "organize" && a.dataset.route === "tools")));
   renderSideDrives();
   // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
   document.body.classList.toggle("sensitive", name === "tools" && parts[1] === "renamer");
