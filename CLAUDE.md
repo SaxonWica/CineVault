@@ -61,7 +61,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Quality is in `quality` (`2160p` = UltraHD).
 - Duplicates (`/api/duplicates`) group by IMDb id or norm(title)+year **and version**: 3D, UHD (2160p),
   TrueHD and regular copies are separate versions and not duplicates of each other. Different resolutions of
-  the same version (1080p vs 720p) are duplicates, as the user wants.
+  the same version (1080p vs 720p) are duplicates, as the user wants. The page (`#/duplicates?drive=<label>`) is a
+  card on Extra tools, not in the sidebar; the drive filter keeps titles with a copy on that drive.
 - Deleting an item only removes the catalogue entry, never files on disk.
 - The library asks `/api/items` with `group=series`: all seasons of a series (`SERIES_KEY`: IMDb id, else the
   IMDb id of a matched season with the same norm title, else norm title) come back as one row with

@@ -539,3 +539,7 @@ body.sensitive::after {
 .match-none { display: flex; gap: 14px; align-items: center; margin-top: 16px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); }
 .match-none b { color: var(--text); }
 .match-none .btn { flex: none; }
+
+/* duplicates: copies on the drive chosen in the drive filter */
+.dup .copy.on-drive .d, .dup-table tr.on-drive .drive-cell { color: var(--accent); font-weight: 700; }
+.dup .copy.on-drive { background: rgba(240, 180, 76, .07); }

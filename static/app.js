@@ -1019,6 +1019,8 @@ const DUP_SORTS = {
 /* ---------------------------------------------------------------- extra tools */
 
 const TOOLS = [
+  { id: "duplicates", href: "#/duplicates", name: "Duplicates", icon: "⧉",
+    text: "Titles you own more than once, in the same version (3D, UltraHD and TrueHD copies are kept apart). Filter by drive, see how much space keeping only the largest copy frees, and tick copies to move or delete." },
   { id: "organize", href: "#/organize", name: "Organize", icon: "⇄",
     text: "Bring franchises and series spread over several drives together: Hunger Games, Star Wars, all seasons of a series. Shows recommended moves that fit the free space; nothing is moved until you choose." },
   { id: "renamer", name: "Renamer", icon: "✎",
@@ -1454,20 +1456,32 @@ async function renderOrganize() {
   });
 }
 
-async function renderDuplicates() {
+async function renderDuplicates(params) {
   view.innerHTML = `<div class="loading">Loading…</div>`;
-  const [groups, facets] = await Promise.all([api("/api/duplicates"), loadFacets()]);
-  for (const g of groups) {
+  const [all, facets] = await Promise.all([api("/api/duplicates"), loadFacets()]);
+  for (const g of all) {
     g.copies.sort((a, b) => (b.size_bytes || 0) - (a.size_bytes || 0));   // largest copy first
     g.free = g.bytes - (g.copies[0].size_bytes || 0);
   }
+  // drive filter: only the titles with a copy on that drive
+  const drive = new URLSearchParams(params).get("drive") || "";
+  const perDrive = {};
+  for (const g of all) for (const d of new Set(g.copies.map(c => c.drive || "?"))) perDrive[d] = (perDrive[d] || 0) + 1;
+  const driveOrder = facets.drives.filter(d => perDrive[d]).concat(Object.keys(perDrive).filter(d => !facets.drives.includes(d)));
+  const groups = drive ? all.filter(g => g.copies.some(c => (c.drive || "?") === drive)) : all;
+  const onDrive = c => drive && (c.drive || "?") === drive;
   const wasted = groups.reduce((a, g) => a + g.free, 0);
   const mode = localStorage.getItem("cv.dupview") || "cards";
   view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
     <div class="page-head"><div><h1>Duplicates</h1>
-      <div class="sub">${groups.length} titles you own more than once · about ${fmtBytes(wasted)} could be freed by keeping only the largest copy</div>
+      <div class="sub">${groups.length} titles you own more than once${drive ? ` with a copy on <b>${esc(drive)}</b>` : ""} · about ${fmtBytes(wasted)} could be freed by keeping only the largest copy</div>
       <div class="sub faint">Grouped by IMDb match, or by identical title and year. Different versions of a film are not counted as duplicates: 3D, UltraHD (2160p) and TrueHD copies are kept apart from the regular copy. Fetching movie info finds more, such as "Star Wars Episode 4" and "Star Wars - Episode IV".</div></div>
       <div class="inline">
+        <select id="dupDrive" title="Only titles with a copy on this drive">
+          <option value="">All drives (${all.length})</option>
+          ${driveOrder.map(d => `<option value="${esc(d)}" ${d === drive ? "selected" : ""}>${esc(d)} (${perDrive[d]})</option>`).join("")}
+        </select>
         <input type="search" class="plain" id="dupFilter" placeholder="Filter" style="width:220px">
         <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}" title="Cards">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/></svg></button>
@@ -1475,13 +1489,15 @@ async function renderDuplicates() {
           <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button></div>
       </div></div>
     <div id="dups"></div>`;
-  $$("[data-dv]", view).forEach(b => b.onclick = () => { localStorage.setItem("cv.dupview", b.dataset.dv); renderDuplicates(); });
-  if (mode === "table") return renderDupTable(groups, facets);
+  $$("[data-dv]", view).forEach(b => b.onclick = () => { localStorage.setItem("cv.dupview", b.dataset.dv); renderDuplicates(params); });
+  $("#dupDrive").onchange = e => go("duplicates", new URLSearchParams(e.target.value ? { drive: e.target.value } : {}));
+  if (!groups.length) { $("#dups").innerHTML = `<div class="empty"><h2>No duplicates${drive ? ` on ${esc(drive)}` : ""}</h2></div>`; return; }
+  if (mode === "table") return renderDupTable(groups, facets, onDrive);
   $("#dups").innerHTML = `${groups.map(g => `
       <div class="dup" data-t="${esc(g.title.toLowerCase())}">
         <div class="head"><b>${esc(g.title)} <span class="faint">${esc(g.year ?? "")}</span>${g.edition ? ` <span class="chip ${g.edition === "3D" ? "three-d" : ""}">${esc(g.edition)}</span>` : ""}</b><span class="muted">${g.n} copies · ${fmtBytes(g.bytes)}</span></div>
         <div class="copies">${g.copies.map(c => `
-          <div class="copy" data-id="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
+          <div class="copy ${onDrive(c) ? "on-drive" : ""}" data-id="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
             <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")}</span>
             ${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}
             <span class="num muted" style="width:80px;text-align:right">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>
@@ -1495,7 +1511,7 @@ async function renderDuplicates() {
 
 // Spreadsheet-style view: one row per copy, copies of a title kept together (largest first),
 // sortable column headers, tick boxes, and the move / delete bar.
-function renderDupTable(groups, facets) {
+function renderDupTable(groups, facets, onDrive = () => false) {
   const wrap = $("#dups");
   const selected = new Set();
   let sort = JSON.parse(localStorage.getItem("cv.dupsort") || '{"key":"title","dir":1}');
@@ -1513,7 +1529,7 @@ function renderDupTable(groups, facets) {
   const body = $("tbody", wrap);
   const ordered = [...groups].sort((a, b) => sort.dir * DUP_SORTS[sort.key](a, b) || DUP_SORTS.title(a, b));
   body.innerHTML = ordered.map((g, gi) => g.copies.map((c, ci) => `
-    <tr data-id="${c.id}" data-g="${gi}" data-t="${esc(g.title.toLowerCase())}" class="${gi % 2 ? "alt" : ""} ${ci === 0 ? "first" : ""}">
+    <tr data-id="${c.id}" data-g="${gi}" data-t="${esc(g.title.toLowerCase())}" class="${gi % 2 ? "alt" : ""} ${ci === 0 ? "first" : ""} ${onDrive(c) ? "on-drive" : ""}">
       <td><input type="checkbox" data-sel="${c.id}"></td>
       <td>${ci === 0 ? `<b>${esc(g.title)}</b>${g.edition ? ` <span class="chip ${g.edition === "3D" ? "three-d" : ""}">${esc(g.edition)}</span>` : ""}`
         : `<span class="faint">${c.title !== g.title ? esc(c.title) : "〃"}</span>`}</td>
@@ -1550,7 +1566,7 @@ function renderDupTable(groups, facets) {
   $$("th[data-sort]", wrap).forEach(th => th.onclick = () => {
     const key = th.dataset.sort;
     localStorage.setItem("cv.dupsort", JSON.stringify({ key, dir: sort.key === key ? -sort.dir : (key === "title" || key === "year" ? 1 : -1) }));
-    renderDupTable(groups, facets);
+    renderDupTable(groups, facets, onDrive);
     $("#dupFilter").dispatchEvent(new Event("input"));
   });
   $("#dupFilter").oninput = e => {
@@ -2664,7 +2680,7 @@ async function openEdit(it, onDone) {
 async function route() {
   const { parts, params } = parseHash();
   const name = parts[0] || "home";
-  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || (name === "organize" && a.dataset.route === "tools")));
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || ((name === "organize" || name === "duplicates") && a.dataset.route === "tools")));
   renderSideDrives();
   // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
   document.body.classList.toggle("sensitive", name === "tools" && parts[1] === "renamer");
@@ -2675,7 +2691,7 @@ async function route() {
     else if (name === "discs") await renderDiscs();
     else if (name === "drive") await renderDrive(parts[1]);
     else if (name === "collections") await renderCollections();
-    else if (name === "duplicates") await renderDuplicates();
+    else if (name === "duplicates") await renderDuplicates(params);
     else if (name === "organize") await renderOrganize();
     else if (name === "tools") await renderTools(parts, params);
     else if (name === "review") await renderReview();
