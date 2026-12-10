@@ -477,9 +477,13 @@ def list_items():
                       "  (c.title = pg.title COLLATE NOCASE AND c.year IS pg.year)) "
                       " AND c.season IS pg.season AND c.episodes IS pg.episodes) AS other_copies")
         page_order = re.sub(r"\b[it]\.", "", order_sql)
-        if args.get("group") == "series":
+        group = args.get("group")
+        if group in ("series", "titles"):
             # All seasons of a series make one entry (its first season stands for it); open it with ?series=<key>.
-            gkey = f"CASE WHEN i.kind = 'series' THEN {SERIES_KEY} ELSE '#' || i.id END"
+            # With group=titles every copy of a film (1080p, 2160p, TrueHD, 3D, on any drive) makes one entry too.
+            film_key = (f"'f:' || COALESCE(i.imdb_id, norm(i.title) || '|' || COALESCE(i.year, ''))"
+                        if group == "titles" else "'#' || i.id")
+            gkey = f"CASE WHEN i.kind = 'series' THEN {SERIES_KEY} ELSE {film_key} END"
             total, total_bytes = conn.execute(
                 f"{SERIES_WITH}SELECT COUNT(DISTINCT {gkey}), COALESCE(SUM(i.size_bytes),0) {base}", params).fetchone()
             outer_order = page_order.replace("size_bytes", "group_bytes")
@@ -494,11 +498,25 @@ def list_items():
                 f"pg AS (SELECT * FROM g WHERE rn = 1 ORDER BY {outer_order}, id LIMIT ? OFFSET ?) "
                 f"SELECT pg.*, {copies_sql} FROM pg ORDER BY {outer_order}, id",
                 params + [per_page, (page - 1) * per_page]))
+            # the copies behind each film card on this page (only those the filters let through)
+            film_keys = [d["gkey"] for d in found if d["group_count"] > 1 and d["gkey"].startswith("f:")]
+            versions = {}
+            if film_keys:
+                for r in conn.execute(
+                        f"{SERIES_WITH}, f AS (SELECT i.id, i.quality, i.remark, i.drive, i.size_bytes, {gkey} AS gkey {base}) "
+                        f"SELECT * FROM f WHERE gkey IN ({','.join('?' * len(film_keys))}) "
+                        "ORDER BY CASE quality WHEN '2160p' THEN 0 WHEN '1080p' THEN 1 WHEN '1080i' THEN 2 WHEN '720p' THEN 3 ELSE 4 END, id",
+                        params + film_keys):
+                    versions.setdefault(r["gkey"], []).append(
+                        {"id": r["id"], "quality": r["quality"], "remark": r["remark"], "drive": r["drive"],
+                         "size_bytes": r["size_bytes"]})
             items = []
             for d in found:
                 d.pop("rn")
                 key = d.pop("gkey")
-                if d["group_count"] > 1:
+                if d["group_count"] > 1 and key.startswith("f:"):
+                    d["film_copies"] = versions.get(key, [])
+                elif d["group_count"] > 1:
                     d["series_key"] = key
                 else:
                     for k in [k for k in d if k.startswith("group_")]:

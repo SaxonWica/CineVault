@@ -96,12 +96,13 @@ function posterHtml(it, { tags = true, lazy = true } = {}) {
   let extra = "";
   if (tags) {
     const x = [];
-    if (it.remark && it.remark.startsWith("3D")) x.push(`<span>3D</span>`);
+    if (it.remark && it.remark.startsWith("3D") && !it.film_copies) x.push(`<span>3D</span>`);
     if (it.series_key) x.push(`<span class="copies" title="${it.group_count} entries">${it.group_count}</span>`);
-    else if (it.other_copies) x.push(`<span class="copies" title="You have ${it.other_copies} other cop${it.other_copies > 1 ? "ies" : "y"}">×${it.other_copies + 1}</span>`);
+    else if (it.other_copies && !it.film_copies) x.push(`<span class="copies" title="You have ${it.other_copies} other cop${it.other_copies > 1 ? "ies" : "y"}">×${it.other_copies + 1}</span>`);
+    const q = it.film_copies ? filmVersions(it).join(" · ") : !it.series_key && it.quality;
     extra = `${x.length ? `<div class="x-tag">${x.join("")}</div>` : ""}
-      ${it.quality && !it.series_key ? `<div class="q-tag">${esc(it.quality)}</div>` : ""}
-      ${it.series_key ? `<div class="drive-tag">${esc(groupDrives(it))}</div>` : it.drive ? `<div class="drive-tag">${esc(it.drive)}</div>` : ""}`;
+      ${q ? `<div class="q-tag">${esc(q)}</div>` : ""}
+      ${it.series_key || it.film_copies ? `<div class="drive-tag">${esc(groupDrives(it))}</div>` : it.drive ? `<div class="drive-tag">${esc(it.drive)}</div>` : ""}`;
   }
   return `<div class="poster">${ph}${img}${extra}</div>`;
 }
@@ -112,6 +113,14 @@ function groupSeasons(it) {
   if (a == null) return `${it.group_count} parts`;
   return a === b ? `Season ${a} · ${it.group_count} parts` : `Seasons ${a}–${b}`;
 }
+// The versions of a film shown as one card: "TrueHD", "2160p", "3D" or the quality of a regular copy.
+const versionLabel = c => c.remark && c.remark.startsWith("3D") ? "3D" : c.remark && c.remark.startsWith("TrueHD") ? "TrueHD"
+  : c.quality === "2160p" ? "2160p" : c.quality || c.remark || "?";
+const filmVersions = it => [...new Set(it.film_copies.map(versionLabel))];
+const filmCopiesText = it => {
+  const v = filmVersions(it);
+  return v.length > 1 ? `${it.film_copies.length} versions` : `${it.film_copies.length} copies`;
+};
 const groupDrives = it => it.group_drive_min === it.group_drive_max ? (it.group_drive_min || "") : `${it.group_drive_min} – ${it.group_drive_max}`;
 
 function cardHtml(it) {
@@ -126,7 +135,7 @@ function cardHtml(it) {
   return `<div class="card" data-id="${it.id}" title="${esc(it.title)}">
     ${posterHtml(it)}
     <div class="t">${esc(it.title)}</div>
-    <div class="y"><span>${it.season || it.episodes ? esc(seasonText(it)) : esc(it.year ?? "—")}</span>${r.join("")}</div>
+    <div class="y"><span>${it.season || it.episodes ? esc(seasonText(it)) : esc(it.year ?? "—")}${it.film_copies ? ` · ${filmCopiesText(it)}` : ""}</span>${r.join("")}</div>
   </div>`;
 }
 
@@ -622,7 +631,8 @@ async function renderLibrary(container = view, params = parseHash().params, opts
   query.delete("view");
   for (const [k, v] of Object.entries(fixed)) query.set(k, v);
   query.set("per_page", mode === "table" ? "100" : "60");
-  if (!series) query.set("group", "series");             // every season of a series makes one entry
+  // every season of a series makes one entry; on posters every copy of a film does too (the table lists each copy)
+  if (!series) query.set("group", mode === "table" ? "series" : "titles");
   else if (!p.get("sort")) query.set("sort", "season");
 
   const results = $("#results", container);
@@ -2139,7 +2149,7 @@ function renderItem(m, it) {
           <button class="btn small ghost" data-act="copy-path">Copy</button></dd>
       </dl></details>` : ""}
     ${it.action_plan ? `<div class="action-plan"><b>Action plan:</b> ${esc(it.action_plan)}</div>` : ""}
-    ${it.copies.length ? `<div class="copies-list"><h2 style="margin-bottom:6px">Also on</h2>
+    ${it.copies.length ? `<div class="copies-list"><h2 style="margin-bottom:6px">Other copies</h2>
       ${it.copies.map(c => `<div class="copy" data-copy="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
         <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")} ${esc(c.remark ?? "")}</span>
         <span class="num muted">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>` : ""}`;

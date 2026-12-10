@@ -65,7 +65,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Deleting an item only removes the catalogue entry, never files on disk.
 - The library asks `/api/items` with `group=series`: all seasons of a series (`SERIES_KEY`: IMDb id, else the
   IMDb id of a matched season with the same norm title, else norm title) come back as one row with
-  `series_key` and `group_*` fields; `?series=<key>` lists its seasons (sort `season`).
+  `series_key` and `group_*` fields; `?series=<key>` lists its seasons (sort `season`). The poster view asks
+  `group=titles`, which also makes every copy of a film (IMDb id, else norm title + year; any version, any
+  drive) one card with `film_copies` (quality, remark, drive per copy); the table view keeps `group=series`
+  and lists each copy.
 - Search (`q`): words of 3+ letters match anywhere, shorter words and numbers only whole words; apostrophes
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
 - A scan also reads quality and edition from the folder it starts in and the folders above it (`scanner.folder_tags`:
