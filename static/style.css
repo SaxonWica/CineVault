@@ -510,3 +510,12 @@ body.sensitive::after {
   50% { border-color: rgba(229, 72, 77, 1); box-shadow: inset 0 0 26px rgba(229, 72, 77, .55); }
 }
 @media (prefers-reduced-motion: reduce) { body.sensitive::after { animation: none; border-color: #e5484d; } }
+
+/* title window: move to another drive */
+.location .where .inline { justify-content: center; margin-top: 8px; gap: 6px; }
+.move-drives { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; }
+.move-drive { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.move-drive:hover { border-color: var(--accent); }
+.move-drive:has(input:checked) { border-color: var(--accent); background: rgba(240, 180, 76, .08); }
+.move-drive.full b { color: var(--muted); }
+.chip.danger { background: rgba(239, 91, 91, .22); color: #ff8b8b; }

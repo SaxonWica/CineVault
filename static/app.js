@@ -2110,7 +2110,10 @@ function renderItem(m, it) {
   const location = `
     <div class="location">
       <div class="where"><div class="k">Stored on</div><div class="drive">${esc(it.drive || "—")}</div>
-        ${it.drive ? `<a class="btn small ghost" href="#/drive/${encodeURIComponent(it.drive)}" data-act="close">Open drive</a>` : ""}</div>
+        <div class="inline">
+          ${it.drive ? `<a class="btn small ghost" href="#/drive/${encodeURIComponent(it.drive)}" data-act="close">Open drive</a>` : ""}
+          <button class="btn small" data-act="move" title="Plan a move to another drive, or record one you have made">Move to another drive…</button>
+        </div></div>
       <div class="specs">
         ${spec("Collection", it.collection ? `<a href="#/library?collection=${encodeURIComponent(it.collection)}" data-act="close" style="color:var(--accent)">${esc(it.collection)}</a>` : "")}
         ${spec("Quality", esc(it.quality))}
@@ -2218,6 +2221,7 @@ function renderItem(m, it) {
     refreshAfterChange();
   }));
   m.on("edit", () => openEdit(it, fresh => renderItem(m, fresh)));
+  m.on("move", () => openMoveItem(it, fresh => { renderItem(m, fresh); refreshAfterChange(); }));
   m.on("poster", () => openPoster(it, fresh => renderItem(m, fresh)));
   m.on("delete", async () => {
     if (!confirm(`Delete “${it.title}” on ${it.drive || "no drive"} from the catalogue?\n\nThis removes the catalogue entry only. Nothing on the drive is touched.`)) return;
@@ -2228,6 +2232,75 @@ function renderItem(m, it) {
       refreshAfterChange();
       route();
     } catch (e) { toast(e.message, "err"); }
+  });
+}
+
+// Move one title to another drive: either write "Move to <drive>" in its action plan (nothing changes on
+// disk), or, after the files were moved by hand, record the new drive in the catalogue.
+async function openMoveItem(it, onDone) {
+  const m = modal(`<div class="modal-body"><div class="loading">Loading drives…</div></div>`, { narrow: true });
+  let drives;
+  try { drives = await api("/api/drives"); }
+  catch (e) { m.set(`<div class="modal-body">${esc(e.message)}</div>`); return; }
+  const discMove = drives.find(d => d.label === it.drive)?.media === "disc";
+  drives = drives.filter(d => d.label !== it.drive && (d.media === "hdd" || discMove));
+  const size = it.size_bytes || 0;
+  const planned = (it.action_plan || "").match(/^Move to (.+)$/)?.[1];
+  const copyOn = new Set(it.copies.map(c => c.drive));
+  const freeOf = d => d.capacity_bytes ? d.capacity_bytes - d.used_bytes : null;
+  const rank = d => (d.status === "active" ? 0 : 1);
+  drives.sort((a, b) => rank(a) - rank(b));
+  const row = d => {
+    const free = freeOf(d);
+    const fits = free == null || free >= size;
+    const notes = [
+      d.status !== "active" ? statusChip(d.status) : "",
+      copyOn.has(d.label) ? `<span class="chip">has a copy</span>` : "",
+      d.label === planned ? `<span class="chip warn">in action plan</span>` : "",
+      !fits ? `<span class="chip danger">not enough room</span>` : "",
+    ].join(" ");
+    return `<label class="move-drive ${fits ? "" : "full"}">
+      <input type="radio" name="target" value="${esc(d.label)}" ${d.label === planned ? "checked" : ""}>
+      <b>${esc(d.label)}</b>
+      <span class="muted">${free == null ? "capacity unknown" : free < 0 ? "over capacity" : `${fmtBytes(free)} free`}</span>
+      <span class="spacer" style="flex:1"></span>${notes}</label>`;
+  };
+  m.set(`
+    <div class="modal-body">
+      <h2>Move to another drive</h2>
+      <p class="muted" style="margin:6px 0 14px">“${esc(it.title)}”${it.year ? ` (${esc(it.year)})` : ""}${it.season ? `, season ${esc(it.season)}` : ""}
+        is on <b>${esc(it.drive || "no drive")}</b>${size ? ` and takes ${fmtBytes(size, 2)}` : ""}. Choose where it should go.</p>
+      <div class="move-drives">${drives.length ? drives.map(row).join("") : `<div class="muted">There is no other drive.</div>`}</div>
+      <div class="hint" style="margin-top:12px">CineVault does not copy files. <b>Add to action plan</b> only writes “Move to …”
+        as a reminder; <b>Files are moved</b> changes the drive in the catalogue once you have moved them yourself.</div>
+    </div>
+    <div class="modal-foot">
+      ${planned ? `<button class="btn ghost" data-act="unplan" style="margin-right:auto">Clear action plan</button>` : ""}
+      <button class="btn" data-act="cancel">Cancel</button>
+      <button class="btn" data-act="plan">Add to action plan</button>
+      <button class="btn primary" data-act="moved">Files are moved</button>
+    </div>`);
+  const target = () => $("input[name=target]:checked", m.el)?.value;
+  const save = async (body, msg) => {
+    try {
+      const fresh = await api(`/api/items/${it.id}`, { method: "PUT", body });
+      m.close(); onDone(fresh); toast(msg, "ok"); route();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  m.on("cancel", m.close);
+  m.on("unplan", () => save({ action_plan: null }, "Action plan cleared"));
+  m.on("plan", () => {
+    const t = target();
+    if (!t) return toast("Choose a drive first", "err");
+    save({ action_plan: `Move to ${t}` }, `Action plan: Move to ${t}`);
+  });
+  m.on("moved", () => {
+    const t = target();
+    if (!t) return toast("Choose a drive first", "err");
+    const free = freeOf(drives.find(d => d.label === t));
+    const warn = free != null && free < size ? `\n\n${t} has only ${fmtBytes(Math.max(free, 0))} free in the catalogue.` : "";
+    if (!confirm(`Record that “${it.title}” is now on ${t}?\n\nThis changes the drive in the catalogue from ${it.drive || "no drive"} to ${t} and clears its action plan. Do this after the files are on ${t}.${warn}`)) return;
+    save({ drive: t, action_plan: null }, `Now on ${t}`);
   });
 }
 
