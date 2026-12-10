@@ -1025,16 +1025,143 @@ const TOOLS = [
     text: "Bring franchises and series spread over several drives together: Hunger Games, Star Wars, all seasons of a series. Shows recommended moves that fit the free space; nothing is moved until you choose." },
   { id: "renamer", name: "Renamer", icon: "✎",
     text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
+  { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
+    text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
 ];
 
 async function renderTools(parts, params) {
   if (parts[1] === "renamer") return renderRenamer(params);
+  if (parts[1] === "subtitles") return renderSubtitleCheck(params);
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
     <div class="tool-grid">${TOOLS.map(t => `
       <a class="tool-card" href="${t.href || `#/tools/${t.id}`}"><div class="tool-icon">${t.icon}</div>
         <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
+}
+
+let lastSubCheck = null;   // the subtitle check's result, kept while you move around the app
+
+const SUB_STATUS = {
+  english: { label: "English", cls: "status-new", text: "Has English subtitles" },
+  partly: { label: "Some episodes", cls: "accent", text: "English for some videos only" },
+  other: { label: "Other languages", cls: "warn", text: "Subtitles, but none in English" },
+  none: { label: "No subtitles", cls: "warn", text: "No subtitles at all" },
+  unknown: { label: "Can't tell", cls: "", text: "A disc image (ISO, M2TS, VOB) or a file that cannot be read, or a subtitle file whose language is unclear" },
+  no_video: { label: "No video", cls: "", text: "No video file found (still packed in RAR files?)" },
+};
+
+// "en" -> "English", "French" stays, a bare code is shown in capitals.
+const subLang = l => l === "en" ? "English" : l === "?" ? "language unknown" : /^[a-z]{2,3}$/.test(l) ? l.toUpperCase() : l;
+
+async function renderSubtitleCheck(params) {
+  const recent = JSON.parse(localStorage.getItem("cv.subPaths") || "[]");
+  let filter = localStorage.getItem("cv.subFilter") || "missing";
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>Subtitle check</h1>
+      <div class="sub">Finds the titles in a folder and checks each for English subtitles: a subtitle track inside the MKV or MP4 file,
+        or a subtitle file (.srt, .ass, .vtt, .sub/.idx, .sup) next to the video or in a Subs folder. A file's language comes from its name
+        ("Movie.en.srt", "English.srt"); an .srt without a language in its name is read to see whether it is English. Nothing is changed.</div></div></div>
+    <div class="card-panel">
+      <div class="field"><label>Folder to check</label>
+        <div class="inline"><input type="text" id="subPath" placeholder="e.g. \\\\saxonnuc\\jk8tba\\1080p TrueHD" style="flex:1"
+          value="${esc(params.get("path") || lastSubCheck?.path || recent[0] || "")}">
+          <button class="btn" id="subBrowse">Browse…</button></div></div>
+      <button class="btn primary" id="subGo">Check subtitles</button>
+      ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
+    </div>
+    <div id="subResults"></div>`;
+
+  $$("[data-path]", view).forEach(a => a.onclick = e => { e.preventDefault(); $("#subPath").value = a.dataset.path; });
+  $("#subBrowse").onclick = () => browseFolders($("#subPath").value, p => { $("#subPath").value = p; });
+  $("#subPath").onkeydown = e => { if (e.key === "Enter") $("#subGo").click(); };
+  $("#subGo").onclick = async () => {
+    const path = $("#subPath").value.trim();
+    if (!path) return toast("Type or browse to a folder first", "err");
+    const btn = $("#subGo");
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+    $("#subResults").innerHTML = `<div class="empty"><p>Reading the files… a drive with many titles takes a little while.</p></div>`;
+    try {
+      const r = await api("/api/tools/subtitles/check", { method: "POST", body: { path } });
+      localStorage.setItem("cv.subPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
+      lastSubCheck = r;
+      draw();
+    } catch (e) { toast(e.message, "err"); $("#subResults").innerHTML = ""; }
+    finally { btn.disabled = false; btn.textContent = "Check subtitles"; }
+  };
+
+  const where = e => {
+    const bits = [];
+    if (e.inside_en) bits.push(e.videos > 1 ? `inside ${e.inside_en} of ${e.videos}` : "inside the file");
+    if (e.outside_en) bits.push(e.videos > 1 ? `subtitle file for ${e.outside_en}` : "subtitle file");
+    return bits.join(" · ");
+  };
+  const langList = (langs, max = 6) => {
+    if (!langs.length) return `<span class="faint">—</span>`;
+    const shown = langs.slice(0, max).map(l => l === "en" ? `<b>English</b>` : esc(subLang(l))).join(", ");
+    return shown + (langs.length > max ? ` <span class="faint">+${langs.length - max} more</span>` : "");
+  };
+  const detail = e => `
+    <div class="sub-detail">
+      ${e.files.map(f => `<div class="sub-file"><span class="sub-fname">🎞 ${esc(f.file)}</span>
+        ${f.error ? `<span class="chip warn">Could not read: ${esc(f.error)}</span>`
+          : f.tracks === null ? `<span class="faint">This kind of file is not read inside</span>`
+          : f.tracks.length ? f.tracks.map(t => `<span class="chip ${t.lang === "en" && !t.forced ? "status-new" : ""}">${esc(subLang(t.lang))}${t.forced ? " (forced)" : ""}${t.name ? ` · ${esc(t.name)}` : ""}</span>`).join(" ")
+          : `<span class="faint">No subtitle tracks inside</span>`}</div>`).join("")}
+      ${e.subs.length ? `<div class="sub-file"><span class="sub-fname faint">Subtitle files</span>
+        ${e.subs.map(s => `<span class="chip ${s.lang === "en" && !s.forced ? "status-new" : ""}" title="${esc(s.how === "text" ? "Language read from the text" : s.how === "idx" ? "Language from the .idx file" : s.how === "name" ? "Language from the file name" : "No language in the name")}">${esc(s.file)} · ${esc(subLang(s.lang || "?"))}${s.forced ? " (forced)" : ""}</span>`).join(" ")}</div>` : ""}
+    </div>`;
+
+  const draw = () => {
+    const r = lastSubCheck, box = $("#subResults");
+    if (!r) return;
+    const count = st => r.entries.filter(e => e.status === st).length;
+    const missing = r.entries.filter(e => e.status !== "english");
+    const shown = filter === "all" ? r.entries : filter === "missing" ? missing : r.entries.filter(e => e.status === filter);
+    const btn = (key, label, n) => n || key === filter || key === "all" || key === "missing"
+      ? `<button data-f="${key}" class="${filter === key ? "on" : ""}">${label} <span class="faint">${n}</span></button>` : "";
+    box.innerHTML = `
+      <div class="filters">
+        <span><b>${r.entries.length}</b> titles in <code>${esc(r.path)}</code> · <span style="color:var(--ok)">${count("english")} with English</span>${missing.length ? ` · <span style="color:#ff8b8b">${missing.length} without</span>` : ""}</span>
+        <span class="spacer"></span>
+        <div class="seg" id="subFilter">
+          ${btn("missing", "Without English", missing.length)}${btn("all", "All", r.entries.length)}
+          ${Object.keys(SUB_STATUS).map(k => btn(k, SUB_STATUS[k].label, count(k))).join("")}
+        </div>
+      </div>
+      ${shown.length ? `<div class="table-wrap"><table class="sub-table">
+        <thead><tr><th>Title</th><th>English subtitles</th><th>Inside the video</th><th>Subtitle files</th></tr></thead>
+        <tbody>${shown.map(e => `
+          <tr data-i="${r.entries.indexOf(e)}" class="sub-row">
+            <td><div class="sub-name" title="${esc(e.path)}">${esc(e.name)}</div>
+              ${e.videos > 1 ? `<div class="faint">${e.videos} videos</div>` : ""}</td>
+            <td><span class="chip ${SUB_STATUS[e.status].cls}" title="${esc(SUB_STATUS[e.status].text)}">${SUB_STATUS[e.status].label}${e.status === "partly" ? `: ${e.with_english} of ${e.videos}` : ""}</span>
+              ${where(e) ? `<div class="faint">${where(e)}</div>` : ""}
+              ${e.forced_en ? `<div class="faint">English only for the foreign-language parts (forced)</div>` : ""}</td>
+            <td>${e.readable ? langList(e.inside) : `<span class="faint">${e.videos ? "not read (not MKV / MP4)" : "—"}</span>`}</td>
+            <td>${langList(e.outside)}</td>
+          </tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty"><h2>${filter === "missing" ? "Every title has English subtitles" : "Nothing here"}</h2></div>`}
+      <p class="faint" style="margin-top:10px">Click a row to see each file's subtitle tracks and subtitle files.</p>`;
+
+    $$("#subFilter button", box).forEach(b => b.onclick = () => {
+      filter = b.dataset.f;
+      localStorage.setItem("cv.subFilter", filter);
+      draw();
+    });
+    const tbody = $(".sub-table tbody", box);
+    if (tbody) tbody.onclick = ev => {
+      const tr = ev.target.closest("tr.sub-row");
+      if (!tr) return;
+      const next = tr.nextElementSibling;
+      if (next && next.classList.contains("sub-detail-row")) { next.remove(); tr.classList.remove("open"); return; }
+      tr.classList.add("open");
+      tr.insertAdjacentHTML("afterend", `<tr class="sub-detail-row"><td colspan="4">${detail(r.entries[Number(tr.dataset.i)])}</td></tr>`);
+    };
+  };
+  if (lastSubCheck) draw();
 }
 
 let lastRename = null;   // the renamer's list, kept while you move around the app

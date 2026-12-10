@@ -543,3 +543,14 @@ body.sensitive::after {
 /* duplicates: copies on the drive chosen in the drive filter */
 .dup .copy.on-drive .d, .dup-table tr.on-drive .drive-cell { color: var(--accent); font-weight: 700; }
 .dup .copy.on-drive { background: rgba(240, 180, 76, .07); }
+
+/* subtitle check */
+.sub-table { width: 100%; }
+.sub-table td { vertical-align: top; }
+.sub-row { cursor: pointer; }
+.sub-row:hover td, .sub-row.open td { background: var(--panel-2); }
+.sub-name { font-weight: 600; word-break: break-word; }
+.sub-detail-row td { background: var(--panel-2); }
+.sub-detail { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 6px; }
+.sub-file { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.sub-fname { margin-right: 6px; word-break: break-all; }

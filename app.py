@@ -17,6 +17,7 @@ import db
 import metadata
 import organize
 import renamer
+import subtitles
 import scanner
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -762,6 +763,21 @@ def rename_apply():
     except ValueError as e:
         abort(400, str(e))
     return jsonify({"results": results, "undo": token})
+
+
+@app.post("/api/tools/subtitles/check")
+def subtitles_check():
+    """Which titles in a folder have English subtitles, inside the video (MKV / MP4) or as a file next to it.
+    Only reads; nothing is changed."""
+    local_only("Checking subtitles")
+    data = request.get_json(force=True) or {}
+    if not (data.get("path") or "").strip():
+        abort(400, "Choose a folder first")
+    try:
+        path, entries = subtitles.check(data["path"])
+    except ValueError as e:
+        abort(400, str(e))
+    return jsonify({"path": path, "entries": entries})
 
 
 @app.post("/api/tools/rename/undo")

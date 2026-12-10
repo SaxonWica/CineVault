@@ -42,6 +42,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
 | `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
 | `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
+| `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
 | `static/style.css` | Dark theme, accent `#f0b44c` |
 | `data/` | `cinevault.db` and `posters/` (git-ignored; the user's real catalogue) |
@@ -109,6 +110,15 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (the folders' name); a bare "web" only counts after the title, so "Charlotte's Web" stays a title. Folders already named `Title [Year]...` are left alone.
   Only the entries themselves are renamed, never their contents; undo tokens live in memory (last 20 batches,
   lost on restart). The page gets a pulsing red frame (`body.sensitive`) because it changes real files.
+
+- Extra tools → Subtitle check (`#/tools/subtitles`, `/api/tools/subtitles/check`, `local_only`, read-only): runs
+  `scanner.scan` on a folder and, per title, reads the subtitle tracks of MKV files (a small EBML reader: SeekHead
+  -> Tracks; a missing Language means `eng`, as the Matroska spec says) and MP4/MOV files (moov -> trak -> mdhd/hdlr;
+  handler `text` is skipped, it holds chapters) without ffprobe, plus subtitle files in the title's folder tree. A
+  file's language comes from its name, a `.idx`, or for untagged text subtitles from the share of common English
+  words. Forced tracks/files (`forced`, `FRC`) do not count as English. Status per title: `english`, `partly`
+  (some episodes), `other`, `none`, `unknown` (disc images, unreadable files, untagged image subtitles), `no_video`
+  (e.g. still in RAR files). AVI and other formats without readable tracks count as having none.
 
 ## Conventions
 
