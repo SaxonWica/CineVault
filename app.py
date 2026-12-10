@@ -16,6 +16,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 import db
 import metadata
 import organize
+import renamer
 import scanner
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -699,6 +700,60 @@ def organize_tmdb():
         organize.COLLECTIONS.stop()
     with db.connect() as conn:
         return jsonify(organize.tmdb_status(conn))
+
+
+# ---------------------------------------------------------------- extra tools: renamer
+
+
+@app.post("/api/tools/rename/scan")
+def rename_scan():
+    """Suggest "Title [Year]" names for the folders in a folder. Nothing is renamed."""
+    local_only("Renaming")
+    data = request.get_json(force=True) or {}
+    if not (data.get("path") or "").strip():
+        abort(400, "Choose a folder first")
+    try:
+        path, entries = renamer.scan(data["path"], files=bool(data.get("files")),
+                                     add_edition=data.get("add_edition", True) is not False)
+    except ValueError as e:
+        abort(400, str(e))
+    return jsonify({"path": path, "entries": entries})
+
+
+@app.post("/api/tools/rename/tmdb")
+def rename_tmdb():
+    """TMDB's title and year for each {id, title, year}."""
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        key = metadata.tmdb_key(conn)
+    if not key:
+        abort(400, "Set a TMDB key in Settings first.")
+    items = [i for i in data.get("items") or [] if i.get("id") is not None][:300]
+    return jsonify(renamer.tmdb_check(key, items))
+
+
+@app.post("/api/tools/rename/apply")
+def rename_apply():
+    """Rename entries of a folder: {path, renames: [{from, to}]}."""
+    local_only("Renaming")
+    data = request.get_json(force=True) or {}
+    if not data.get("renames"):
+        abort(400, "Nothing selected")
+    try:
+        results, token = renamer.apply(data.get("path"), data["renames"])
+    except ValueError as e:
+        abort(400, str(e))
+    return jsonify({"results": results, "undo": token})
+
+
+@app.post("/api/tools/rename/undo")
+def rename_undo():
+    local_only("Renaming")
+    data = request.get_json(force=True) or {}
+    try:
+        return jsonify({"results": renamer.undo(data.get("token"))})
+    except ValueError as e:
+        abort(400, str(e))
 
 
 # ---------------------------------------------------------------- folder scan

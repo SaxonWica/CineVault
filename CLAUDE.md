@@ -41,6 +41,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `metadata.py` | OMDb client, title matching, poster download (OMDb link, then TMDB), `BulkFetcher` thread |
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
 | `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
+| `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
 | `static/style.css` | Dark theme, accent `#f0b44c` |
 | `data/` | `cinevault.db` and `posters/` (git-ignored; the user's real catalogue) |
@@ -85,6 +86,14 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
+
+- Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):
+  renames folders (and optionally loose video files) in one folder to `Title [Year]`, plus a tag for 3D,
+  TrueHD, 2160p and `WebR`. Every web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is one thing:
+  `scanner.parse_name` returns `web=True` and remark `WebRip` (the catalogue's name), the renamer writes `WebR`
+  (the folders' name); a bare "web" only counts after the title, so "Charlotte's Web" stays a title. Folders already named `Title [Year]...` are left alone.
+  Only the entries themselves are renamed, never their contents; undo tokens live in memory (last 20 batches,
+  lost on restart). The page gets a pulsing red frame (`body.sensitive`) because it changes real files.
 
 ## Conventions
 

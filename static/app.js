@@ -898,6 +898,246 @@ const DUP_SORTS = {
   free: (a, b) => a.free - b.free,
 };
 
+/* ---------------------------------------------------------------- extra tools */
+
+const TOOLS = [
+  { id: "renamer", name: "Renamer", icon: "✎",
+    text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
+];
+
+async function renderTools(parts, params) {
+  if (parts[1] === "renamer") return renderRenamer(params);
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Extra tools</h1>
+      <div class="sub">Helpers for looking after the files themselves.</div></div></div>
+    <div class="tool-grid">${TOOLS.map(t => `
+      <a class="tool-card" href="#/tools/${t.id}"><div class="tool-icon">${t.icon}</div>
+        <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
+}
+
+let lastRename = null;   // the renamer's list, kept while you move around the app
+
+// Why a new name cannot be used (same rules as the server), or "".
+function renameProblem(name) {
+  if (!name || !name.trim()) return "The new name is empty.";
+  if (/[<>:"/\\|?*\x00-\x1f]/.test(name)) return 'A name cannot contain any of  \\ / : * ? " < > |';
+  if (name !== name.trim() || name.endsWith(".")) return "A name cannot start or end with a space, or end with a dot.";
+  return "";
+}
+
+async function renderRenamer(params) {
+  const recent = JSON.parse(localStorage.getItem("cv.renamePaths") || "[]");
+  const opts = JSON.parse(localStorage.getItem("cv.renameOpts") || '{"add_edition":true,"files":false,"hide_named":true}');
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>Renamer</h1>
+      <div class="sub">Renames the folders inside a folder to "Title [Year]", from what their names say. Nothing is renamed until you
+        check the list and confirm, only the folders themselves are renamed (not the files in them), and you can undo it afterwards.</div></div></div>
+    <div class="card-panel">
+      <div class="field"><label>Folder to tidy up</label>
+        <div class="inline"><input type="text" id="renPath" placeholder="e.g. \\\\saxonnuc\\DOWNLOADER\\Downloads\\To Rename" style="flex:1"
+          value="${esc(params.get("path") || lastRename?.path || recent[0] || "")}">
+          <button class="btn" id="renBrowse">Browse…</button></div></div>
+      <div class="inline" style="gap:18px;margin:4px 0 14px;flex-wrap:wrap">
+        <label class="inline"><input type="checkbox" id="renEdition" ${opts.add_edition ? "checked" : ""}> Add the edition after the year for TrueHD, 3D, 2160p and WebR (WEB / WEBRip)
+          <span class="faint">("Godzilla Minus One [2023] TrueHD Atmos")</span></label>
+        <label class="inline"><input type="checkbox" id="renFiles" ${opts.files ? "checked" : ""}> Also rename video files lying directly in the folder</label>
+      </div>
+      <button class="btn primary" id="renScan">Read folder names</button>
+      ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
+    </div>
+    <div id="renResults"></div>`;
+
+  const saveOpts = () => localStorage.setItem("cv.renameOpts", JSON.stringify(opts));
+  $$("[data-path]", view).forEach(a => a.onclick = e => { e.preventDefault(); $("#renPath").value = a.dataset.path; });
+  $("#renBrowse").onclick = () => browseFolders($("#renPath").value, p => { $("#renPath").value = p; });
+  $("#renPath").onkeydown = e => { if (e.key === "Enter") $("#renScan").click(); };
+  $("#renEdition").onchange = e => { opts.add_edition = e.target.checked; saveOpts(); };
+  $("#renFiles").onchange = e => { opts.files = e.target.checked; saveOpts(); };
+
+  const scan = async () => {
+    const path = $("#renPath").value.trim();
+    if (!path) return toast("Type or browse to a folder first", "err");
+    const btn = $("#renScan");
+    btn.disabled = true;
+    btn.textContent = "Reading…";
+    try {
+      const r = await api("/api/tools/rename/scan", { method: "POST", body: { path, files: opts.files, add_edition: opts.add_edition } });
+      localStorage.setItem("cv.renamePaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
+      r.entries.forEach((e, i) => { e.i = i; e.to = e.suggested; e.tick = e.status === "rename"; });
+      lastRename = r;
+      drawList();
+    } catch (e) { toast(e.message, "err"); }
+    finally { btn.disabled = false; btn.textContent = "Read folder names"; }
+  };
+  $("#renScan").onclick = scan;
+
+  // Problems with a row's new name: invalid, unchanged, taken by another folder or by another ticked row.
+  const problems = () => {
+    const r = lastRename, out = new Map();
+    const names = new Map(r.entries.map(e => [e.name.toLowerCase(), e]));
+    const wanted = new Map();
+    for (const e of r.entries) if (e.tick && e.to !== e.name) {
+      const k = e.to.toLowerCase();
+      wanted.set(k, [...(wanted.get(k) || []), e]);
+    }
+    for (const e of r.entries) {
+      if (!e.tick || e.to === e.name) continue;
+      let p = renameProblem(e.to);
+      const k = e.to.toLowerCase();
+      if (!p && (wanted.get(k) || []).length > 1) p = "Another ticked row has the same new name.";
+      const other = names.get(k);
+      if (!p && other && other !== e && !(other.tick && other.to.toLowerCase() !== k)) p = `"${e.to}" already exists in this folder.`;
+      if (p) out.set(e.i, p);
+    }
+    return out;
+  };
+
+  const statusText = e => ({
+    named: `<span class="faint">Already named</span>`,
+    no_year: `<span class="chip warn">No year found: add it</span>`,
+    conflict: `<span class="chip warn">Another folder gets this name</span>`,
+  })[e.status] || "";
+
+  const rowHtml = (e, probs) => {
+    const changed = e.to !== e.name;
+    const tm = (e.tmdb || [])[0];
+    const tmName = tm && tmdbName(e, tm);
+    return `<tr data-i="${e.i}" class="${e.tick && changed ? "" : "dim"}">
+      <td><input type="checkbox" data-tick ${e.tick ? "checked" : ""}></td>
+      <td class="ren-old" title="${esc(e.name)}">${e.is_dir ? "📁" : "🎞"} ${esc(e.name)}</td>
+      <td class="faint">→</td>
+      <td><input class="cell-in ren-new ${probs.has(e.i) ? "bad" : ""}" data-new value="${esc(e.to)}" spellcheck="false">
+        ${probs.has(e.i) ? `<div class="ren-err">${esc(probs.get(e.i))}</div>` : ""}</td>
+      <td class="ren-status">${statusText(e)}
+        ${tmName && tmName !== e.to ? `<div class="ren-tmdb">TMDB: ${esc(tm.title)} (${esc(tm.year ?? "?")})
+          <a href="#" data-use="${esc(tmName)}">Use “${esc(tmName)}”</a></div>` : ""}
+        ${e.tmdb && !e.tmdb.length ? `<div class="faint">Not found on TMDB</div>` : ""}
+        ${e.tmdb && tmName === e.to ? `<div class="faint">Matches TMDB</div>` : ""}</td>
+    </tr>`;
+  };
+  // The name a TMDB result gives, in the same "Title [Year] Edition" form.
+  const tmdbName = (e, tm) => {
+    const tag = e.status === "named" ? e.edition : (opts.add_edition ? e.edition : null);
+    return `${tm.clean} [${tm.year ?? e.year ?? ""}]${tag ? ` ${tag}` : ""}${e.ext || ""}`;
+  };
+
+  const drawList = () => {
+    const r = lastRename;
+    const box = $("#renResults");
+    if (!r) { box.innerHTML = ""; return; }
+    const probs = problems();
+    const todo = r.entries.filter(e => e.tick && e.to !== e.name && !probs.has(e.i));
+    const named = r.entries.filter(e => e.status === "named").length;
+    const attention = r.entries.filter(e => ["no_year", "conflict"].includes(e.status)).length;
+    const shown = r.entries.filter(e => !(opts.hide_named && e.status === "named" && !e.tick));
+    box.innerHTML = `
+      <div class="filters">
+        <span><b>${r.entries.length}</b> in <code>${esc(r.path)}</code> · ${named} already named${attention ? ` · <span style="color:#ff8b8b">${attention} need a look</span>` : ""}</span>
+        <span class="spacer"></span>
+        <label class="inline faint"><input type="checkbox" id="renHide" ${opts.hide_named ? "checked" : ""}> Hide already named</label>
+        <button class="btn small" id="renTmdb" title="Compare each title with TMDB and offer its spelling">Check names with TMDB</button>
+        <button class="btn small ghost" id="renAll">Tick all</button>
+        <button class="btn small ghost" id="renNone">Untick all</button>
+      </div>
+      ${shown.length ? `<div class="table-wrap"><table class="ren-table">
+        <thead><tr><th></th><th>Current name</th><th></th><th>New name <span class="faint">(click to edit)</span></th><th></th></tr></thead>
+        <tbody>${shown.map(e => rowHtml(e, probs)).join("")}</tbody></table></div>`
+        : `<div class="empty"><h2>Nothing to rename</h2><p>Every folder here is already named "Title [Year]".</p></div>`}
+      <div class="ren-foot">
+        <span class="faint">${todo.length ? `${todo.length} ${todo.length === 1 ? "entry" : "entries"} will be renamed` : "Tick the rows to rename"}${probs.size ? ` · <span style="color:#ff8b8b">${probs.size} with a problem (left out)</span>` : ""}</span>
+        <button class="btn primary" id="renGo" ${todo.length ? "" : "disabled"}>Rename ${todo.length || ""}…</button>
+      </div>`;
+
+    $("#renHide").onchange = ev => { opts.hide_named = ev.target.checked; saveOpts(); drawList(); };
+    $("#renAll").onclick = () => { r.entries.forEach(e => { if (e.status !== "named") e.tick = true; }); drawList(); };
+    $("#renNone").onclick = () => { r.entries.forEach(e => e.tick = false); drawList(); };
+    $("#renTmdb").onclick = async ev => {
+      const b = ev.target;
+      b.disabled = true; b.textContent = "Asking TMDB…";
+      try {
+        const items = r.entries.map(e => {
+          const m = e.to.replace(e.ext || "", "").match(/^(.*?) \[(\d{4})\]/);
+          return { id: e.i, title: m ? m[1] : e.title, year: m ? Number(m[2]) : e.year };
+        });
+        const res = await api("/api/tools/rename/tmdb", { method: "POST", body: { items } });
+        r.entries.forEach(e => { e.tmdb = res[e.i] || []; });
+        drawList();
+      } catch (err) { toast(err.message, "err"); b.disabled = false; b.textContent = "Check names with TMDB"; }
+    };
+    const tbody = $(".ren-table tbody", box);
+    if (tbody) {
+      tbody.addEventListener("change", ev => {
+        const tr = ev.target.closest("tr"), e = r.entries[Number(tr.dataset.i)];
+        if (ev.target.matches("[data-tick]")) { e.tick = ev.target.checked; drawList(); }
+      });
+      tbody.addEventListener("input", ev => {
+        if (!ev.target.matches("[data-new]")) return;
+        const e = r.entries[Number(ev.target.closest("tr").dataset.i)];
+        e.to = ev.target.value;
+        if (e.to !== e.name) e.tick = true;
+      });
+      tbody.addEventListener("focusout", ev => { if (ev.target.matches("[data-new]")) drawList(); });
+      tbody.addEventListener("keydown", ev => {
+        if (ev.target.matches("[data-new]") && ev.key === "Enter") { ev.preventDefault(); ev.target.blur(); }
+      });
+      tbody.addEventListener("click", ev => {
+        const a = ev.target.closest("[data-use]");
+        if (!a) return;
+        ev.preventDefault();
+        const e = r.entries[Number(a.closest("tr").dataset.i)];
+        e.to = a.dataset.use; e.tick = true;
+        drawList();
+      });
+    }
+    $("#renGo").onclick = () => confirmRename(todo);
+  };
+
+  const confirmRename = todo => {
+    const r = lastRename;
+    const m = modal(`<div class="modal-body">
+        <h2>Rename ${todo.length} ${todo.length === 1 ? "entry" : "entries"}?</h2>
+        <p class="faint">In <code>${esc(r.path)}</code>. Only the names change; nothing inside the folders is touched.</p>
+        <div class="ren-confirm"><table>${todo.map(e => `<tr><td>${esc(e.name)}</td><td class="faint">→</td><td><b>${esc(e.to)}</b></td></tr>`).join("")}</table></div>
+      </div>
+      <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Rename</button></div>`);
+    m.on("cancel", m.close);
+    m.on("go", async b => {
+      b.disabled = true; b.textContent = "Renaming…";
+      try {
+        const res = await api("/api/tools/rename/apply", { method: "POST", body: { path: r.path, renames: todo.map(e => ({ from: e.name, to: e.to })) } });
+        m.close();
+        showRenameResult(res, r.path);
+      } catch (err) { toast(err.message, "err"); b.disabled = false; b.textContent = "Rename"; }
+    });
+  };
+
+  const showRenameResult = (res, path, undone = false) => {
+    const ok = res.results.filter(x => x.ok).length, bad = res.results.length - ok;
+    const m = modal(`<div class="modal-body">
+        <h2>${undone ? "Undone" : "Renamed"} ${ok} of ${res.results.length}</h2>
+        ${bad ? `<p style="color:#ff8b8b">${bad} could not be ${undone ? "changed back" : "renamed"}; see below.</p>` : ""}
+        <div class="ren-confirm"><table>${res.results.map(x => `<tr>
+          <td>${x.ok ? "✓" : `<span style="color:#ff8b8b">✗</span>`}</td>
+          <td>${esc(x.from)}</td><td class="faint">→</td><td><b>${esc(x.to)}</b>${x.error ? `<div class="ren-err">${esc(x.error)}</div>` : ""}</td></tr>`).join("")}</table></div>
+      </div>
+      <div class="modal-foot">${res.undo ? `<button class="btn ghost" data-act="undo">Undo these renames</button>` : ""}
+        <button class="btn primary" data-act="done">Done</button></div>`, { onClose: () => scan() });
+    m.on("done", m.close);
+    m.on("undo", async b => {
+      if (!confirm(`Change the ${ok} renamed ${ok === 1 ? "entry" : "entries"} back to their old names?`)) return;
+      b.disabled = true;
+      try {
+        const u = await api("/api/tools/rename/undo", { method: "POST", body: { token: res.undo } });
+        m.close();
+        showRenameResult({ results: u.results }, path, true);
+      } catch (err) { toast(err.message, "err"); b.disabled = false; }
+    });
+  };
+
+  drawList();
+}
+
 /* ---------------------------------------------------------------- organize (keep franchises together) */
 
 const ORG_STATUS = {
@@ -2216,6 +2456,8 @@ async function route() {
   const name = parts[0] || "home";
   $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives")));
   renderSideDrives();
+  // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
+  document.body.classList.toggle("sensitive", name === "tools" && parts[1] === "renamer");
   try {
     if (name === "home") await renderHome();
     else if (name === "library") await renderLibrary(view, params);
@@ -2225,6 +2467,7 @@ async function route() {
     else if (name === "collections") await renderCollections();
     else if (name === "duplicates") await renderDuplicates();
     else if (name === "organize") await renderOrganize();
+    else if (name === "tools") await renderTools(parts, params);
     else if (name === "scan") await renderScan(params);
     else if (name === "settings") await renderSettings();
     else view.innerHTML = `<div class="empty"><h2>Page not found</h2></div>`;

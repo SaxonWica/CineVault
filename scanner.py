@@ -25,13 +25,18 @@ QUALITY_RX = [("2160p", r"2160p|\b4k\b|\buhd\b"), ("1080p", r"1080p"), ("1080i",
 REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half-?sbs)\b"), ("3D-FULLSBS", r"\b(f-?sbs|full-?sbs)\b"),
              ("3D-HALFOU", r"\b(h-?ou|half-?ou|half-?tab)\b"), ("3D-OVERUNDER", r"\b(ou|tab|over-?under)\b"),
              ("TrueHD Atmos", r"truehd.{0,4}atmos|atmos.{0,4}truehd"), ("TrueHD", r"truehd"),
-             ("WebRip", r"\bweb-?(rip|dl)\b")]
+             ("WebRip", r"\bweb[ ._-]?(rip|dl|hd)\b|\bwebr\b")]
+# Any web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is catalogued as WebRip and named "WebR" by the renamer.
+# A bare "web" only counts after the title ("Charlotte's Web" is a title, "Avedon 2026 1080p WEB" a release).
+WEB_RX = re.compile(r"\bweb(?:[ ._-]?(?:rip|dl|hd|r))?\b", re.I)
 # Release-name words that mark the end of the title part.
-TAG_RX = re.compile(r"\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|webrip|"
+TAG_RX = re.compile(r"\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|webrip|webr|web-?hd|"
                     r"hdrip|dvdrip|dvd5|dvd9|hdtv|x264|x265|h264|h265|hevc|xvid|divx|remux|truehd|atmos|dts|ac3|"
                     r"aac|10bit|hdr|3d|h-?sbs|half-?sbs|extended|unrated|remastered|proper|repack)\b", re.I)
 YEAR_RX = re.compile(r"[\[(\s._-]((?:19[0-9]|20[0-9])[0-9])(?=[\])\s._-]|$)")
 SEASON_RX = re.compile(r"\b(?:s(\d{1,2})(?:e\d{1,3})?|season[ ._-]?(\d{1,2}))\b", re.I)
+# A download site's name in front: "www.UIndex.org    -    Backrooms 2026 ...", "[ www.Site.com ] - Title"
+SITE_PREFIX_RX = re.compile(r"^\s*\[?\s*(?:www\.[\w.-]+|[\w-]+\.(?:org|com|net|to|cc|xyz))\s*\]?\s*-\s+", re.I)
 
 
 def parse_name(name):
@@ -39,6 +44,7 @@ def parse_name(name):
     base = name
     if os.path.splitext(name)[1].lower() in VIDEO_EXT:
         base = os.path.splitext(name)[0]
+    base = SITE_PREFIX_RX.sub("", base) or base
     text = base
     if text.count(" ") < 2 and (text.count(".") >= 2 or text.count("_") >= 2):
         text = re.sub(r"[._]", " ", text)
@@ -69,9 +75,10 @@ def parse_name(name):
     remark = None
     if re.search(r"\b3d\b", low) or re.search(r"sbs|\bou\b|\btab\b", low):
         remark = next((r for r, rx in REMARK_RX[:4] if re.search(rx, low)), "3D-HALFSBS" if re.search(r"\b3d\b", low) else None)
+    web = bool(re.search(REMARK_RX[-1][1], low) or WEB_RX.search(low[cut:]))
     if not remark:
-        remark = next((r for r, rx in REMARK_RX[4:] if re.search(rx, low)), None)
-    return {"title": title, "year": year, "quality": quality, "remark": remark, "season": season}
+        remark = next((r for r, rx in REMARK_RX[4:-1] if re.search(rx, low)), None) or ("WebRip" if web else None)
+    return {"title": title, "year": year, "quality": quality, "remark": remark, "season": season, "web": web}
 
 
 def _walk(path):
