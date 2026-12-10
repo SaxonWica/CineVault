@@ -8,16 +8,22 @@ which drive), with IMDb / Rotten Tomatoes info and posters. It replaces the HDD 
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python importer.py "DivX Movies.xlsx"   # first import of the HDD sheet (--replace to re-import)
+.venv\Scripts\python importer.py "DivX Movies.xlsx"   # import sheets not imported yet (--replace, --only hdd|series)
 .venv\Scripts\python app.py                           # http://127.0.0.1:5000
-py app.py --host 0.0.0.0 --allow-remote-scan          # on the home server (saxonnuc), reachable from the network
+py app.py --host 0.0.0.0 --allow-remote               # on the home server (saxonnuc), reachable from the network
 ```
 
 Environment variables: `CINEVAULT_DATA` (data folder, default `data/`), `CINEVAULT_HOST`, `CINEVAULT_PORT`,
 `OMDB_API_KEY`, `TMDB_API_KEY` (keys can also be saved in Settings, stored in the `settings` table),
-`CINEVAULT_ALLOW_REMOTE_SCAN=1` (allow folder scanning from other machines).
+`CINEVAULT_ALLOW_REMOTE_SCAN=1` (allow folder scanning and server update/restart from other machines).
 
-Command-line options `--host`, `--port` and `--allow-remote-scan` override those variables.
+Command-line options `--host`, `--port` and `--allow-remote` (alias `--allow-remote-scan`) override those variables.
+
+`python app.py` is a supervisor: it runs the server as a child process (`CINEVAULT_SUPERVISED=1`) and starts it
+again when the child exits with code 75. Settings → Server uses that: `/api/system/update` runs `git pull --ff-only`
+(plus `py -m pip install` when requirements.txt changed) and restarts; `/api/system/restart` just restarts. The
+child exits when the supervisor dies. `--no-supervisor` runs the server directly. When testing a restart, kill only
+the test server's processes, never the user's.
 
 The user runs it on saxonnuc (Windows, Bitdefender) with the python.org Python and no virtual environment:
 Bitdefender quarantined pip's generated `.exe` launchers and other files, so use `py -m pip`, never `pip.exe`
@@ -31,7 +37,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | --- | --- |
 | `app.py` | Flask server and the whole JSON API (`/api/...`), plus Excel export |
 | `db.py` | SQLite schema (`drives`, `titles`, `items`, `settings`), migrations in `init_db()`, `norm()` |
-| `importer.py` | Reads the HDD sheet; items get `source='HDD'` |
+| `importer.py` | Reads the HDD sheet (`source='HDD'`) and Series sheet (`source='Series'`, discs) |
 | `metadata.py` | OMDb client, title matching, poster download (OMDb link, then TMDB), `BulkFetcher` thread |
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
@@ -43,8 +49,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - `items` is one physical copy on one drive. `titles` is IMDb data keyed by `imdb_id`; several items can share one.
 - `items.meta_status`: `pending`, `matched`, `not_found`, `ignored`. `match_source='manual'` marks hand-made
   matches; the re-check of doubtful matches never touches those.
-- `items.source`: `HDD` (spreadsheet), `scan` (folder scan) or app-added. `importer.py --replace` deletes and
-  re-inserts only `source='HDD'` rows, keeping IMDb matches by (norm title, year).
+- `items.source`: `HDD` / `Series` (spreadsheet sheets), `scan` (folder scan) or app-added. `importer.py --replace`
+  deletes and re-inserts only that sheet's rows, keeping IMDb matches by (norm title, year).
+- `drives.media`: `hdd` or `disc`. Discs (`S001`..., from the Series sheet) are kept out of the sidebar and the
+  Drives cards and listed on `#/discs`; the Manage table shows both.
+- Series rows: `season` (e.g. "3") and `episodes` (a range like "13-24"). A copy or duplicate must match title,
+  year, season and episodes, so different seasons or episode ranges are never counted as copies.
 - The edition lives in `remark` (`3D-HALFSBS`, `3D-OVERUNDER`, `TrueHD`, `TrueHD Atmos`, `WebRip`, `DVD5`...).
   Quality is in `quality` (`2160p` = UltraHD).
 - Duplicates (`/api/duplicates`) group by IMDb id or norm(title)+year **and version**: 3D, UHD (2160p),

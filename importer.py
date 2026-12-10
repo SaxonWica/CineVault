@@ -1,8 +1,11 @@
-"""Import the HDD sheet of the Excel catalogue into the CineVault database.
+"""Import the Excel catalogue into the CineVault database.
+
+Imports the HDD sheet (movies on hard drives) and the Series sheet (series seasons on numbered discs).
 
 Usage:
-    python importer.py "DivX Movies.xlsx"            # first import
-    python importer.py "DivX Movies.xlsx" --replace  # re-import, keeping fetched IMDb matches
+    python importer.py "DivX Movies.xlsx"                  # import every sheet not imported yet
+    python importer.py "DivX Movies.xlsx" --only series    # just one sheet (hdd or series)
+    python importer.py "DivX Movies.xlsx" --replace        # re-import, keeping fetched IMDb matches
 """
 import argparse
 import re
@@ -64,19 +67,22 @@ def guess_kind(collection, note, title):
     return "movie"
 
 
-def find_header(ws):
+def find_header(ws, required=("movie title", "disc id")):
     for idx, row in enumerate(ws.iter_rows(min_row=1, max_row=15, values_only=True), start=1):
         cells = [str(c).strip().lower() if c is not None else "" for c in row]
-        if "movie title" in cells and "disc id" in cells:
+        if all(r in cells for r in required):
             return idx, cells
-    raise SystemExit("Could not find the header row (expected 'Movie Title' and 'Disc ID').")
+    raise SystemExit(f"Could not find the header row in sheet {ws.title!r} (expected {', '.join(required)}).")
 
 
-def read_hdd(path):
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    if "HDD" not in wb.sheetnames:
-        raise SystemExit(f"No 'HDD' sheet in {path}. Sheets: {wb.sheetnames}")
-    ws = wb["HDD"]
+def open_sheet(wb, name):
+    if name not in wb.sheetnames:
+        raise SystemExit(f"No {name!r} sheet. Sheets: {wb.sheetnames}")
+    return wb[name]
+
+
+def read_hdd(wb):
+    ws = open_sheet(wb, "HDD")
     header_row, cells = find_header(ws)
     colmap = {i: HDD_COLUMNS[c] for i, c in enumerate(cells) if c in HDD_COLUMNS}
 
@@ -104,51 +110,99 @@ def read_hdd(path):
             "note": note,
             "drive": clean_str(rec.get("drive")),
             "action_plan": clean_str(rec.get("action_plan")),
-            "source": "HDD",
             "source_row": rec.get("source_row") if isinstance(rec.get("source_row"), int) else None,
         }
         item["kind"] = guess_kind(collection, note, title)
         items.append(item)
-    wb.close()
     return items
 
 
-def import_hdd(path, replace=False):
-    db.init_db()
-    items = read_hdd(path)
+def read_series(wb):
+    """The Series sheet: one row per disc holding part of a season (Disc ID S001, S002 ...)."""
+    ws = open_sheet(wb, "Series")
+    header_row, cells = find_header(ws)
+    col = {c: i for i, c in enumerate(cells) if c}
+    get = lambda row, name: row[col[name]] if name in col and col[name] < len(row) else None
+
+    items = []
+    for row in ws.iter_rows(min_row=header_row + 1, values_only=True):
+        title = clean_str(get(row, "movie title"))
+        if not title:
+            continue
+        season = clean_str(get(row, "season"))
+        m = re.search(r"\d+", season or "")
+        episodes = get(row, "episode")
+        if isinstance(episodes, float) and episodes.is_integer():
+            episodes = int(episodes)
+        no = get(row, "no")
+        items.append({
+            "title": title,
+            "kind": "series",
+            "season": m.group(0) if m else season,
+            "episodes": clean_str(episodes),
+            "note": clean_str(get(row, "note")),
+            "drive": clean_str(get(row, "disc id")),
+            "source_row": no if isinstance(no, int) else None,
+        })
+    return items
+
+
+# Sheet name -> (reader, items.source value, media type of the drives it refers to)
+SHEETS = {
+    "hdd": (read_hdd, "HDD", "hdd"),
+    "series": (read_series, "Series", "disc"),
+}
+
+
+def import_sheet(wb, sheet, replace=False):
+    """Import one sheet. Returns (items imported, IMDb matches kept), or None if skipped."""
+    reader, source, media = SHEETS[sheet]
+    items = reader(wb)
+    if not items:
+        return 0, 0
     with db.connect() as conn:
-        existing = conn.execute("SELECT COUNT(*) FROM items WHERE source = 'HDD'").fetchone()[0]
+        existing = conn.execute("SELECT COUNT(*) FROM items WHERE source = ?", (source,)).fetchone()[0]
         keep = {}
         if existing:
             if not replace:
-                raise SystemExit(
-                    f"The database already holds {existing} HDD items. "
-                    "Run again with --replace to re-import (IMDb matches are kept)."
-                )
+                return None
             # Remember matches so a re-import does not lose fetched metadata.
             for r in conn.execute(
-                "SELECT title, year, imdb_id, meta_status FROM items "
-                "WHERE source = 'HDD' AND meta_status != 'pending'"
+                "SELECT title, year, season, imdb_id, meta_status, match_source FROM items "
+                "WHERE source = ? AND meta_status != 'pending'", (source,)
             ):
-                keep[(db.norm(r["title"]), r["year"])] = (r["imdb_id"], r["meta_status"])
-            conn.execute("DELETE FROM items WHERE source = 'HDD'")
+                keep[(db.norm(r["title"]), r["year"])] = (r["imdb_id"], r["meta_status"], r["match_source"])
+            conn.execute("DELETE FROM items WHERE source = ?", (source,))
 
-        cols = list(items[0].keys()) + ["imdb_id", "meta_status"]
+        cols = sorted({k for it in items for k in it}) + ["source", "imdb_id", "meta_status", "match_source"]
         sql = f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})"
         for it in items:
-            db.ensure_drive(conn, it["drive"])
-            imdb_id, status = keep.get((db.norm(it["title"]), it["year"]), (None, "pending"))
-            conn.execute(sql, [it[c] for c in cols[:-2]] + [imdb_id, status])
+            db.ensure_drive(conn, it.get("drive"), media)
+            imdb_id, status, match_source = keep.get((db.norm(it["title"]), it.get("year")), (None, "pending", None))
+            conn.execute(sql, [it.get(c) for c in cols[:-4]] + [source, imdb_id, status, match_source])
     return len(items), len(keep)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("xlsx", help="Path to the Excel catalogue")
-    ap.add_argument("--replace", action="store_true", help="Replace previously imported HDD items")
+    ap.add_argument("--replace", action="store_true", help="Replace items imported earlier from the same sheets")
+    ap.add_argument("--only", choices=sorted(SHEETS), action="append",
+                    help="Import only this sheet (repeatable). Default: every supported sheet.")
     args = ap.parse_args()
-    count, kept = import_hdd(args.xlsx, args.replace)
-    print(f"Imported {count} items from the HDD sheet." + (f" Kept {kept} IMDb matches." if kept else ""))
+    db.init_db()
+    wb = openpyxl.load_workbook(args.xlsx, read_only=True, data_only=True)
+    try:
+        for sheet in args.only or list(SHEETS):
+            name = SHEETS[sheet][1]
+            result = import_sheet(wb, sheet, args.replace)
+            if result is None:
+                print(f"{name} sheet: already imported, skipped (use --replace to re-import it).")
+            else:
+                count, kept = result
+                print(f"{name} sheet: imported {count} items." + (f" Kept {kept} IMDb matches." if kept else ""))
+    finally:
+        wb.close()
 
 
 if __name__ == "__main__":

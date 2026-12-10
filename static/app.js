@@ -114,7 +114,7 @@ function cardHtml(it) {
   return `<div class="card" data-id="${it.id}" title="${esc(it.title)}">
     ${posterHtml(it)}
     <div class="t">${esc(it.title)}</div>
-    <div class="y"><span>${esc(it.year ?? "—")}</span>${r.join("")}</div>
+    <div class="y"><span>${it.season || it.episodes ? esc(seasonText(it)) : esc(it.year ?? "—")}</span>${r.join("")}</div>
   </div>`;
 }
 
@@ -141,11 +141,14 @@ async function loadDrives() {
 function renderSideDrives() {
   const { parts } = parseHash();
   const active = parts[0] === "drive" ? parts[1] : null;
-  $("#sideDrives").innerHTML = state.drives.map(d => `
+  const discs = state.drives.filter(d => d.media === "disc");
+  $("#sideDrives").innerHTML = state.drives.filter(d => d.media !== "disc").map(d => `
     <a href="#/drive/${encodeURIComponent(d.label)}" class="${d.label === active ? "active" : ""} ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" title="${esc(DRIVE_STATUS[d.status] || "")}">
       <div class="row"><span>${esc(d.label)}</span><span class="faint num">${fmtInt(d.items)}</span></div>
       ${usageBar(d.used_bytes, d.capacity_bytes)}
-    </a>`).join("");
+    </a>`).join("") + (discs.length ? `
+    <a href="#/discs" class="${parts[0] === "discs" || (active && discs.some(d => d.label === active)) ? "active" : ""}">
+      <div class="row"><span>Discs</span><span class="faint num">${fmtInt(discs.length)}</span></div></a>` : "");
 }
 
 function refreshAfterChange() {
@@ -188,7 +191,7 @@ async function renderHome() {
 
     <div class="section">
       <div class="section-head"><h2>Drives</h2><a href="#/drives">See all</a></div>
-      <div class="drive-grid">${drives.map(driveCard).join("")}</div>
+      <div class="drive-grid">${drives.filter(d => d.media !== "disc").map(driveCard).join("")}</div>
     </div>
 
     ${s.top_rated.length ? `<div class="section">
@@ -234,16 +237,46 @@ function statusChip(s) {
   return `<span class="chip status-${esc(s)}">${esc(DRIVE_STATUS[s] || s)}</span>`;
 }
 
+const MEDIA_LABEL = { hdd: "Hard drive", disc: "Disc" };
+
+// One season (or part of it) on a disc, e.g. "Season 3 · ep 13-24".
+const seasonText = it => [it.season && (/^\d+$/.test(it.season) ? `Season ${it.season}` : it.season), it.episodes && (/[a-z]/i.test(it.episodes) ? it.episodes : `ep ${it.episodes}`)].filter(Boolean).join(" · ");
+
+async function renderDiscs() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  const discs = (await loadDrives()).filter(d => d.media === "disc");
+  view.innerHTML = `
+    <a class="back-link" href="#/drives"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All hard drives</a>
+    <div class="page-head"><div><h1>Discs</h1>
+      <div class="sub">${fmtInt(discs.length)} discs · ${fmtInt(discs.reduce((a, d) => a + d.items, 0))} entries</div></div>
+      <input type="search" class="plain" id="discFilter" placeholder="Filter by disc or title" style="width:240px"></div>
+    ${discs.length ? `<div class="disc-grid">${discs.map(d => `
+      <a class="disc-card ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" href="#/drive/${encodeURIComponent(d.label)}"
+         data-t="${esc((d.label + " " + d.contents.map(c => c.title).join(" ")).toLowerCase())}">
+        <div class="row" style="justify-content:space-between"><b>${esc(d.label)}</b>${statusChip(d.status)}</div>
+        ${d.contents.map(c => `<div class="disc-line"><span>${esc(c.title)}</span><span class="faint">${esc(seasonText(c))}</span></div>`).join("") || `<div class="faint">Empty</div>`}
+        ${d.notes ? `<div class="faint" style="font-size:12px">${esc(d.notes)}</div>` : ""}
+      </a>`).join("")}</div>` : `<div class="empty"><h2>No discs</h2><p>Discs come from the Series sheet of the spreadsheet import.</p></div>`}`;
+  const f = $("#discFilter");
+  if (f) f.oninput = () => {
+    const q = f.value.toLowerCase();
+    $$(".disc-card", view).forEach(el => el.style.display = el.dataset.t.includes(q) ? "" : "none");
+  };
+}
+
 async function renderDrives() {
   view.innerHTML = `<div class="loading">Loading…</div>`;
-  const drives = await loadDrives();
+  const all = await loadDrives();
+  const discs = all.filter(d => d.media === "disc");
+  const drives = all.filter(d => d.media !== "disc");
   const mode = parseHash().params.get("view") || localStorage.getItem("cv.drivesView") || "cards";
   const inUse = drives.filter(d => !["retired", "failed"].includes(d.status));
   const used = drives.reduce((a, d) => a + d.used_bytes, 0);
   const cap = inUse.reduce((a, d) => a + (d.capacity_bytes || 0), 0);
   view.innerHTML = `
     <div class="page-head"><div><h1>Drives</h1>
-      <div class="sub">${drives.length} drives${drives.length !== inUse.length ? ` (${drives.length - inUse.length} retired or failed)` : ""} · ${fmtBytes(used)} used of ${fmtBytes(cap, 0)}</div></div>
+      <div class="sub">${drives.length} drives${drives.length !== inUse.length ? ` (${drives.length - inUse.length} retired or failed)` : ""} · ${fmtBytes(used)} used of ${fmtBytes(cap, 0)}${
+        discs.length ? ` · <a href="#/discs">${fmtInt(discs.length)} discs</a>` : ""}</div></div>
       <div class="inline">
         <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}">Cards</button><button data-dv="manage" class="${mode === "manage" ? "on" : ""}">Manage</button></div>
         <a class="btn" href="#/scan">Scan folder</a>
@@ -254,17 +287,20 @@ async function renderDrives() {
   $("#newDrive").onclick = () => editDrive(null);
   const body = $("#drivesBody");
   if (mode === "cards") {
-    body.innerHTML = `<div class="drive-grid">${drives.map(driveCard).join("")}</div>`;
+    body.innerHTML = `<div class="drive-grid">${drives.map(driveCard).join("")}</div>
+      ${discs.length ? `<p class="faint" style="margin-top:16px">Plus ${fmtInt(discs.length)} discs (DVDs from the old DivX sheets): <a href="#/discs">view discs</a>.
+        The Manage view lists drives and discs together.</p>` : ""}`;
     bindDriveCards(body);
     return;
   }
   body.innerHTML = `<div class="table-wrap"><table class="drive-table">
-    <thead><tr><th>Label</th><th>Status</th><th>Capacity</th><th>Used</th><th style="width:140px"></th><th>Free</th><th>Titles</th>
+    <thead><tr><th>Label</th><th>Type</th><th>Status</th><th>Capacity</th><th>Used</th><th style="width:140px"></th><th>Free</th><th>Titles</th>
       <th>Brand / model</th><th>Serial no.</th><th>Purchased</th><th>Location</th><th>Notes</th><th></th></tr></thead>
-    <tbody>${drives.map(d => {
+    <tbody>${all.map(d => {
       const free = d.capacity_bytes ? d.capacity_bytes - d.used_bytes : null;
       return `<tr data-drive="${esc(d.label)}">
         <td class="drive-cell"><a href="#/drive/${encodeURIComponent(d.label)}">${esc(d.label)}</a></td>
+        <td>${MEDIA_LABEL[d.media] || ""}</td>
         <td>${statusChip(d.status) || `<span class="chip">Active</span>`}</td>
         <td class="num">${d.capacity_bytes ? fmtBytes(d.capacity_bytes, 1) : "—"}</td>
         <td class="num">${fmtBytes(d.used_bytes)}</td>
@@ -287,7 +323,7 @@ async function renderDrives() {
   body.addEventListener("click", e => {
     const b = e.target.closest("[data-do]");
     if (!b) return;
-    const d = drives.find(x => x.label === b.closest("tr").dataset.drive);
+    const d = all.find(x => x.label === b.closest("tr").dataset.drive);
     if (b.dataset.do === "edit") editDrive(d);
     else if (b.dataset.do === "move") moveDrive(d);
     else if (b.dataset.do === "delete") deleteDrive(d);
@@ -370,7 +406,9 @@ async function renderDrive(label) {
   renderSideDrives();
   const free = (d.capacity_bytes || 0) - d.used_bytes;
   view.innerHTML = `
-    <a class="back-link" href="#/drives"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All hard drives</a>
+    ${d.media === "disc"
+      ? `<a class="back-link" href="#/discs"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All discs</a>`
+      : `<a class="back-link" href="#/drives"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All hard drives</a>`}
     <div class="drive-hero">
       <div class="row" style="justify-content:space-between">
         <div class="row">
@@ -381,7 +419,7 @@ async function renderDrive(label) {
         </div>
         <div class="inline">
           <a class="btn" href="#/library?drive=${encodeURIComponent(d.label)}&view=table">Open as table</a>
-          <a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>
+          ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>`}
           <button class="btn" id="fetchDrive">Fetch movie info</button>
           <button class="btn" id="editDrive">Edit drive</button>
         </div>
@@ -419,6 +457,7 @@ function editDrive(d) {
         ${f("label", "Label", 'placeholder="e.g. 8TB-A"')}
         <div class="field"><label>Capacity (TB)</label><input type="number" step="0.01" min="0" name="cap" value="${capTB}" placeholder="${isNew ? "Read from the label if left blank" : ""}">
           <div class="hint">As printed on the drive (decimal TB)</div></div>
+        <div class="field"><label>Type</label><select name="media">${Object.entries(MEDIA_LABEL).map(([v, l]) => `<option value="${v}" ${v === (d.media || "hdd") ? "selected" : ""}>${l}</option>`).join("")}</select></div>
         <div class="field"><label>Status</label><select name="status">${Object.entries(DRIVE_STATUS).map(([v, l]) => `<option value="${v}" ${v === d.status ? "selected" : ""}>${l}</option>`).join("")}</select></div>
         ${f("location", "Location", 'placeholder="Shelf, box, enclosure…"')}
         ${f("brand", "Brand", 'placeholder="e.g. WD, Seagate"')}
@@ -440,7 +479,7 @@ function editDrive(d) {
   m.on("save", async b => {
     const label = val("label");
     if (!label) return toast("A label is required", "err");
-    const body = { status: val("status") };
+    const body = { status: val("status"), media: val("media") };
     for (const k of ["notes", "brand", "model", "serial", "purchased", "location"]) body[k] = val(k);
     if (val("cap")) body.capacity_bytes = Math.round(parseFloat(val("cap")) * 1e12);
     else if (!isNew) body.capacity_bytes = null;
@@ -467,6 +506,7 @@ const SHEET_COLS = [
   { f: "title", label: "Title", sort: "title", edit: "text", cls: "title-cell", show: it => `<div class="tc">
       ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-open>` : `<span class="thumb" data-open></span>`}
       <div><a href="#" class="open-link" data-open>${esc(it.title)}</a>
+      ${it.season || it.episodes ? ` <span class="faint">${esc(seasonText(it))}</span>` : ""}
       ${it.other_copies ? ` <span class="chip" title="Copies elsewhere">×${it.other_copies + 1}</span>` : ""}</div></div>` },
   { f: "year", label: "Year", sort: "year", edit: "number", cls: "num", show: it => esc(it.year ?? "") },
   { f: "drive", label: "Drive", sort: "drive", edit: "text", cls: "drive-cell", show: it => esc(it.drive ?? "") },
@@ -967,7 +1007,7 @@ function renderScanConfirm(scan, drives, facets) {
       <button class="btn small" data-tick="new" title="Untick titles you already have anywhere">Only titles not in the catalogue</button>
     </div>
     <div class="table-wrap sheet scan-table"><table>
-      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Size</th><th>Already in catalogue</th>
+      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Season</th><th>Episodes</th><th>Size</th><th>Already in catalogue</th>
         <th>Kind</th><th>Quality</th><th>Type</th><th>Edition</th><th>Collection</th></tr></thead>
       <tbody>${scan.entries.map(e => `
         <tr data-i="${e.i}">
@@ -975,6 +1015,8 @@ function renderScanConfirm(scan, drives, facets) {
           <td class="folder" title="${esc(e.path)}">${e.is_dir ? "📁" : "🎞"} ${esc(e.name)}${e.videos > 1 ? ` <span class="faint">(${e.videos} videos)</span>` : ""}</td>
           <td><input class="cell-in" data-k="title" value="${esc(e.title)}" style="min-width:200px;width:100%"></td>
           <td><input class="cell-in" data-k="year" value="${esc(e.year ?? "")}" style="width:64px"></td>
+          <td><input class="cell-in" data-k="season" value="${esc(e.season ?? "")}" style="width:70px" placeholder="—"></td>
+          <td><input class="cell-in" data-k="episodes" value="${esc(e.episodes ?? "")}" style="width:96px" placeholder="—"></td>
           <td class="num">${fmtBytes(e.size_bytes)}</td>
           <td class="existing"></td>
           <td><select class="cell-in" data-k="kind">${facets.kinds.map(k => `<option value="${k}" ${k === e.kind ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select></td>
@@ -1009,7 +1051,7 @@ function renderScanConfirm(scan, drives, facets) {
       tr.classList.toggle("sel", scan.ticked.has(e.i));
       $(".existing", tr).innerHTML = e.existing.map(x => {
         const same = label && (x.drive || "").toLowerCase() === label.toLowerCase();
-        return `<span class="chip ${same ? "warn" : ""}" title="${esc([x.title, x.year, x.quality, x.remark, fmtBytes(x.size_bytes)].filter(Boolean).join(" · "))}">${same ? "Already on this drive" : `On ${esc(x.drive || "?")}`}</span>`;
+        return `<span class="chip ${same ? "warn" : ""}" title="${esc([x.title, x.year, seasonText(x), x.quality, x.remark, fmtBytes(x.size_bytes)].filter(Boolean).join(" · "))}">${same ? "Already on this drive" : `On ${esc(x.drive || "?")}`}</span>`;
       }).join(" ") || `<span class="faint">New</span>`;
     });
     $("#tickAll").checked = sel.length === scan.entries.length;
@@ -1061,7 +1103,7 @@ function renderScanConfirm(scan, drives, facets) {
         drive: scan.drive,
         entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
-          size_bytes: e.size_bytes, season: e.season, episodes: e.episodes })),
+          size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null })),
       } });
       lastScan = null;
       toast(`Recorded ${r.added} titles on ${r.drive}`, "ok");
@@ -1097,6 +1139,60 @@ function browseFolders(start, onPick) {
   $("#fsUse", el).onclick = () => { onPick(cur); m.close(); };
   $("[data-act=cancel]", el).onclick = () => m.close();
   load(start || "");
+}
+
+/* ---------------------------------------------------------------- server update / restart */
+
+async function setupServerPanel() {
+  const info = $("#serverInfo"), out = $("#srvOutput");
+  const btns = [$("#srvUpdate"), $("#srvRestart")];
+  let sys;
+  try { sys = await api("/api/system"); } catch (e) { info.textContent = e.message; return; }
+  const when = d => d ? new Date(d).toLocaleString() : "";
+  info.innerHTML = sys.git
+    ? `Version <b>${esc(sys.commit)}</b> on ${esc(sys.branch)} · ${esc(when(sys.date))}<br><span class="faint">${esc(sys.subject)} · running since ${esc(when(sys.started))} · Python ${esc(sys.python)}</span>`
+    : `<span class="over-note">Not a git checkout: updating is unavailable.</span> <span class="faint">${esc(sys.error || "")}</span>`;
+  $("#srvUpdate").disabled = !sys.git;
+  if (!sys.supervised) {
+    btns.forEach(b => { b.title = "Start CineVault with “py app.py” so it can restart itself"; });
+    $("#srvRestart").disabled = true;
+  }
+  const show = text => { out.hidden = false; out.textContent = text; };
+
+  // Wait for the new server process to answer, then reload the page so the browser gets the new version.
+  const waitForRestart = () => {
+    const t0 = Date.now();
+    const poll = async () => {
+      try {
+        const now = await api("/api/system");
+        if (now.started !== sys.started) { toast(`Server restarted · version ${now.commit || ""}`, "ok"); setTimeout(() => location.reload(), 600); return; }
+      } catch (e) { /* still restarting */ }
+      if (Date.now() - t0 > 90000) { show(out.textContent + "\n\nThe server has not come back after 90 seconds. Check the computer it runs on."); btns.forEach(b => b.disabled = false); return; }
+      setTimeout(poll, 1500);
+    };
+    setTimeout(poll, 2000);
+  };
+
+  $("#srvUpdate").onclick = async () => {
+    btns.forEach(b => b.disabled = true);
+    show("Getting the latest version…");
+    try {
+      const r = await api("/api/system/update", { method: "POST" });
+      let text = r.output || "";
+      if (r.changes) text = `New in this update:\n${r.changes}\n\n${text}`;
+      if (!r.ok) { show(text); toast("Update failed. See the details below.", "err"); btns.forEach(b => b.disabled = false); return; }
+      if (!r.updated) { show(text + "\n\nAlready up to date."); toast("CineVault is up to date", "ok"); btns.forEach(b => b.disabled = !sys.supervised && b.id === "srvRestart"); return; }
+      if (!r.restarting) { show(text + "\n\nUpdated. Restart CineVault by hand to use the new version."); return; }
+      show(text + "\n\nRestarting…");
+      waitForRestart();
+    } catch (e) { show(e.message); toast(e.message, "err"); btns.forEach(b => b.disabled = false); }
+  };
+  $("#srvRestart").onclick = async () => {
+    if (!confirm("Restart the CineVault server now?")) return;
+    btns.forEach(b => b.disabled = true);
+    try { await api("/api/system/restart", { method: "POST" }); show("Restarting…"); waitForRestart(); }
+    catch (e) { show(e.message); toast(e.message, "err"); btns.forEach(b => b.disabled = false); }
+  };
 }
 
 /* ---------------------------------------------------------------- settings */
@@ -1169,11 +1265,26 @@ async function renderSettings() {
       <a class="btn" href="/api/export.xlsx">Export to Excel</a>
     </div>
 
+    <div class="card-panel" id="serverPanel">
+      <h2>Server</h2>
+      <div id="serverInfo" class="muted">Checking the version…</div>
+      <div class="inline" style="margin-top:12px">
+        <button class="btn primary" id="srvUpdate">Update and restart server</button>
+        <button class="btn" id="srvRestart">Restart server</button>
+      </div>
+      <p class="faint" style="margin-top:8px">Update gets the latest version from GitHub (<code>git pull</code>), installs any new libraries, and restarts CineVault if anything changed.
+        A running movie-info fetch stops on restart; start it again afterwards. Your catalogue is not touched.</p>
+      <pre id="srvOutput" class="srv-output" hidden></pre>
+    </div>
+
     <div class="card-panel">
       <h2>Import from Excel</h2>
-      <p>The HDD sheet of your workbook was imported when CineVault was set up. To import it again after editing the workbook, run the command below.
-      Items are replaced from the sheet, and IMDb matches are kept.</p>
-      <code style="background:var(--bg);padding:8px 12px;border-radius:6px;display:inline-block">python importer.py "DivX Movies.xlsx" --replace</code>
+      <p>CineVault imports two sheets of your workbook: <b>HDD</b> (titles on hard drives) and <b>Series</b> (series seasons on numbered discs, shown under Drives → Discs).
+      Run the first command to import any sheet not imported yet. After editing the workbook, run the second to import both sheets again:
+      their items are replaced, IMDb matches are kept, and titles added in the app or by folder scan are not touched.</p>
+      <code style="background:var(--bg);padding:8px 12px;border-radius:6px;display:inline-block">py importer.py "DivX Movies.xlsx"</code><br>
+      <code style="background:var(--bg);padding:8px 12px;border-radius:6px;display:inline-block;margin-top:6px">py importer.py "DivX Movies.xlsx" --replace</code>
+      <p class="faint" style="margin-top:8px">Add <code>--only series</code> or <code>--only hdd</code> to work on one sheet.</p>
     </div>`;
 
   const saveKey = $("#saveKey");
@@ -1221,6 +1332,7 @@ Titles you matched by hand are not touched. This uses up to a few OMDb lookups p
   };
   $("#bulkStop").onclick = async () => { await api("/api/metadata/bulk", { method: "DELETE" }); toast("Stopping after the current title"); };
   showBulk(bulk);
+  setupServerPanel();
   if (bulk.running) pollBulk();
 }
 
@@ -1577,12 +1689,13 @@ async function openEdit(it, onDone) {
 async function route() {
   const { parts, params } = parseHash();
   const name = parts[0] || "home";
-  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || (name === "drive" && a.dataset.route === "drives")));
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives")));
   renderSideDrives();
   try {
     if (name === "home") await renderHome();
     else if (name === "library") await renderLibrary(view, params);
     else if (name === "drives") await renderDrives();
+    else if (name === "discs") await renderDiscs();
     else if (name === "drive") await renderDrive(parts[1]);
     else if (name === "collections") await renderCollections();
     else if (name === "duplicates") await renderDuplicates();

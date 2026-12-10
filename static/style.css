@@ -385,3 +385,17 @@ input[type=file] { color: var(--muted); }
 .fs-item { padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--line); font-size: 14px; }
 .fs-item:last-child { border-bottom: 0; }
 .fs-item:hover { background: var(--panel-2); color: var(--accent); }
+
+/* discs */
+.disc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.disc-card { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); text-decoration: none; }
+.disc-card:hover { border-color: var(--accent); }
+.disc-card b { color: var(--accent); }
+.disc-line { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.disc-line span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disc-line span:last-child { white-space: nowrap; }
+
+/* server update output */
+.srv-output { margin-top: 12px; max-height: 300px; overflow: auto; background: var(--bg, #0d0f14); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; font-size: 12px; white-space: pre-wrap; color: var(--muted); }

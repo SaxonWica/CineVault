@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS drives (
     serial         TEXT,
     purchased      TEXT,
     status         TEXT NOT NULL DEFAULT 'active',  -- active | spare | retired | failed
-    location       TEXT
+    location       TEXT,
+    media          TEXT NOT NULL DEFAULT 'hdd'      -- hdd | disc (DVD/CD from the old DivX sheets)
 );
 
 -- Metadata from IMDb (via OMDb), shared by every copy of the same title.
@@ -131,7 +132,9 @@ DRIVE_TEXT_FIELDS = ("notes", "brand", "model", "serial", "purchased", "location
 DRIVE_UPGRADES = [
     ("brand", "TEXT"), ("model", "TEXT"), ("serial", "TEXT"), ("purchased", "TEXT"),
     ("status", "TEXT NOT NULL DEFAULT 'active'"), ("location", "TEXT"),
+    ("media", "TEXT NOT NULL DEFAULT 'hdd'"),
 ]
+DRIVE_MEDIA = ("hdd", "disc")
 
 
 def get_setting(conn, key, default=None):
@@ -149,17 +152,19 @@ def set_setting(conn, key, value):
 
 def capacity_from_label(label):
     """'4TB-A' -> 4e12 bytes, '1.5TB-A' -> 1.5e12 (nominal, as printed on the drive)."""
-    m = re.match(r"\s*([\d.]+)\s*(TB|GB)", label or "", re.I)
+    # anywhere in the label: "4TB-A", "JK4TB-SERIES-A"
+    m = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(TB|GB)(?![a-z])", label or "", re.I)
     if not m:
         return None
     n = float(m.group(1))
     return int(n * (10**12 if m.group(2).upper() == "TB" else 10**9))
 
 
-def ensure_drive(conn, label):
+def ensure_drive(conn, label, media="hdd"):
+    """Add a drive (or disc) to the list if it is not there yet."""
     if not label:
         return
     conn.execute(
-        "INSERT OR IGNORE INTO drives(label, capacity_bytes) VALUES(?, ?)",
-        (label, capacity_from_label(label)),
+        "INSERT OR IGNORE INTO drives(label, capacity_bytes, media) VALUES(?, ?, ?)",
+        (label, capacity_from_label(label), media),
     )

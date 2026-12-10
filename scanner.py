@@ -1,6 +1,8 @@
 """Scan a folder on disk and turn its contents into catalogue entries.
 
 Each sub-folder of the scanned folder is one title, and so is each video file lying directly in it.
+A series folder (season markers in its name, season sub-folders or episode-numbered files) becomes one
+entry per season, with the episode range read from the file names.
 A sub-folder named "[PACK] Something" is a collection: its own sub-folders and videos become titles
 with collection "Something". Title, year, quality, edition and so on are guessed from the names and
 can be corrected on the confirmation page before anything is recorded.
@@ -126,6 +128,156 @@ def _entry(path, name, is_dir, collection=None):
     }
 
 
+# ---------------------------------------------------------------- series
+#
+# A series folder ("Angel S01-05", "Castle - S01-08 [END]", "Baby Faced Beauty") holds season folders
+# ("Season 1", "Black Mirror S01", "Season 00") or the episodes directly. It becomes one entry per season,
+# with the episode range found in the file names (S01E01, 1x01, E01, Episode 1).
+
+EP_SE_RX = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?!\d)")
+EP_X_RX = re.compile(r"(?i)(?<![\dx])(\d{1,2})x(\d{2,3})(?![\dp])")
+EP_E_RX = re.compile(r"(?i)(?<![a-z0-9])(?:e|ep|episode)[ ._-]?(\d{1,3})(?!\d)")
+SEASON_TOKEN_RX = re.compile(r"(?i)(?<![a-z0-9])(?:season|series|s)[ ._-]?(\d{1,2})(?![\d])")
+SEASON_RANGE_RX = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})\s*-\s*s?(\d{1,2})(?!\d)")
+SPECIALS_RX = re.compile(r"(?i)^(specials?|extras?)$")
+END_RX = re.compile(r"\[\s*(end|complete|completed)\s*\]|\bcomplete( series)?\b", re.I)
+
+
+def episode_info(filename):
+    """(season, episode) from an episode file name; either may be None."""
+    base = os.path.splitext(filename)[0]
+    m = EP_SE_RX.search(base)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = EP_X_RX.search(base)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = EP_E_RX.search(base)
+    if m:
+        return None, int(m.group(1))
+    return None, None
+
+
+def season_of_dir(name):
+    """Season number a folder name stands for ("Season 2", "S02", "Black Mirror S02", "Specials" -> 0)."""
+    if SPECIALS_RX.match(name.strip()):
+        return 0
+    if SEASON_RANGE_RX.search(name):
+        return None
+    m = SEASON_TOKEN_RX.search(name)
+    return int(m.group(1)) if m else None
+
+
+def _season_title_part(name):
+    return db.norm(SEASON_TOKEN_RX.sub(" ", name))
+
+
+def has_season_subdirs(path):
+    """True when the sub-folders are this series' seasons: they carry a season number and,
+    apart from it, the same name ("Black Mirror S01", "Black Mirror S02") or none ("Season 1")."""
+    try:
+        subs = [e.name for e in os.scandir(path) if e.is_dir() and e.name.lower() not in SKIP_DIRS]
+    except OSError:
+        return False
+    seasonal = [n for n in subs if season_of_dir(n) is not None]
+    if not seasonal or len(seasonal) * 2 < len(subs):
+        return False
+    return len({_season_title_part(n) for n in seasonal} - {""}) <= 1
+
+
+def looks_like_series(path, name, nested=True):
+    """Is this folder a series? By its name (S01, S01-05, Season 2), its season sub-folders,
+    or episode-numbered videos (all of them when nested, else only those directly inside)."""
+    if SEASON_RANGE_RX.search(name) or SEASON_TOKEN_RX.search(name):
+        return True
+    if has_season_subdirs(path):
+        return True
+    count = 0
+    walker = os.walk(path, onerror=lambda e: None) if nested else [next(os.walk(path, onerror=lambda e: None), (path, [], []))]
+    for root, dirs, files in walker:
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        for f in files:
+            if os.path.splitext(f)[1].lower() in VIDEO_EXT and episode_info(f)[1] is not None:
+                count += 1
+                if count >= 2:
+                    return True
+    return False
+
+
+YEARS_IN_BRACKETS_RX = re.compile(r"[\[(]\s*((?:19|20)\d\d)(?:\s*-\s*(?:19|20)?\d{2,4})?\s*[\])]")
+
+
+def _series_title_year(name):
+    clean = END_RX.sub(" ", name)
+    years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", clean)]
+    clean = YEARS_IN_BRACKETS_RX.sub(" ", clean)
+    info = parse_name(clean)
+    title = re.sub(r"[\s\-_.\[(]+$", "", info["title"]).strip() or name
+    return title, (min(years) if years else info["year"])
+
+
+def _episodes_text(eps, videos):
+    if eps:
+        lo, hi = min(eps), max(eps)
+        return str(lo) if lo == hi else f"{lo}-{hi}"
+    return f"{videos} episodes" if videos > 1 else ("1 episode" if videos else None)
+
+
+def _most_common(values):
+    values = [v for v in values if v]
+    return max(set(values), key=values.count) if values else None
+
+
+def series_entries(path, name):
+    """One entry per season found in a series folder."""
+    title, year = _series_title_year(name)
+    folder = parse_name(END_RX.sub(" ", name))
+    single = season_of_dir(name)              # "Andor S01": files without a season are season 1
+    groups = {}
+    for root, dirs, files in os.walk(path, onerror=lambda e: None):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        rel = os.path.relpath(root, path)
+        parts = [] if rel == "." else rel.split(os.sep)
+        dir_season = next((season_of_dir(x) for x in reversed(parts) if season_of_dir(x) is not None), None)
+        for f in files:
+            try:
+                size = os.path.getsize(os.path.join(root, f))
+            except OSError:
+                continue
+            is_video = os.path.splitext(f)[1].lower() in VIDEO_EXT
+            fs, ep = episode_info(f)
+            season = fs if fs is not None else dir_season if dir_season is not None else single
+            g = groups.setdefault(season, {"size": 0, "videos": 0, "eps": set(), "names": [], "dirs": set()})
+            g["size"] += size
+            if is_video:
+                g["videos"] += 1
+                g["names"].append(f)
+                g["dirs"].add(root)
+                if ep is not None:
+                    g["eps"].add(ep)
+    out = []
+    for season in sorted((k for k, g in groups.items() if g["videos"]), key=lambda k: (k is None, k or 0)):
+        g = groups[season]
+        parsed = [parse_name(n) for n in g["names"]]
+        numbered = any(k is not None for k, x in groups.items() if x["videos"])
+        label = ("Extras" if numbered else None) if season is None else ("Specials" if season == 0 else str(season))
+        out.append({
+            "path": next(iter(g["dirs"])) if len(g["dirs"]) == 1 else path,
+            "name": name + (f" / Season {label}" if label and label.isdigit() else f" / {label}" if label else ""),
+            "is_dir": True, "size_bytes": g["size"], "videos": g["videos"],
+            "title": title, "year": year,
+            "quality": folder["quality"] or _most_common(p["quality"] for p in parsed),
+            "remark": folder["remark"] or _most_common(p["remark"] for p in parsed),
+            "container": _most_common(os.path.splitext(n)[1][1:].upper() for n in g["names"]),
+            "kind": "series", "season": label,
+            "episodes": _episodes_text(set() if label == "Extras" else g["eps"], g["videos"]),
+            "collection": None,
+        })
+    if len(out) == 1 and groups.get(None) and out[0]["season"] is None:
+        out[0]["name"] = name
+    return out
+
+
 def _listdir(path):
     try:
         with os.scandir(path) as it:
@@ -139,6 +291,9 @@ def scan(path):
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
+    root_name = os.path.basename(path.rstrip("\\/")) or path
+    if looks_like_series(path, root_name, nested=False):
+        return path, series_entries(path, root_name)
     out = []
     for e in _listdir(path):
         if e.name.lower() in SKIP_DIRS or e.name.startswith("."):
@@ -150,6 +305,8 @@ def scan(path):
                 cdir = c.is_dir(follow_symlinks=False)
                 if cdir or os.path.splitext(c.name)[1].lower() in VIDEO_EXT:
                     out.append(_entry(c.path, c.name, cdir, coll))
+        elif is_dir and looks_like_series(e.path, e.name):
+            out.extend(series_entries(e.path, e.name))
         elif is_dir or os.path.splitext(e.name)[1].lower() in VIDEO_EXT:
             ent = _entry(e.path, e.name, is_dir)
             if ent["videos"] or ent["size_bytes"]:
@@ -160,11 +317,12 @@ def scan(path):
 def mark_existing(conn, entries):
     """Attach catalogue entries that look like the same title (same normalised title, same or unknown year)."""
     by_title = {}
-    for r in conn.execute("SELECT id, title, year, drive, quality, remark, size_bytes FROM items"):
+    for r in conn.execute("SELECT id, title, year, drive, quality, remark, size_bytes, season, episodes FROM items"):
         by_title.setdefault(db.norm(r["title"]), []).append(dict(r))
     for e in entries:
         cands = by_title.get(db.norm(e["title"]), [])
-        e["existing"] = [c for c in cands if not e["year"] or not c["year"] or c["year"] == e["year"]]
+        e["existing"] = [c for c in cands if (not e["year"] or not c["year"] or c["year"] == e["year"])
+                         and (e.get("kind") != "series" or not e.get("season") or c.get("season") == e["season"])]
 
 
 def volume_label(path):

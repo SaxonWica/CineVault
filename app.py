@@ -4,6 +4,10 @@ Run:  python app.py   then open http://127.0.0.1:5000
 """
 import io
 import os
+import subprocess
+import sys
+import threading
+import time
 from datetime import datetime
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
@@ -145,7 +149,7 @@ def facets():
 def drive_rows(conn, label=None):
     sql = (
         "SELECT d.label, d.capacity_bytes, d.notes, d.brand, d.model, d.serial, d.purchased, "
-        "d.status, d.location, COUNT(i.id) AS items, "
+        "d.status, d.location, d.media, COUNT(i.id) AS items, "
         "COALESCE(SUM(i.size_bytes),0) AS used_bytes, "
         "SUM(i.kind='movie') AS movies, SUM(i.kind='series') AS series, SUM(i.kind='short') AS shorts, "
         "SUM(i.kind='documentary') AS documentaries, SUM(i.kind IN ('music','other')) AS others, "
@@ -159,15 +163,26 @@ def drive_rows(conn, label=None):
         params.append(label)
     sql += "GROUP BY d.label"
     out = rows(conn.execute(sql, params))
-    # Natural order: 1.5TB-A, 2TB-A ... 4TB-F
-    out.sort(key=lambda d: (db.capacity_from_label(d["label"]) or 0, d["label"]))
+    # Natural order: hard drives 1.5TB-A, 2TB-A ... 4TB-F, then discs S001, S002 ...
+    out.sort(key=lambda d: (d["media"] == "disc", db.capacity_from_label(d["label"]) or 0, d["label"]))
     return out
 
 
 @app.get("/api/drives")
 def list_drives():
     with db.connect() as conn:
-        return jsonify(drive_rows(conn))
+        out = drive_rows(conn)
+        # Discs hold a few items each: include them, so a disc tile can say what is on it.
+        contents = {}
+        for r in conn.execute(
+                "SELECT i.id, i.drive, i.title, i.season, i.episodes FROM items i JOIN drives d ON d.label = i.drive "
+                "WHERE d.media = 'disc' ORDER BY i.title COLLATE NOCASE, CAST(i.season AS INTEGER), i.id"):
+            contents.setdefault(r["drive"], []).append(
+                {"id": r["id"], "title": r["title"], "season": r["season"], "episodes": r["episodes"]})
+        for d in out:
+            if d["media"] == "disc":
+                d["contents"] = contents.get(d["label"], [])
+        return jsonify(out)
 
 
 @app.get("/api/drives/<label>")
@@ -234,6 +249,10 @@ def _update_drive(conn, label, data):
         if data["status"] not in db.DRIVE_STATUSES:
             abort(400, f"status must be one of {', '.join(db.DRIVE_STATUSES)}")
         conn.execute("UPDATE drives SET status = ? WHERE label = ?", (data["status"], label))
+    if "media" in data:
+        if data["media"] not in db.DRIVE_MEDIA:
+            abort(400, f"media must be one of {', '.join(db.DRIVE_MEDIA)}")
+        conn.execute("UPDATE drives SET media = ? WHERE label = ?", (data["media"], label))
 
 
 def _move_contents(conn, source, target):
@@ -306,7 +325,9 @@ def collections():
 EDITION_SQL = ("CASE WHEN UPPER(COALESCE(i.remark,'')) LIKE '3D%' THEN '3D' "
                "WHEN i.quality = '2160p' THEN 'UHD' "
                "WHEN UPPER(COALESCE(i.remark,'')) LIKE 'TRUEHD%' THEN 'TrueHD' ELSE '' END")
-GKEY = f"COALESCE(i.imdb_id, norm(i.title) || '|' || COALESCE(i.year,'')) || '|' || {EDITION_SQL}"
+# Series parts (season + episode range) are kept apart too: X Files season 1 and season 2 are not duplicates.
+GKEY = (f"COALESCE(i.imdb_id, norm(i.title) || '|' || COALESCE(i.year,'')) || '|' || {EDITION_SQL} || "
+        "'|' || COALESCE(i.season,'') || '|' || COALESCE(i.episodes,'')")
 
 
 @app.get("/api/duplicates")
@@ -397,7 +418,8 @@ def list_items():
             f"SELECT {LIST_COLS}, "
             "(SELECT COUNT(*) FROM items c WHERE c.id != i.id AND "
             " ((i.imdb_id IS NOT NULL AND c.imdb_id = i.imdb_id) OR "
-            "  (c.title = i.title COLLATE NOCASE AND c.year IS i.year))) AS other_copies "
+            "  (c.title = i.title COLLATE NOCASE AND c.year IS i.year)) "
+            " AND c.season IS i.season AND c.episodes IS i.episodes) AS other_copies "
             f"{base} ORDER BY {order_sql}, i.id LIMIT ? OFFSET ?",
             params + [per_page, (page - 1) * per_page]))]
     return jsonify({"total": total, "total_bytes": total_bytes, "page": page,
@@ -421,8 +443,9 @@ def load_item(conn, item_id):
     item["copies"] = rows(conn.execute(
         "SELECT id, title, year, drive, quality, container, remark, size_bytes, collection FROM items "
         "WHERE id != ? AND ((? IS NOT NULL AND imdb_id = ?) OR (norm(title) = ? AND year IS ?)) "
-        "ORDER BY drive",
-        (item_id, item["imdb_id"], item["imdb_id"], db.norm(item["title"]), item["year"])))
+        "AND season IS ? AND episodes IS ? ORDER BY drive",
+        (item_id, item["imdb_id"], item["imdb_id"], db.norm(item["title"]), item["year"],
+         item["season"], item["episodes"])))
     return item
 
 
@@ -529,13 +552,15 @@ def bulk_update():
 # ---------------------------------------------------------------- folder scan
 
 
-def local_only():
-    """Folder browsing and scanning read this computer's disks, so only answer requests from this computer
-    (unless CINEVAULT_ALLOW_REMOTE_SCAN=1 is set, for a server you reach from another machine)."""
+def local_only(what="Folder scanning"):
+    """Folder browsing, scanning and server updates act on this computer, so only answer requests from it
+    (unless the server runs with --allow-remote / CINEVAULT_ALLOW_REMOTE_SCAN=1, for a home server
+    you use from other devices)."""
     if os.environ.get("CINEVAULT_ALLOW_REMOTE_SCAN") == "1":
         return
     if request.remote_addr not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-        abort(403, "Folder scanning is only available on the computer running CineVault.")
+        abort(403, f"{what} is only available on the computer running CineVault "
+                   "(start it with --allow-remote to allow it from other devices).")
 
 
 @app.get("/api/fs")
@@ -849,6 +874,7 @@ def export_xlsx():
 
 
 @app.errorhandler(400)
+@app.errorhandler(403)
 @app.errorhandler(404)
 @app.errorhandler(409)
 def json_error(e):
@@ -859,6 +885,124 @@ def json_error(e):
 
 db.init_db()
 
+# ---------------------------------------------------------------- update and restart
+#
+# `python app.py` runs a small supervisor that starts the real server as a child process. The child
+# exits with RESTART_CODE to ask for a restart, and the supervisor starts it again, now running the code
+# that `git pull` fetched. A scheduled task keeps seeing one long-running process.
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+RESTART_CODE = 75
+SUPERVISED = os.environ.get("CINEVAULT_SUPERVISED") == "1"
+STARTED = datetime.now().isoformat(timespec="seconds")
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def run_cmd(args, timeout=120):
+    """Run a command in the app folder. Returns (exit code, combined output)."""
+    try:
+        r = subprocess.run(args, cwd=APP_DIR, capture_output=True, text=True, timeout=timeout,
+                           creationflags=NO_WINDOW)
+    except FileNotFoundError:
+        return 127, f"{args[0]} was not found. Is it installed and on the PATH?"
+    except subprocess.TimeoutExpired:
+        return 124, f"{' '.join(args)} did not finish within {timeout} seconds."
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def version_info():
+    code, out = run_cmd(["git", "log", "-1", "--format=%h%x09%cI%x09%s"], timeout=15)
+    info = {"git": code == 0, "supervised": SUPERVISED, "started": STARTED,
+            "python": sys.version.split()[0], "remote_allowed": os.environ.get("CINEVAULT_ALLOW_REMOTE_SCAN") == "1"}
+    if code == 0 and out:
+        commit, date, subject = (out.split("\t") + ["", "", ""])[:3]
+        info.update(commit=commit, date=date, subject=subject)
+        info["branch"] = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=15)[1]
+    else:
+        info["error"] = out
+    return info
+
+
+def schedule_restart():
+    # Let the HTTP response go out first, then end this process; the supervisor starts a fresh one.
+    threading.Timer(1.0, lambda: os._exit(RESTART_CODE)).start()
+
+
+@app.get("/api/system")
+def system_info():
+    return jsonify(version_info())
+
+
+@app.post("/api/system/update")
+def system_update():
+    """git pull; install requirements if they changed; restart when the code changed."""
+    local_only("Updating the server")
+    code, before = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)
+    if code:
+        abort(400, f"This copy of CineVault is not a git checkout, so it cannot update itself. {before}")
+    code, out = run_cmd(["git", "pull", "--ff-only"], timeout=180)
+    log = [f"$ git pull --ff-only\n{out}"]
+    if code:
+        return jsonify({"ok": False, "updated": False, "restarting": False, "output": "\n\n".join(log)})
+    after = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)[1]
+    if after == before:
+        return jsonify({"ok": True, "updated": False, "restarting": False, "output": "\n\n".join(log)})
+    changes = run_cmd(["git", "log", "--format=%h %s", f"{before}..{after}"], timeout=15)[1]
+    changed_files = run_cmd(["git", "diff", "--name-only", before, after], timeout=15)[1].split()
+    if "requirements.txt" in changed_files:
+        pip = [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"]
+        if sys.prefix == sys.base_prefix:     # not a virtual environment: install for this user
+            pip.insert(4, "--user")
+        code, out = run_cmd(pip, timeout=600)
+        log.append(f"$ {' '.join(pip[1:])}\n{out}")
+        if code:
+            return jsonify({"ok": False, "updated": True, "restarting": False, "changes": changes,
+                            "output": "\n\n".join(log) + "\n\nInstalling the new libraries failed, so the server was not restarted."})
+    if SUPERVISED:
+        schedule_restart()
+    return jsonify({"ok": True, "updated": True, "restarting": SUPERVISED, "changes": changes, "output": "\n\n".join(log)})
+
+
+@app.post("/api/system/restart")
+def system_restart():
+    local_only("Restarting the server")
+    if not SUPERVISED:
+        abort(400, "This server was not started with `python app.py`, so it cannot restart itself. Restart it by hand.")
+    schedule_restart()
+    return jsonify({"restarting": True})
+
+
+def watch_parent(pid):
+    """End this server when its supervisor goes away (e.g. the scheduled task was stopped)."""
+    if sys.platform == "win32":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+        if not handle:
+            os._exit(0)
+        ctypes.windll.kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+        os._exit(0)
+    while os.getppid() == pid:
+        time.sleep(2)
+    os._exit(0)
+
+
+def supervise(argv):
+    """Run the server as a child process and start it again whenever it asks for a restart."""
+    env = dict(os.environ, CINEVAULT_SUPERVISED="1", CINEVAULT_PARENT_PID=str(os.getpid()))
+    while True:
+        child = subprocess.Popen([sys.executable, os.path.abspath(__file__), *argv], env=env, cwd=APP_DIR)
+        try:
+            code = child.wait()
+        except KeyboardInterrupt:
+            child.terminate()
+            child.wait()
+            return 0
+        if code != RESTART_CODE:
+            return code
+        print("Restarting CineVault...", flush=True)
+        time.sleep(0.5)
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -866,11 +1010,17 @@ if __name__ == "__main__":
     ap.add_argument("--host", default=os.environ.get("CINEVAULT_HOST", "127.0.0.1"),
                     help="address to listen on; 0.0.0.0 lets other devices on your network connect (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=int(os.environ.get("CINEVAULT_PORT", "5000")))
-    ap.add_argument("--allow-remote-scan", action="store_true",
-                    help="allow folder browsing and scanning from other devices, not just this computer")
+    ap.add_argument("--allow-remote", "--allow-remote-scan", dest="allow_remote", action="store_true",
+                    help="allow folder scanning and server update/restart from other devices, not just this computer")
+    ap.add_argument("--no-supervisor", action="store_true",
+                    help="run the server directly (then 'Update and restart' cannot restart it)")
     args = ap.parse_args()
-    if args.allow_remote_scan:
+    if args.allow_remote:
         os.environ["CINEVAULT_ALLOW_REMOTE_SCAN"] = "1"
+    if not SUPERVISED and not args.no_supervisor:
+        sys.exit(supervise(sys.argv[1:]))
+    if SUPERVISED and os.environ.get("CINEVAULT_PARENT_PID"):
+        threading.Thread(target=watch_parent, args=(int(os.environ["CINEVAULT_PARENT_PID"]),), daemon=True).start()
     print(f"CineVault running at http://{args.host}:{args.port}"
           + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
