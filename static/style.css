@@ -443,3 +443,28 @@ input[type=file] { color: var(--muted); }
 .card.series-group .poster { box-shadow: 0 -5px 0 -2px #3a4152, 0 -10px 0 -4px #2a3040, 0 4px 14px rgba(0,0,0,.35); }
 .card.series-group:hover .poster { box-shadow: 0 -5px 0 -2px #3a4152, 0 -10px 0 -4px #2a3040, 0 10px 26px rgba(0,0,0,.5); }
 .group-row .open-link { color: var(--accent); }
+
+/* Organize: franchises spread over several drives */
+.org-note { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px; margin-top: 12px; }
+.org-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 12px; }
+.org-card.hidden-group { opacity: .6; }
+.org-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.org-head h3 { margin: 0 6px 0 0; font-size: 16px; }
+.org-head .spacer { flex: 1; }
+.org-drives { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 8px; }
+.org-drive { border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: 12px; color: var(--muted); }
+.org-drive b { color: var(--text); font-weight: 600; }
+.org-drive.target { border-color: var(--accent); }
+.org-drive.target b { color: var(--accent); }
+.org-proposal { margin: 4px 0 8px; }
+.org-warn { color: #e5806b; font-weight: 600; }
+.org-moves { width: 100%; border-collapse: collapse; font-size: 13px; }
+.org-moves td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); }
+.org-moves td.num { text-align: right; white-space: nowrap; }
+.org-moves .drive-cell { color: var(--accent); white-space: nowrap; }
+.org-members { margin-top: 8px; font-size: 13px; }
+.org-members summary { cursor: pointer; color: var(--muted); }
+.org-moves td:first-child { width: 62%; }
+.org-moves td:nth-child(3) { width: 24px; text-align: center; }
+.org-rec { display: inline-block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--accent);
+  border: 1px solid rgba(240,180,76,.4); border-radius: 4px; padding: 1px 6px; margin-right: 6px; vertical-align: 1px; }

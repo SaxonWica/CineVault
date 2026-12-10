@@ -263,7 +263,9 @@ async function renderDiscs() {
     <a class="back-link" href="#/drives"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All hard drives</a>
     <div class="page-head"><div><h1>Discs</h1>
       <div class="sub">${fmtInt(discs.length)} discs · ${fmtInt(discs.reduce((a, d) => a + d.items, 0))} entries</div></div>
-      <input type="search" class="plain" id="discFilter" placeholder="Filter by disc or title" style="width:240px"></div>
+      <div class="inline">
+        <input type="search" class="plain" id="discFilter" placeholder="Filter by disc or title" style="width:240px">
+        ${discs.length ? `<button class="btn small danger" id="discDeleteAll">Delete all discs…</button>` : ""}</div></div>
     ${discs.length ? `<div class="disc-grid">${discs.map(d => `
       <a class="disc-card ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" href="#/drive/${encodeURIComponent(d.label)}"
          data-t="${esc((d.label + " " + d.contents.map(c => c.title).join(" ")).toLowerCase())}">
@@ -271,6 +273,20 @@ async function renderDiscs() {
         ${d.contents.map(c => `<div class="disc-line"><span>${esc(c.title)}</span><span class="faint">${esc(seasonText(c))}</span></div>`).join("") || `<div class="faint">Empty</div>`}
         ${d.notes ? `<div class="faint" style="font-size:12px">${esc(d.notes)}</div>` : ""}
       </a>`).join("")}</div>` : `<div class="empty"><h2>No discs</h2><p>Discs come from the Series sheet of the spreadsheet import.</p></div>`}`;
+  const del = $("#discDeleteAll");
+  if (del) del.onclick = async () => {
+    const n = discs.reduce((a, d) => a + d.items, 0);
+    if (!confirm(`Delete all ${discs.length} discs and the ${n} entries on them from the catalogue?
+
+This cannot be undone. Your hard drives and their titles are not affected, and the spreadsheet import will no longer bring the Series sheet back.`)) return;
+    del.disabled = true;
+    try {
+      const r = await api("/api/discs/delete_all", { method: "POST" });
+      toast(`Deleted ${r.discs} discs and ${r.entries} entries`, "ok");
+      refreshAfterChange();
+      go("drives");
+    } catch (e) { toast(e.message, "err"); del.disabled = false; }
+  };
   const f = $("#discFilter");
   if (f) f.oninput = () => {
     const q = f.value.toLowerCase();
@@ -881,6 +897,201 @@ const DUP_SORTS = {
   bytes: (a, b) => a.bytes - b.bytes,
   free: (a, b) => a.free - b.free,
 };
+
+/* ---------------------------------------------------------------- organize (keep franchises together) */
+
+const ORG_STATUS = {
+  ok: "",
+  make_room: "make room first",
+  no_room: "no drive has room",
+};
+
+async function renderOrganize() {
+  view.innerHTML = `<div class="loading">Analysing your drives…</div>`;
+  const kind = localStorage.getItem("cv.orgkind") || "all";
+  let data = await api(`/api/organize?kind=${kind}`);
+  let filter = "", showHidden = false, poll = null;
+
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Organize</h1>
+      <div class="sub">Franchises and series spread over several drives, with a recommendation for bringing each one together on one drive.
+        These are suggestions only: nothing changes until you choose to add a recommendation to the action plan or mark it as moved.</div>
+      <div class="sub faint">Titles belong together when TMDB lists them in one franchise (The Hunger Games, Star Wars), when you put them
+        in the same collection, when they are seasons of one series, or, for titles TMDB does not know, when their names say so
+        ("Rocky", "Rocky II"). Each group goes to the drive that already holds most of it, if the rest fits there (1% of every
+        drive is kept free). A film already on that drive in any format (720p, 1080p, on two discs) is not moved, and extra copies
+        stay where they are. Discs, 3D, TrueHD and UltraHD (2160p) copies are left alone: you keep those in their own places.</div></div></div>
+    <div id="orgTmdb"></div>
+    <div class="tiles" id="orgTiles" style="margin:14px 0"></div>
+    <div class="filters">
+      <div class="seg" id="orgKind">
+        ${[["all", "All"], ["films", "Films"], ["series", "Series"]].map(([k, l]) => `<button data-k="${k}" class="${kind === k ? "on" : ""}">${l}</button>`).join("")}
+      </div>
+      <input type="search" class="plain" id="orgFilter" placeholder="Filter by name" style="width:220px">
+      <label class="inline faint"><input type="checkbox" id="orgHidden"> Show hidden groups</label>
+      <span class="spacer"></span>
+      <button class="btn small ghost" id="orgPlanAll" title="Write every recommended move into the action plan (asks first)">Add all to action plan…</button>
+    </div>
+    <div id="orgList"></div>`;
+
+  const reload = async () => {
+    const y = window.scrollY;
+    data = await api(`/api/organize?kind=${localStorage.getItem("cv.orgkind") || "all"}`);
+    draw();
+    window.scrollTo(0, y);
+  };
+
+  const movesOf = g => [...(g.make_room || []), ...(g.moves || [])];
+  const planned = g => movesOf(g).length && movesOf(g).every(m => m.action_plan === `Move to ${m.to}`);
+  const what = m => [m.year, m.season ? seasonText(m) : "", m.quality, m.remark].filter(Boolean).map(esc).join(" · ");
+
+  const moveRows = (list, room) => list.map(m => `<tr>
+      <td><a href="#" class="open-link" data-open="${m.id}">${esc(m.title)}</a> <span class="faint">${what(m)}</span></td>
+      <td class="drive-cell">${esc(m.drive)}</td><td class="faint">→</td><td class="drive-cell">${esc(m.to)}</td>
+      <td class="num">${fmtBytes(m.size)}</td>
+      <td>${m.action_plan === `Move to ${m.to}` ? `<span class="chip">In action plan</span>` : room ? `<span class="chip warn">to make room</span>` : ""}</td></tr>`).join("");
+
+  const card = g => {
+    const total = movesOf(g).length;
+    const roomBytes = (g.make_room || []).reduce((a, m) => a + m.size, 0);
+    let proposal;
+    if (g.hidden) proposal = `<span class="faint">Hidden: left out of the plan.</span>`;
+    else if (g.status === "no_room") proposal = `<span class="org-warn">No drive has room for this group.</span>
+        ${g.target ? `${esc(g.target)} would need ${fmtBytes(g.short_by)} more free space, and the other titles on it cannot be moved elsewhere.` : ""}`;
+    else if (g.status === "make_room") proposal = `<span class="org-rec">Recommendation</span> <b>${esc(g.target)}</b> is full: first move ${g.make_room.length} other
+        title${g.make_room.length === 1 ? "" : "s"} (${fmtBytes(roomBytes)}) off it, then move ${g.moves.length}
+        title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) onto it.`;
+    else proposal = `<span class="org-rec">Recommendation</span> Move ${g.moves.length} title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) to <b>${esc(g.target)}</b>
+        <span class="faint">· ${fmtBytes(g.target_free)} free there</span>`;
+    return `<div class="org-card ${g.hidden ? "hidden-group" : ""}" data-key="${esc(g.key)}">
+      <div class="org-head">
+        <h3>${esc(g.name)}</h3>
+        ${g.signals.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
+        <span class="faint">${g.titles} titles · ${g.entries} entries · ${fmtBytes(g.bytes)}</span>
+        <span class="spacer"></span>
+        ${g.hidden ? `<button class="btn small" data-org="unhide">Show again</button>` : `
+          ${total && g.status !== "no_room" ? (planned(g)
+            ? `<button class="btn small" data-org="unplan">Remove from action plan</button>`
+            : `<button class="btn small ghost" data-org="plan" title="Write &quot;Move to …&quot; in the action plan of these titles (asks first)">Add to action plan…</button>`) : ""}
+          ${total && g.status !== "no_room" ? `<button class="btn small ghost" data-org="moved" title="After moving the files: record the titles on their new drives (asks first)">Mark as moved…</button>` : ""}
+          <button class="btn small ghost" data-org="hide" title="Leave this group out of the plan">Hide</button>`}
+      </div>
+      <div class="org-drives">${g.drives.map(d => `<span class="org-drive ${d.drive === g.target ? "target" : ""}">
+          <b>${esc(d.drive)}</b> ${d.titles} ${d.titles === 1 ? "entry" : "entries"} · ${fmtBytes(d.bytes)}</span>`).join("")}</div>
+      <div class="org-proposal">${proposal}</div>
+      ${!g.hidden && total ? `<table class="org-moves"><tbody>${moveRows(g.make_room || [], true)}${moveRows(g.moves || [], false)}</tbody></table>` : ""}
+      <details class="org-members"><summary>All ${g.entries} entries</summary>
+        <table class="org-moves"><tbody>${g.members.map(m => `<tr>
+          <td><a href="#" class="open-link" data-open="${m.id}">${esc(m.title)}</a> <span class="faint">${what(m)}</span></td>
+          <td class="drive-cell">${esc(m.drive)}</td><td class="num">${fmtBytes(m.size)}</td></tr>`).join("")}</tbody></table></details>
+    </div>`;
+  };
+
+  const drawTmdb = t => {
+    const box = $("#orgTmdb");
+    if (!box) return;
+    const left = t.films - t.checked;
+    if (!t.key_set) {
+      box.innerHTML = `<div class="org-note">Franchises are found best with TMDB. <a href="#/settings" style="color:var(--accent)">Set a TMDB key in Settings</a>;
+        until then titles are grouped by your collections, series and similar names only.</div>`;
+    } else if (t.running) {
+      const pct = t.total ? Math.round(t.done / t.total * 100) : 0;
+      box.innerHTML = `<div class="org-note"><div class="inline" style="justify-content:space-between">
+          <span>Asking TMDB which franchise each film belongs to… ${fmtInt(t.done)} of ${fmtInt(t.total)} · ${fmtInt(t.found)} in a franchise</span>
+          <button class="btn small ghost" id="orgTmdbStop">Stop</button></div>
+        <div class="bar" style="margin-top:8px"><i style="width:${pct}%"></i></div></div>`;
+      $("#orgTmdbStop").onclick = () => api("/api/organize/tmdb", { method: "DELETE" });
+    } else if (left > 0) {
+      box.innerHTML = `<div class="org-note inline" style="justify-content:space-between">
+          <span>${t.checked ? `${fmtInt(left)} of ${fmtInt(t.films)} films have not been looked up on TMDB yet.` :
+            `Look up which franchise each of your ${fmtInt(t.films)} matched films belongs to (one TMDB request per film, a few minutes; it does not use the OMDb daily limit).`}
+          ${t.message ? `<span class="faint">${esc(t.message)}</span>` : ""}</span>
+          <button class="btn small primary" id="orgTmdbGo">Look up franchises on TMDB</button></div>`;
+      $("#orgTmdbGo").onclick = async () => {
+        try { drawTmdb(await api("/api/organize/tmdb", { method: "POST" })); watchTmdb(); } catch (e) { toast(e.message, "err"); }
+      };
+    } else {
+      box.innerHTML = t.message ? `<div class="org-note faint">${esc(t.message)}</div>` : "";
+    }
+  };
+  const watchTmdb = () => {
+    clearInterval(poll);
+    poll = setInterval(async () => {
+      if (!document.body.contains($("#orgTmdb"))) return clearInterval(poll);
+      const t = await api("/api/organize/tmdb").catch(() => null);
+      if (!t) return;
+      drawTmdb(t);
+      if (!t.running) { clearInterval(poll); reload(); }
+    }, 1500);
+  };
+
+  const draw = () => {
+    const s = data.summary;
+    $("#orgTiles").innerHTML = `
+      <div class="tile"><div class="k">Spread groups</div><div class="v">${fmtInt(s.groups)}</div><div class="s">on more than one drive</div></div>
+      <div class="tile"><div class="k">Moves recommended</div><div class="v">${fmtInt(s.moves)}</div><div class="s">${fmtBytes(s.move_bytes)} to copy</div></div>
+      <div class="tile"><div class="k">Can be brought together</div><div class="v">${fmtInt(s.movable)}</div><div class="s">${s.no_room ? `${s.no_room} do not fit anywhere` : "all of them fit"}</div></div>
+      <div class="tile"><div class="k">Hidden</div><div class="v">${fmtInt(s.hidden)}</div><div class="s">left out of the plan</div></div>`;
+    drawTmdb(data.tmdb);
+    const f = filter.toLowerCase();
+    const list = [...data.groups, ...(showHidden ? data.hidden : [])]
+      .filter(g => !f || g.name.toLowerCase().includes(f) || g.members.some(m => m.title.toLowerCase().includes(f)));
+    $("#orgList").innerHTML = list.length ? list.map(card).join("")
+      : `<div class="empty"><h2>${data.groups.length ? "Nothing matches" : "Everything is together"}</h2>
+          <p>${data.groups.length ? "Try another name." : "No franchise or series is spread over more than one drive."}</p></div>`;
+  };
+
+  draw();
+  if (data.tmdb.running) watchTmdb();
+
+  $("#orgFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $("#orgHidden").onchange = e => { showHidden = e.target.checked; draw(); };
+  $$("#orgKind button").forEach(b => b.onclick = () => { localStorage.setItem("cv.orgkind", b.dataset.k); renderOrganize(); });
+
+  const apply = async (action, moves, msg) => {
+    await api("/api/organize/apply", { method: "POST", body: { action, moves: moves.map(m => ({ id: m.id, to: m.to })) } });
+    toast(msg, "ok");
+    if (action === "moved") refreshAfterChange();
+    await reload();
+  };
+  $("#orgPlanAll").onclick = async () => {
+    const groups = data.groups.filter(g => g.status !== "no_room" && movesOf(g).length && !planned(g));
+    const moves = groups.flatMap(movesOf);
+    if (!moves.length) return toast("Every proposed move is already in the action plan", "ok");
+    if (!confirm(`Add every recommendation to the action plan?\n\nThis writes "Move to <drive>" in the Action plan column of ${moves.length} titles (${groups.length} groups). Nothing is moved.`)) return;
+    try { await apply("plan", moves, `${moves.length} moves added to the action plan`); } catch (e) { toast(e.message, "err"); }
+  };
+  $("#orgList").addEventListener("click", async e => {
+    const open = e.target.closest("[data-open]");
+    if (open) { e.preventDefault(); return openItem(Number(open.dataset.open)); }
+    const b = e.target.closest("[data-org]");
+    if (!b) return;
+    const key = b.closest(".org-card").dataset.key;
+    const g = [...data.groups, ...data.hidden].find(x => x.key === key);
+    if (!g) return;
+    b.disabled = true;
+    try {
+      const act = b.dataset.org;
+      if (act === "plan") {
+        const list = movesOf(g);
+        const lines = list.slice(0, 12).map(m => `• ${m.title}: ${m.drive} → ${m.to}`).join("\n");
+        if (!confirm(`Add these recommended moves to the action plan of ${g.name}?\n\n${lines}${list.length > 12 ? `\n… and ${list.length - 12} more` : ""}\n\nThis only writes "Move to <drive>" in the Action plan column. Nothing is moved.`)) return;
+        await apply("plan", list, `Added to the action plan: ${list.length} moves for ${g.name}`);
+      }
+      else if (act === "unplan") await apply("unplan", movesOf(g), `Removed from the action plan: ${g.name}`);
+      else if (act === "moved") {
+        const n = movesOf(g).length;
+        if (!confirm(`Move the files first.\n\nThis records ${n} title${n === 1 ? "" : "s"} of ${g.name} on ${g.target}${g.make_room?.length ? " (and the titles moved to make room on their new drives)" : ""}. Nothing on the drives is touched.`)) return;
+        await apply("moved", movesOf(g), `${g.name}: ${n} title${n === 1 ? "" : "s"} recorded on the new drive`);
+      } else if (act === "hide" || act === "unhide") {
+        await api("/api/organize/hide", { method: "POST", body: { key, hidden: act === "hide" } });
+        toast(act === "hide" ? `${g.name} hidden` : `${g.name} shown again`, "ok");
+        await reload();
+      }
+    } catch (err) { toast(err.message, "err"); }
+    finally { b.disabled = false; }
+  });
+}
 
 async function renderDuplicates() {
   view.innerHTML = `<div class="loading">Loading…</div>`;
@@ -2013,6 +2224,7 @@ async function route() {
     else if (name === "drive") await renderDrive(parts[1]);
     else if (name === "collections") await renderCollections();
     else if (name === "duplicates") await renderDuplicates();
+    else if (name === "organize") await renderOrganize();
     else if (name === "scan") await renderScan(params);
     else if (name === "settings") await renderSettings();
     else view.innerHTML = `<div class="empty"><h2>Page not found</h2></div>`;

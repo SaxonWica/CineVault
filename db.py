@@ -49,7 +49,10 @@ CREATE TABLE IF NOT EXISTS titles (
     box_office   TEXT,
     total_seasons TEXT,
     raw_json     TEXT,
-    fetched_at   TEXT
+    fetched_at   TEXT,
+    tmdb_collection_id INTEGER,  -- TMDB franchise ("The Hunger Games Collection"), for Organize
+    tmdb_collection    TEXT,
+    tmdb_checked_at    TEXT
 );
 
 -- One row per physical copy you own.
@@ -129,6 +132,10 @@ def init_db():
             conn.execute("ALTER TABLE items ADD COLUMN poster_file TEXT")
         if "match_source" not in have:
             conn.execute("ALTER TABLE items ADD COLUMN match_source TEXT")
+        have_t = {r["name"] for r in conn.execute("PRAGMA table_info(titles)")}
+        for col, ddl in (("tmdb_collection_id", "INTEGER"), ("tmdb_collection", "TEXT"), ("tmdb_checked_at", "TEXT")):
+            if col not in have_t:
+                conn.execute(f"ALTER TABLE titles ADD COLUMN {col} {ddl}")
         for col in ("scan_path", "scan_name", "scan_file", "scanned_at"):
             if col not in have:
                 conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")

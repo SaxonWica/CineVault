@@ -15,6 +15,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import db
 import metadata
+import organize
 import scanner
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -310,6 +311,26 @@ def delete_drive(label):
             abort(409, f"{label} still holds {n} items. Move them to another drive first.")
         conn.execute("DELETE FROM drives WHERE label = ?", (label,))
     return "", 204
+
+
+@app.post("/api/discs/delete_all")
+def delete_all_discs():
+    """Remove every disc (media = 'disc') and the entries on them from the catalogue, and remember it so
+    importer.py no longer brings the Series sheet back (unless run with --only series)."""
+    with db.connect() as conn:
+        labels = [r["label"] for r in conn.execute("SELECT label FROM drives WHERE media = 'disc'")]
+        ids = [r["id"] for r in conn.execute(
+            "SELECT i.id FROM items i JOIN drives d ON d.label = i.drive WHERE d.media = 'disc'")]
+        removed = 0
+        for k in range(0, len(ids), 500):
+            removed += delete_items(conn, ids[k:k + 500])
+        conn.execute("DELETE FROM drives WHERE media = 'disc'")
+        db.set_setting(conn, importer_skip_key("series"), "1")
+    return jsonify({"discs": len(labels), "entries": removed})
+
+
+def importer_skip_key(sheet):
+    return f"import_skip_{sheet}"
 
 
 # ---------------------------------------------------------------- collections & duplicates
@@ -617,6 +638,67 @@ def bulk_update():
             f"UPDATE items SET {', '.join(f'{c} = ?' for c in changes)}, updated_at = datetime('now') "
             f"WHERE id IN ({','.join('?' * len(ids))})", list(changes.values()) + ids)
     return jsonify({"updated": len(ids)})
+
+
+# ---------------------------------------------------------------- organize (keep franchises together)
+
+
+@app.get("/api/organize")
+def organize_plan():
+    kind = request.args.get("kind", "all")
+    with db.connect() as conn:
+        return jsonify(organize.analyze(conn, kind if kind in ("films", "series") else "all"))
+
+
+@app.post("/api/organize/apply")
+def organize_apply():
+    """Act on proposed moves {action, moves: [{id, to}]}: 'plan' writes "Move to <drive>" in the action plan,
+    'unplan' takes it out again, 'moved' records the titles on the new drive (after moving the files)."""
+    data = request.get_json(force=True) or {}
+    action = data.get("action")
+    moves = [(int(m["id"]), str(m["to"]).strip()) for m in data.get("moves") or [] if m.get("id") and m.get("to")]
+    if action not in ("plan", "unplan", "moved") or not moves:
+        abort(400, "Nothing to do")
+    with db.connect() as conn:
+        known = {r["label"] for r in conn.execute("SELECT label FROM drives")}
+        for item_id, to in moves:
+            if to not in known:
+                abort(400, f"Drive {to} not found")
+            if action == "plan":
+                conn.execute("UPDATE items SET action_plan = ?, updated_at = datetime('now') WHERE id = ?",
+                             (f"Move to {to}", item_id))
+            elif action == "unplan":
+                conn.execute("UPDATE items SET action_plan = NULL, updated_at = datetime('now') "
+                             "WHERE id = ? AND action_plan = ?", (item_id, f"Move to {to}"))
+            else:
+                conn.execute("UPDATE items SET drive = ?, action_plan = NULL, updated_at = datetime('now') "
+                             "WHERE id = ?", (to, item_id))
+    return jsonify({"updated": len(moves)})
+
+
+@app.post("/api/organize/hide")
+def organize_hide():
+    data = request.get_json(force=True) or {}
+    if not data.get("key"):
+        abort(400, "key is required")
+    with db.connect() as conn:
+        organize.set_hidden(conn, data["key"], bool(data.get("hidden", True)))
+    return jsonify({"ok": True})
+
+
+@app.route("/api/organize/tmdb", methods=["GET", "POST", "DELETE"])
+def organize_tmdb():
+    """Look up which TMDB franchise each matched film belongs to (POST starts, DELETE stops)."""
+    if request.method == "POST":
+        with db.connect() as conn:
+            if not metadata.tmdb_key(conn):
+                abort(400, "Set a TMDB key in Settings first.")
+        if not organize.COLLECTIONS.start():
+            abort(409, "The look-up is already running.")
+    elif request.method == "DELETE":
+        organize.COLLECTIONS.stop()
+    with db.connect() as conn:
+        return jsonify(organize.tmdb_status(conn))
 
 
 # ---------------------------------------------------------------- folder scan

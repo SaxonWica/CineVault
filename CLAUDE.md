@@ -40,6 +40,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `importer.py` | Reads the HDD sheet (`source='HDD'`) and Series sheet (`source='Series'`, discs) |
 | `metadata.py` | OMDb client, title matching, poster download (OMDb link, then TMDB), `BulkFetcher` thread |
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
+| `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
 | `static/style.css` | Dark theme, accent `#f0b44c` |
 | `data/` | `cinevault.db` and `posters/` (git-ignored; the user's real catalogue) |
@@ -68,6 +69,16 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
 - Scan imports store `scan_path`, `scan_name`, `scan_file` and `scanned_at` (what was found on disk), shown
   under "Found by folder scan" in the title window for troubleshooting.
+- Organize (`/api/organize`, `#/organize`): groups by TMDB franchise (`titles.tmdb_collection*`, filled by the
+  look-up job; "X Prequel Collection" joins "X Collection"), `items.collection`, series key, and for titles TMDB
+  does not know, `organize.name_key()` ("Rocky II" -> "rocky"). Only hdd drives; 3D, TrueHD and UHD (2160p) copies are
+  left out entirely (`SPECIAL_SQL`: the user keeps them in their own places); a film already on the target in
+  any format (720p/1080p, split into discs, differently spelled) is not moved. The plan is greedy (cheapest group first) and tracks free space
+  (capacity minus catalogued sizes, keeping 1% free); a full target gets "make room" moves of unrelated titles.
+  Buttons write "Move to <drive>" into `action_plan`, or record the move after the files were moved; hidden
+  groups are kept in the `organize_hidden` setting.
+- Discs page "Delete all discs" (`/api/discs/delete_all`) removes disc drives and their items and sets the
+  `import_skip_series` setting, so `importer.py` skips the Series sheet unless run with `--only series`.
 - Doubtful matches (`metadata.suspicious_sql` / `doubt_reasons`): "Match is correct"
   (`/api/items/<id>/confirm`) sets `match_source='manual'` on every copy with that IMDb id.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items

@@ -157,6 +157,8 @@ SHEETS = {
 def import_sheet(wb, sheet, replace=False):
     """Import one sheet. Returns (items imported, IMDb matches kept), or None if skipped."""
     reader, source, media = SHEETS[sheet]
+    with db.connect() as conn:
+        conn.execute("DELETE FROM settings WHERE key = ?", (f"import_skip_{sheet}",))   # asked for it again
     items = reader(wb)
     if not items:
         return 0, 0
@@ -195,6 +197,13 @@ def main():
     try:
         for sheet in args.only or list(SHEETS):
             name = SHEETS[sheet][1]
+            if not args.only:
+                with db.connect() as conn:
+                    skipped = db.get_setting(conn, f"import_skip_{sheet}")
+                if skipped:
+                    print(f"{name} sheet: skipped, its entries were deleted in CineVault "
+                          f"(use --only {sheet} to import it again).")
+                    continue
             result = import_sheet(wb, sheet, args.replace)
             if result is None:
                 print(f"{name} sheet: already imported, skipped (use --replace to re-import it).")
