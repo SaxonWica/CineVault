@@ -1541,22 +1541,22 @@ function renderScanConfirm(scan, drives, facets) {
       ${isRescan ? "" : `<button class="btn small" data-tick="new" title="Untick titles you already have anywhere">Only titles not in the catalogue</button>`}
     </div>
     <div class="table-wrap sheet scan-table"><table>
-      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Season</th><th>Episodes</th><th>Size</th><th>${isRescan ? "Status" : "Already in catalogue"}</th>
-        <th>Kind</th><th>Quality</th><th>Type</th><th>Edition</th><th>Collection</th></tr></thead>
+      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Edition</th><th>Quality</th><th>Season</th><th>Episodes</th><th>Size</th><th>${isRescan ? "Status" : "Already in catalogue"}</th>
+        <th>Kind</th><th>Type</th><th>Collection</th></tr></thead>
       <tbody>${scan.entries.map(e => `
         <tr data-i="${e.i}">
           <td><input type="checkbox" data-tick-row ${scan.ticked.has(e.i) ? "checked" : ""}></td>
           <td class="folder" title="${esc(e.path)}">${e.is_dir ? "📁" : "🎞"} ${esc(e.name)}${e.videos > 1 ? ` <span class="faint">(${e.videos} videos)</span>` : ""}</td>
           <td><input class="cell-in" data-k="title" value="${esc(e.title)}" style="min-width:200px;width:100%"></td>
           <td><input class="cell-in" data-k="year" value="${esc(e.year ?? "")}" style="width:64px"></td>
+          <td><input class="cell-in" data-k="remark" list="dl-r" value="${esc(e.remark ?? "")}" style="width:118px" placeholder="—"></td>
+          <td><input class="cell-in" data-k="quality" list="dl-q" value="${esc(e.quality ?? "")}" style="width:76px"></td>
           <td><input class="cell-in" data-k="season" value="${esc(e.season ?? "")}" style="width:70px" placeholder="—"></td>
           <td><input class="cell-in" data-k="episodes" value="${esc(e.episodes ?? "")}" style="width:96px" placeholder="—"></td>
           <td class="num">${fmtBytes(e.size_bytes)}</td>
           <td class="existing"></td>
           <td><select class="cell-in" data-k="kind">${facets.kinds.map(k => `<option value="${k}" ${k === e.kind ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select></td>
-          <td><input class="cell-in" data-k="quality" list="dl-q" value="${esc(e.quality ?? "")}" style="width:76px"></td>
           <td><input class="cell-in" data-k="container" list="dl-c" value="${esc(e.container ?? "")}" style="width:72px"></td>
-          <td><input class="cell-in" data-k="remark" list="dl-r" value="${esc(e.remark ?? "")}" style="width:118px"></td>
           <td><input class="cell-in" data-k="collection" list="dl-col" value="${esc(e.collection ?? "")}" style="width:140px"></td>
         </tr>`).join("")}</tbody></table></div>
     ${isRescan && missing.length ? `
