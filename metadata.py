@@ -554,21 +554,32 @@ def missing_posters(conn):
         "WHERE t.poster_local = 0 OR t.poster_local IS NULL")]
 
 
+def copies_sql(item):
+    """WHERE part (with its parameters) for the other copies of an item: the same title and year, or for a series
+    every season with the same title, whatever its year ("Andor" 2022 and 2025)."""
+    if item["kind"] == "series":
+        return "id != ? AND kind = 'series' AND norm(title) = ?", [item["id"], db.norm(item["title"])]
+    return "id != ? AND norm(title) = ? AND year IS ?", [item["id"], db.norm(item["title"]), item["year"]]
+
+
 def link_item(conn, item_id, imdb_id, apply_to_copies=True, source="auto"):
-    """Attach a title to an item and, optionally, to unmatched copies with the same title/year."""
-    item = conn.execute("SELECT title, year FROM items WHERE id = ?", (item_id,)).fetchone()
+    """Attach a title to an item and, optionally, to its copies (or the other seasons of a series) that are
+    unmatched, or that carry the match this item had: a wrong match is fixed for all of them at once.
+    Copies matched to something else are left alone."""
+    item = conn.execute("SELECT id, title, year, kind, imdb_id FROM items WHERE id = ?", (item_id,)).fetchone()
     conn.execute(
         "UPDATE items SET imdb_id = ?, meta_status = 'matched', match_source = ?, "
         "updated_at = datetime('now') WHERE id = ?",
         (imdb_id, source, item_id),
     )
     if apply_to_copies and item:
+        where, params = copies_sql(item)
         conn.execute(
             "UPDATE items SET imdb_id = ?, meta_status = 'matched', match_source = ?, "
-            "updated_at = datetime('now') "
-            "WHERE id != ? AND imdb_id IS NULL AND meta_status IN ('pending', 'not_found') "
-            "AND norm(title) = ? AND year IS ?",
-            (imdb_id, source, item_id, db.norm(item["title"]), item["year"]),
+            f"updated_at = datetime('now') WHERE {where} AND ("
+            "  (imdb_id IS NULL AND meta_status IN ('pending', 'not_found')) OR "
+            "  (? IS NOT NULL AND imdb_id = ?))",
+            [imdb_id, source] + params + [item["imdb_id"], item["imdb_id"]],
         )
 
 

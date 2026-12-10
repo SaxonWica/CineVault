@@ -2556,7 +2556,7 @@ function openMatch(it, onDone) {
         <select id="mt"><option value="">Any type</option><option value="movie">Movie</option><option value="series">Series</option><option value="episode">Episode</option></select>
         <button class="btn primary" data-act="search">Search</button>
       </div>
-      <label class="inline muted" style="margin-top:10px"><input type="checkbox" id="mcopies" checked> Also apply to unmatched copies with the same title and year</label>
+      <label class="inline muted" style="margin-top:10px"><input type="checkbox" id="mcopies" checked> Also apply to the other copies${it.kind === "series" ? " and seasons" : ""} with the same title${it.kind === "series" ? "" : " and year"} that are unmatched or share the current match</label>
       <div class="match-results" id="mres"></div>
       ${it.imdb_id ? `<div class="match-none">
         <div><b>Not on IMDb at all?</b> Remove the match: the title keeps its name, drive and details, but loses the
@@ -2565,7 +2565,7 @@ function openMatch(it, onDone) {
     </div>`, { narrow: true });
   m.on("unmatch", async b => {
     const name = it.meta?.title || it.imdb_title || "the IMDb entry";
-    if (!confirm(`Remove the match with “${name}”?\n\n“${it.title}”${it.year ? ` (${it.year})` : ""} keeps its catalogue details, and copies with the same title and year lose this match too. It will not be looked up again; you can still match it by hand later.`)) return;
+    if (!confirm(`Remove the match with “${name}”?\n\n“${it.title}”${it.year ? ` (${it.year})` : ""} keeps its catalogue details, and its other copies${it.kind === "series" ? " and seasons" : ""} with this match lose it too. It will not be looked up again; you can still match it by hand later.`)) return;
     b.disabled = true;
     try {
       const fresh = await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored", apply_to_copies: true } });

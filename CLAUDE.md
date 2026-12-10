@@ -92,7 +92,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   ticked ones at once; those whose title (apostrophes ignored) and year agree with IMDb's start ticked
   (`likely`). A different "The"/"A" is not ignored: "Better Man" vs "A Better Man" is usually the wrong film.
   "Remove the match" (match window, review cards) posts `/api/items/<id>/meta_status` with `status='ignored'` and
-  `apply_to_copies`: the item and its same-title-and-year copies lose the IMDb id and are not fetched again.
+  `apply_to_copies`: the item and its copies lose the IMDb id and are not fetched again.
+- Copies of an item (`metadata.copies_sql`): same norm title and year, or for a series every season with the same
+  norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
+  item's previous match, so fixing one season of a wrongly matched series fixes them all.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. `/api/scan/import` updates entries with `match_id` in place (file
