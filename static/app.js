@@ -209,6 +209,7 @@ async function renderHome() {
         <div class="s">${fmtBytes(Math.max(cap - s.bytes, 0))} free in total</div></div>
       <div class="tile"><div class="k">Movie info</div><div class="v">${metaPct}%</div>
         <div class="s">${fmtInt(s.matched)} matched · ${fmtInt(s.not_found)} no match</div></div>
+      ${s.suspect ? `<a class="tile" href="#/review"><div class="k">Doubtful matches</div><div class="v">${fmtInt(s.suspect)}</div><div class="s">Check and confirm them side by side</div></a>` : ""}
       ${s.action_plans ? `<a class="tile" href="#/library?has_action=1&sort=drive"><div class="k">Action plans</div><div class="v">${s.action_plans}</div><div class="s">Items marked to move or delete</div></a>` : ""}
     </div>
 
@@ -873,6 +874,96 @@ function mountBulkbar(bar, selected, facets, onClear) {
     } catch (e) { toast(e.message, "err"); }
   };
   $("[data-b=none]", bar).onclick = onClear;
+}
+
+/* ---------------------------------------------------------------- doubtful matches */
+
+// Review doubtful automatic matches side by side and confirm the right ones in one go.
+async function renderReview() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  let list;
+  try { list = await api("/api/doubtful"); }
+  catch (e) { view.innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(e.message)}</p></div>`; return; }
+  const ticked = new Set(list.filter(d => d.likely).map(d => d.id));
+  let filter = "", onlyOdd = false;
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Doubtful matches</h1>
+      <div class="sub">These were matched to IMDb automatically, but IMDb has few votes for them, so a different film
+        with the same name is possible. Check the poster and the IMDb title and year: <b>ticked titles are confirmed</b>,
+        stop being doubtful and are left alone by re-checks. Titles whose name and year agree with IMDb are ticked for you;
+        untick any that are wrong and fix those with <b>Wrong movie?</b>.</div></div></div>
+    ${list.length ? `
+    <div class="toolbar rv-tools">
+      <input type="text" id="rvFilter" placeholder="Filter by name" style="width:220px">
+      <button class="btn small" data-rv="all">Tick all</button>
+      <button class="btn small" data-rv="none">Untick all</button>
+      <button class="btn small" data-rv="likely" title="Tick the titles whose name and year agree with IMDb">Tick name + year matches</button>
+      <label class="inline"><input type="checkbox" id="rvOdd"> Only titles whose name or year differ</label>
+    </div>
+    <div class="rv-grid" id="rvGrid"></div>
+    <div class="bulkbar scan-foot"><b id="rvCount"></b><span class="spacer" style="flex:1"></span>
+      <button class="btn primary" id="rvConfirm"></button></div>`
+    : `<div class="empty"><h2>No doubtful matches</h2><p>Every automatic match looks right, or has been confirmed.</p></div>`}`;
+  if (!list.length) return;
+  const grid = $("#rvGrid");
+  const shown = () => list.filter(d => (!onlyOdd || !d.likely) &&
+    (!filter || db_norm(`${d.title} ${d.imdb_title}`).includes(db_norm(filter))));
+  const count = () => {
+    $("#rvCount").textContent = `${ticked.size} of ${list.length} ticked`;
+    $("#rvConfirm").textContent = `Confirm ${ticked.size} ${ticked.size === 1 ? "match" : "matches"}…`;
+    $("#rvConfirm").disabled = !ticked.size;
+  };
+  const draw = () => {
+    grid.innerHTML = shown().map(d => `
+      <div class="rv-card ${ticked.has(d.id) ? "on" : ""} ${d.likely ? "" : "odd"}" data-id="${d.id}">
+        <label class="rv-tick"><input type="checkbox" ${ticked.has(d.id) ? "checked" : ""}></label>
+        <div class="rv-poster" data-open>${posterHtml({ ...d, quality: null, drive: null }, { tags: false })}</div>
+        <div class="rv-text">
+          <div class="faint">Catalogued as</div>
+          <div><b>${esc(d.title)}</b> ${d.year ? `<span class="muted">${esc(d.year)}</span>` : ""}${d.season ? ` <span class="faint">season ${esc(d.season)}</span>` : ""}</div>
+          <div class="faint" style="margin-top:6px">IMDb</div>
+          <div class="rv-imdb"><a href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">${esc(d.imdb_title)}</a>
+            <span class="muted">${esc(d.imdb_year ?? "")}${d.imdb_type && d.imdb_type !== "movie" ? ` · ${esc(d.imdb_type)}` : ""}</span></div>
+          ${d.director ? `<div class="faint rv-small">Director: ${esc(d.director)}</div>` : ""}
+          <div class="rv-small"><span class="chip">${esc(d.doubts.join(" · ") || "doubtful")}</span>
+            <span class="faint">${d.copies > 1 ? `${d.copies} copies` : esc(d.drive || "")}</span></div>
+          <button class="btn small ghost" data-open>Open · Wrong movie?</button>
+        </div>
+      </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`;
+    count();
+  };
+  grid.addEventListener("change", e => {
+    const card = e.target.closest(".rv-card");
+    if (!card) return;
+    const id = Number(card.dataset.id);
+    if (e.target.checked) ticked.add(id); else ticked.delete(id);
+    card.classList.toggle("on", e.target.checked);
+    count();
+  });
+  grid.addEventListener("click", e => {
+    if (!e.target.closest("[data-open]")) return;
+    openItem(Number(e.target.closest(".rv-card").dataset.id));
+  });
+  $("#rvFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $("#rvOdd").onchange = e => { onlyOdd = e.target.checked; draw(); };
+  $$("[data-rv]", view).forEach(b => b.onclick = () => {
+    const how = b.dataset.rv;
+    for (const d of shown()) {
+      if (how === "all" || (how === "likely" && d.likely)) ticked.add(d.id); else ticked.delete(d.id);
+    }
+    draw();
+  });
+  $("#rvConfirm").onclick = async () => {
+    const n = ticked.size;
+    if (!confirm(`Confirm ${n} ${n === 1 ? "match" : "matches"} as correct?\n\nThey stop being doubtful, for every copy, and automatic re-checks leave them alone. You can still change a match later with "Wrong movie?".`)) return;
+    try {
+      const r = await api("/api/items/confirm_bulk", { method: "POST", body: { ids: [...ticked] } });
+      toast(`Confirmed ${n} ${n === 1 ? "match" : "matches"} (${r.confirmed} ${r.confirmed === 1 ? "copy" : "copies"})`, "ok");
+      refreshAfterChange();
+      renderReview();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  draw();
 }
 
 /* ---------------------------------------------------------------- collections */
@@ -1916,7 +2007,7 @@ async function renderSettings() {
         <div class="tile"><div class="k">No match found</div><div class="v">${fmtInt(stats.not_found)}</div>
           <div class="s"><a href="#/library?meta=not_found&view=table" style="color:var(--accent)">Review and match by hand</a></div></div>
         <div class="tile"><div class="k">Doubtful matches</div><div class="v">${fmtInt(stats.suspect)}</div>
-          <div class="s">${stats.suspect ? `<a href="#/library?meta=suspect&view=table" style="color:var(--accent)">Review</a> · <a href="#" id="recheck" style="color:var(--accent)">Re-check automatically</a>` : "Few votes, wrong year or not a film"}</div></div>
+          <div class="s">${stats.suspect ? `<a href="#/review" style="color:var(--accent)">Review</a> · <a href="#" id="recheck" style="color:var(--accent)">Re-check automatically</a>` : "Few votes, wrong year or not a film"}</div></div>
         <div class="tile"><div class="k">Ignored</div><div class="v">${fmtInt(stats.ignored)}</div></div>
       </div>
       <div class="inline">
@@ -2554,6 +2645,7 @@ async function route() {
     else if (name === "duplicates") await renderDuplicates();
     else if (name === "organize") await renderOrganize();
     else if (name === "tools") await renderTools(parts, params);
+    else if (name === "review") await renderReview();
     else if (name === "scan") await renderScan(params);
     else if (name === "settings") await renderSettings();
     else view.innerHTML = `<div class="empty"><h2>Page not found</h2></div>`;

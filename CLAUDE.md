@@ -87,7 +87,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Discs page "Delete all discs" (`/api/discs/delete_all`) removes disc drives and their items and sets the
   `import_skip_series` setting, so `importer.py` skips the Series sheet unless run with `--only series`.
 - Doubtful matches (`metadata.suspicious_sql` / `doubt_reasons`): "Match is correct"
-  (`/api/items/<id>/confirm`) sets `match_source='manual'` on every copy with that IMDb id.
+  (`/api/items/<id>/confirm`) sets `match_source='manual'` on every copy with that IMDb id. `#/review`
+  (`/api/doubtful`, one entry per IMDb id; `/api/items/confirm_bulk`) reviews them side by side and confirms the
+  ticked ones at once; those whose title (apostrophes ignored) and year agree with IMDb's start ticked
+  (`likely`). A different "The"/"A" is not ignored: "Better Man" vs "A Better Man" is usually the wrong film.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. `/api/scan/import` updates entries with `match_id` in place (file

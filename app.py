@@ -918,6 +918,48 @@ def confirm_match(item_id):
         return jsonify(load_item(conn, item_id))
 
 
+@app.get("/api/doubtful")
+def list_doubtful():
+    """Doubtful automatic matches, one entry per IMDb title (with how many copies share it), for reviewing
+    them side by side. `likely` marks the ones whose catalogued title and year agree with IMDb's."""
+    with db.connect() as conn:
+        found = rows(conn.execute(
+            "SELECT i.id, i.title, i.year, i.kind, i.drive, i.season, i.poster_file, i.meta_status, i.imdb_id, "
+            "t.title AS imdb_title, t.year AS imdb_year, t.type AS imdb_type, t.imdb_votes, t.poster_local, "
+            "t.poster_url, t.plot, t.director, COUNT(*) OVER (PARTITION BY i.imdb_id) AS copies, "
+            "ROW_NUMBER() OVER (PARTITION BY i.imdb_id ORDER BY i.id) AS rn "
+            "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
+            f"WHERE {metadata.suspicious_sql()} ORDER BY i.title COLLATE NOCASE, i.year"))
+    out = []
+    for d in found:
+        if d.pop("rn") != 1:
+            continue
+        d["doubts"] = metadata.doubt_reasons("matched", None, d["year"], d["imdb_votes"], d["imdb_type"], d["imdb_year"])
+        ry = metadata._first_year(str(d["imdb_year"] or ""))
+        bare = lambda s: db.norm(re.sub(r"['’`]", "", s or ""))   # "Delias Gone" = "Delia's Gone"
+        d["likely"] = (bare(d["title"]) == bare(d["imdb_title"])
+                       and (not d["year"] or (ry is not None and abs(ry - d["year"]) <= 1)))
+        d["poster"] = poster_src(d)
+        for k in ("poster_file", "poster_local", "poster_url", "meta_status"):
+            d.pop(k, None)
+        out.append(d)
+    return jsonify(out)
+
+
+@app.post("/api/items/confirm_bulk")
+def confirm_matches():
+    """"Match is correct" for many titles at once: every copy sharing their IMDb entries."""
+    ids = [int(x) for x in (request.get_json(force=True).get("ids") or [])]
+    if not ids:
+        abort(400, "Nothing to confirm.")
+    with db.connect() as conn:
+        marks = ",".join("?" * len(ids))
+        n = conn.execute(
+            "UPDATE items SET match_source = 'manual', updated_at = datetime('now') WHERE meta_status = 'matched' "
+            f"AND imdb_id IN (SELECT imdb_id FROM items WHERE id IN ({marks}) AND imdb_id IS NOT NULL)", ids).rowcount
+        return jsonify({"confirmed": n})
+
+
 @app.post("/api/items/<int:item_id>/fetch")
 @omdb_errors
 def fetch_item(item_id):
