@@ -1,0 +1,165 @@
+"""SQLite storage for CineVault."""
+import os
+import re
+import sqlite3
+import unicodedata
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("CINEVAULT_DATA", os.path.join(BASE_DIR, "data"))
+DB_PATH = os.path.join(DATA_DIR, "cinevault.db")
+POSTER_DIR = os.path.join(DATA_DIR, "posters")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS drives (
+    label          TEXT PRIMARY KEY,
+    capacity_bytes INTEGER,
+    notes          TEXT,
+    brand          TEXT,
+    model          TEXT,
+    serial         TEXT,
+    purchased      TEXT,
+    status         TEXT NOT NULL DEFAULT 'active',  -- active | spare | retired | failed
+    location       TEXT
+);
+
+-- Metadata from IMDb (via OMDb), shared by every copy of the same title.
+CREATE TABLE IF NOT EXISTS titles (
+    imdb_id      TEXT PRIMARY KEY,
+    title        TEXT,
+    year         TEXT,
+    type         TEXT,
+    rated        TEXT,
+    released     TEXT,
+    runtime      TEXT,
+    genre        TEXT,
+    director     TEXT,
+    writer       TEXT,
+    actors       TEXT,
+    plot         TEXT,
+    language     TEXT,
+    country      TEXT,
+    awards       TEXT,
+    poster_url   TEXT,
+    poster_local INTEGER DEFAULT 0,
+    imdb_rating  REAL,
+    imdb_votes   INTEGER,
+    rt_rating    INTEGER,
+    metascore    INTEGER,
+    box_office   TEXT,
+    total_seasons TEXT,
+    raw_json     TEXT,
+    fetched_at   TEXT
+);
+
+-- One row per physical copy you own.
+CREATE TABLE IF NOT EXISTS items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL,
+    year        INTEGER,
+    kind        TEXT NOT NULL DEFAULT 'movie',  -- movie | series | short | documentary | music | other
+    quality     TEXT,
+    container   TEXT,
+    remark      TEXT,
+    size_bytes  INTEGER,
+    audio       TEXT,
+    subtitle    TEXT,
+    collection  TEXT,
+    note        TEXT,
+    drive       TEXT,
+    action_plan TEXT,
+    season      TEXT,
+    episodes    TEXT,
+    imdb_id     TEXT REFERENCES titles(imdb_id) ON DELETE SET NULL,
+    poster_file TEXT,  -- custom poster for an item with no IMDb match
+    match_source TEXT, -- auto | manual
+    meta_status TEXT NOT NULL DEFAULT 'pending', -- pending | matched | not_found | ignored
+    source      TEXT,
+    source_row  INTEGER,
+    created_at  TEXT DEFAULT (datetime('now')),
+    updated_at  TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_items_drive ON items(drive);
+CREATE INDEX IF NOT EXISTS idx_items_imdb ON items(imdb_id);
+CREATE INDEX IF NOT EXISTS idx_items_collection ON items(collection);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+
+def norm(text):
+    """Lowercase, strip accents and punctuation: 'Spider-Man: No Way' -> 'spider man no way'."""
+    if text is None:
+        return ""
+    text = unicodedata.normalize("NFKD", str(text))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"[^\w\s]", " ", text.lower())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def connect():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.create_function("norm", 1, norm, deterministic=True)
+    return conn
+
+
+def init_db():
+    os.makedirs(POSTER_DIR, exist_ok=True)
+    with connect() as conn:
+        conn.executescript(SCHEMA)
+        # Upgrade databases created before drive details existed.
+        have = {r["name"] for r in conn.execute("PRAGMA table_info(drives)")}
+        for col, ddl in DRIVE_UPGRADES:
+            if col not in have:
+                conn.execute(f"ALTER TABLE drives ADD COLUMN {col} {ddl}")
+        have = {r["name"] for r in conn.execute("PRAGMA table_info(items)")}
+        if "poster_file" not in have:
+            conn.execute("ALTER TABLE items ADD COLUMN poster_file TEXT")
+        if "match_source" not in have:
+            conn.execute("ALTER TABLE items ADD COLUMN match_source TEXT")
+
+
+DRIVE_STATUSES = ("active", "spare", "retired", "failed")
+DRIVE_TEXT_FIELDS = ("notes", "brand", "model", "serial", "purchased", "location")
+DRIVE_UPGRADES = [
+    ("brand", "TEXT"), ("model", "TEXT"), ("serial", "TEXT"), ("purchased", "TEXT"),
+    ("status", "TEXT NOT NULL DEFAULT 'active'"), ("location", "TEXT"),
+]
+
+
+def get_setting(conn, key, default=None):
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(conn, key, value):
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES(?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def capacity_from_label(label):
+    """'4TB-A' -> 4e12 bytes, '1.5TB-A' -> 1.5e12 (nominal, as printed on the drive)."""
+    m = re.match(r"\s*([\d.]+)\s*(TB|GB)", label or "", re.I)
+    if not m:
+        return None
+    n = float(m.group(1))
+    return int(n * (10**12 if m.group(2).upper() == "TB" else 10**9))
+
+
+def ensure_drive(conn, label):
+    if not label:
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO drives(label, capacity_bytes) VALUES(?, ?)",
+        (label, capacity_from_label(label)),
+    )

@@ -1,0 +1,539 @@
+"""Movie information and ratings from IMDb / Rotten Tomatoes / Metacritic via the OMDb API.
+
+OMDb (https://www.omdbapi.com) serves IMDb data and includes the Rotten Tomatoes
+critics score and Metascore in one call. A free key allows 1,000 requests a day.
+"""
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime
+from difflib import SequenceMatcher
+
+import requests
+
+import db
+
+OMDB_URL = "https://www.omdbapi.com/"
+TIMEOUT = 15
+
+
+class OmdbError(Exception):
+    pass
+
+
+class QuotaExceeded(OmdbError):
+    pass
+
+
+def api_key(conn):
+    return os.environ.get("OMDB_API_KEY") or db.get_setting(conn, "omdb_api_key")
+
+
+def _call(key, **params):
+    if not key:
+        raise OmdbError("No OMDb API key set. Add one in Settings.")
+    params = {k: v for k, v in params.items() if v not in (None, "")}
+    params["apikey"] = key
+    try:
+        resp = requests.get(OMDB_URL, params=params, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        raise OmdbError(f"Could not reach OMDb: {e}") from e
+    if resp.status_code == 401:
+        data = _json(resp)
+        msg = data.get("Error", "Invalid API key")
+        if "limit" in msg.lower():
+            raise QuotaExceeded(msg)
+        raise OmdbError(msg)
+    data = _json(resp)
+    if data.get("Response") == "False":
+        msg = data.get("Error", "Unknown error")
+        if "limit" in msg.lower():
+            raise QuotaExceeded(msg)
+        if "invalid api key" in msg.lower() or "no api key" in msg.lower():
+            raise OmdbError(msg)
+        return None  # not found / too many results
+    return data
+
+
+def _json(resp):
+    try:
+        return resp.json()
+    except ValueError:
+        return {}
+
+
+def test_key(key):
+    data = _call(key, i="tt0111161")  # The Shawshank Redemption
+    return bool(data)
+
+
+def search(key, query, year=None, kind=None):
+    """Candidates for a manual match. Returns a list of {imdb_id, title, year, type, poster}."""
+    out = []
+    m = re.fullmatch(r"\s*(tt\d{6,10})\s*", query or "")
+    if m:
+        data = _call(key, i=m.group(1))
+        if data:
+            out.append(_brief(data))
+        return out
+    data = _call(key, s=query, y=year, type=kind)
+    for r in (data or {}).get("Search", []):
+        out.append(_brief(r))
+    return out
+
+
+def _brief(r):
+    return {
+        "imdb_id": r.get("imdbID"),
+        "title": r.get("Title"),
+        "year": r.get("Year"),
+        "type": r.get("Type"),
+        "poster": r.get("Poster") if r.get("Poster", "N/A") != "N/A" else None,
+    }
+
+
+def _first_year(y):
+    m = re.search(r"\d{4}", y or "")
+    return int(m.group(0)) if m else None
+
+
+def _title_variants(title):
+    variants = [title]
+    if " - " in title:
+        parts = [p.strip() for p in re.split(r"\s+-\s+", title)]
+        variants.append(": ".join(parts))       # "Die Hard 2 - Die Harder" -> "Die Hard 2: Die Harder"
+        variants.append(parts[0])                # "Star Wars - ..." -> "Star Wars"
+        variants.append(parts[-1])               # "Rambo - First Blood" -> "First Blood"
+    cleaned = re.sub(r"\s*[\(\[].*?[\)\]]", "", title).strip()  # drop "(Extended)" etc.
+    variants.append(cleaned)
+    return list(dict.fromkeys(v.strip() for v in variants if v.strip()))
+
+
+_ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
+
+
+def _key(text):
+    words = [_ROMAN.get(w, w) for w in db.norm(text).split()]
+    if words and words[0] in ("the", "a", "an"):
+        words = words[1:]
+    return " ".join(words)
+
+
+def similarity(a, b):
+    """0..1 likeness of two titles, ignoring case, punctuation, leading articles and roman numerals."""
+    ka, kb = _key(a), _key(b)
+    if not ka or not kb:
+        return 0.0
+    return max(SequenceMatcher(None, ka, kb).ratio(),
+               SequenceMatcher(None, ka.replace(" ", ""), kb.replace(" ", "")).ratio())  # S.W.A.T. vs SWAT
+
+
+def _best_similarity(candidate, variants):
+    return max(similarity(candidate, v) for v in variants)
+
+
+def _votes(data):
+    return _num(data.get("imdbVotes"), int) or 0
+
+
+def _acceptable(data, variants, year):
+    """Is this OMDb record plausibly the film in the catalogue (not a clip, episode or namesake)?"""
+    if not data or data.get("Type") not in ACCEPTED_TYPES:
+        return False
+    ry = _first_year(data.get("Year"))
+    if year and ry and abs(ry - year) > 1:
+        return False
+    sim = _best_similarity(data.get("Title", ""), variants)
+    if sim < MIN_SIMILARITY:
+        return False
+    # Obscure entries (few votes) are accepted only on an exact title and year match.
+    return _votes(data) >= MIN_VOTES or (sim >= 0.97 and (not year or ry == year))
+
+
+# Automatic matching never picks single TV/podcast episodes or video games.
+ACCEPTED_TYPES = ("movie", "series")
+MIN_SIMILARITY = 0.85
+MIN_VOTES = 1000
+MAX_CALLS_PER_TITLE = 12
+
+
+def find_match(key, title, year=None, kind=None):
+    """Best-effort automatic match. Returns the full OMDb record or None.
+
+    1. Exact-title lookups for each spelling variant, accepted only if plausible.
+    2. Otherwise search, take the closest titles, and pick the best-known one.
+    """
+    omdb_type = {"series": "series"}.get(kind)
+    variants = _title_variants(title)
+    calls = 0
+
+    for variant in variants:
+        if calls >= MAX_CALLS_PER_TITLE:
+            return None
+        data = _call(key, t=variant, y=year, type=omdb_type, plot="full")
+        calls += 1
+        if _acceptable(data, variants, year):
+            return data
+
+    candidates = {}
+    for variant in variants[:2]:
+        for y in ([year, None] if year else [None]):
+            if calls >= MAX_CALLS_PER_TITLE:
+                break
+            res = _call(key, s=variant, y=y, type=omdb_type) or {}
+            calls += 1
+            for r in res.get("Search", []):
+                ry = _first_year(r.get("Year"))
+                if r.get("Type") not in ACCEPTED_TYPES or (year and ry and abs(ry - year) > 1):
+                    continue
+                sim = _best_similarity(r.get("Title", ""), variants)
+                if sim >= MIN_SIMILARITY:
+                    candidates[r["imdbID"]] = (sim, ry == year)
+            if candidates:
+                break
+        if candidates:
+            break
+
+    best = None
+    ranked = sorted(candidates, key=lambda i: candidates[i], reverse=True)[:3]
+    for imdb_id in ranked:
+        if calls >= MAX_CALLS_PER_TITLE:
+            break
+        data = _call(key, i=imdb_id, plot="full")
+        calls += 1
+        if _acceptable(data, variants, year) and (best is None or _votes(data) > _votes(best)):
+            best = data
+    return best
+
+
+def suspicious_sql():
+    """WHERE clause (on items i JOIN titles t) for matches that look wrong and deserve a second look."""
+    return ("(i.meta_status = 'matched' AND COALESCE(i.match_source, 'auto') != 'manual' "
+            "AND (t.imdb_votes IS NULL OR t.imdb_votes < 1000 "
+            "OR t.type NOT IN ('movie', 'series') "
+            "OR (i.year IS NOT NULL AND ABS(CAST(substr(t.year, 1, 4) AS INTEGER) - i.year) > 1)))")
+
+
+def _num(v, cast=float):
+    if v in (None, "", "N/A"):
+        return None
+    try:
+        return cast(str(v).replace(",", "").replace("%", "").split("/")[0])
+    except ValueError:
+        return None
+
+
+def save_title(conn, data, download_poster=True):
+    """Upsert an OMDb record into `titles`. Returns imdb_id."""
+    ratings = {r.get("Source"): r.get("Value") for r in data.get("Ratings", [])}
+    imdb_id = data["imdbID"]
+    poster = data.get("Poster") if data.get("Poster", "N/A") != "N/A" else None
+    row = {
+        "imdb_id": imdb_id,
+        "title": data.get("Title"),
+        "year": data.get("Year"),
+        "type": data.get("Type"),
+        "rated": data.get("Rated"),
+        "released": data.get("Released"),
+        "runtime": data.get("Runtime"),
+        "genre": data.get("Genre"),
+        "director": data.get("Director"),
+        "writer": data.get("Writer"),
+        "actors": data.get("Actors"),
+        "plot": data.get("Plot"),
+        "language": data.get("Language"),
+        "country": data.get("Country"),
+        "awards": data.get("Awards"),
+        "poster_url": poster,
+        "poster_local": 0,
+        "imdb_rating": _num(data.get("imdbRating")),
+        "imdb_votes": _num(data.get("imdbVotes"), int),
+        "rt_rating": _num(ratings.get("Rotten Tomatoes"), int),
+        "metascore": _num(data.get("Metascore"), int),
+        "box_office": data.get("BoxOffice"),
+        "total_seasons": data.get("totalSeasons"),
+        "raw_json": json.dumps(data),
+        "fetched_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    for k, v in row.items():
+        if v == "N/A":
+            row[k] = None
+    existing = conn.execute("SELECT poster_url, poster_local FROM titles WHERE imdb_id = ?", (imdb_id,)).fetchone()
+    if existing and existing["poster_local"] and os.path.exists(poster_path(imdb_id)):
+        # Keep a poster that is already saved (it may be one you chose yourself).
+        row["poster_url"], row["poster_local"] = existing["poster_url"], 1
+    elif download_poster:
+        url = fetch_poster(conn, imdb_id, poster)
+        if url:
+            row["poster_url"], row["poster_local"] = url, 1
+    cols = list(row)
+    conn.execute(
+        f"INSERT INTO titles({', '.join(cols)}) VALUES({', '.join('?' * len(cols))}) "
+        f"ON CONFLICT(imdb_id) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols[1:])}",
+        [row[c] for c in cols],
+    )
+    return imdb_id
+
+
+def poster_path(name):
+    return os.path.join(db.POSTER_DIR, f"{name}.jpg")
+
+
+def download_image(url, name):
+    """Save an image URL as posters/<name>.jpg. Returns True on success."""
+    try:
+        resp = requests.get(url, timeout=TIMEOUT)
+    except requests.RequestException:
+        return False
+    if not resp.ok or not resp.headers.get("content-type", "").startswith("image/") or len(resp.content) < 500:
+        return False
+    save_image_bytes(resp.content, name)
+    return True
+
+
+def save_image_bytes(data, name):
+    os.makedirs(db.POSTER_DIR, exist_ok=True)
+    with open(poster_path(name), "wb") as f:
+        f.write(data)
+
+
+# ---------------------------------------------------------------- TMDB poster fallback
+# OMDb's poster links sometimes point at images IMDb has since replaced. TMDB's official
+# API looks posters up by IMDb ID. Optional: needs a free key from themoviedb.org.
+
+TMDB_FIND = "https://api.themoviedb.org/3/find/{}"
+TMDB_IMG = "https://image.tmdb.org/t/p/w500{}"
+
+
+def tmdb_key(conn):
+    return os.environ.get("TMDB_API_KEY") or db.get_setting(conn, "tmdb_api_key")
+
+
+def _tmdb_request(key, imdb_id):
+    params = {"external_source": "imdb_id"}
+    headers = {"Accept": "application/json"}
+    if key.count(".") == 2:          # v4 read-access token (JWT)
+        headers["Authorization"] = f"Bearer {key}"
+    else:                            # v3 API key
+        params["api_key"] = key
+    return requests.get(TMDB_FIND.format(imdb_id), params=params, headers=headers, timeout=TIMEOUT)
+
+
+def tmdb_poster_url(key, imdb_id):
+    if not key:
+        return None
+    try:
+        resp = _tmdb_request(key, imdb_id)
+    except requests.RequestException:
+        return None
+    if not resp.ok:
+        return None
+    data = resp.json()
+    for group in ("movie_results", "tv_results", "tv_episode_results", "tv_season_results"):
+        for r in data.get(group, []):
+            path = r.get("poster_path") or r.get("still_path")
+            if path:
+                return TMDB_IMG.format(path)
+    return None
+
+
+def test_tmdb_key(key):
+    try:
+        resp = _tmdb_request(key, "tt0111161")
+    except requests.RequestException as e:
+        raise OmdbError(f"Could not reach TMDB: {e}") from e
+    if resp.status_code == 401:
+        return False
+    return resp.ok
+
+
+def fetch_poster(conn, imdb_id, omdb_url=None):
+    """Download a poster for a title, trying OMDb's link, then TMDB. Returns the URL used, or None."""
+    if omdb_url and download_image(omdb_url, imdb_id):
+        return omdb_url
+    url = tmdb_poster_url(tmdb_key(conn), imdb_id)
+    if url and download_image(url, imdb_id):
+        return url
+    return None
+
+
+def missing_posters(conn):
+    return [r["imdb_id"] for r in conn.execute(
+        "SELECT DISTINCT t.imdb_id FROM titles t JOIN items i ON i.imdb_id = t.imdb_id "
+        "WHERE t.poster_local = 0 OR t.poster_local IS NULL")]
+
+
+def link_item(conn, item_id, imdb_id, apply_to_copies=True, source="auto"):
+    """Attach a title to an item and, optionally, to unmatched copies with the same title/year."""
+    item = conn.execute("SELECT title, year FROM items WHERE id = ?", (item_id,)).fetchone()
+    conn.execute(
+        "UPDATE items SET imdb_id = ?, meta_status = 'matched', match_source = ?, "
+        "updated_at = datetime('now') WHERE id = ?",
+        (imdb_id, source, item_id),
+    )
+    if apply_to_copies and item:
+        conn.execute(
+            "UPDATE items SET imdb_id = ?, meta_status = 'matched', match_source = ?, "
+            "updated_at = datetime('now') "
+            "WHERE id != ? AND imdb_id IS NULL AND meta_status IN ('pending', 'not_found') "
+            "AND norm(title) = ? AND year IS ?",
+            (imdb_id, source, item_id, db.norm(item["title"]), item["year"]),
+        )
+
+
+def fetch_for_item(conn, item_id):
+    """Auto-match one item. Returns imdb_id or None (marks not_found)."""
+    item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not item:
+        raise OmdbError("Item not found")
+    data = find_match(api_key(conn), item["title"], item["year"], item["kind"])
+    if not data:
+        conn.execute("UPDATE items SET meta_status = 'not_found' WHERE id = ?", (item_id,))
+        return None
+    imdb_id = save_title(conn, data)
+    link_item(conn, item_id, imdb_id)
+    return imdb_id
+
+
+def refresh_title(conn, imdb_id):
+    data = _call(api_key(conn), i=imdb_id, plot="full")
+    if not data:
+        raise OmdbError(f"{imdb_id} not found on OMDb")
+    return save_title(conn, data)
+
+
+class BulkFetcher:
+    """Background job that matches pending items, one title group at a time."""
+
+    AUTO_KINDS = ("movie", "series", "short", "documentary")
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread = None
+        self.stop_flag = threading.Event()
+        self.state = {"running": False, "job": "", "done": 0, "matched": 0, "not_found": 0,
+                      "total": 0, "message": "", "current": ""}
+
+    def status(self):
+        with self.lock:
+            return dict(self.state)
+
+    def start(self, drive=None, retry_not_found=False, only_ids=None):
+        return self._launch("info", self._run, drive, retry_not_found, only_ids)
+
+    def start_posters(self):
+        return self._launch("posters", self._run_posters)
+
+    def _launch(self, job, target, *args):
+        with self.lock:
+            if self.state["running"]:
+                return False
+            self.stop_flag.clear()
+            self.state = {"running": True, "job": job, "done": 0, "matched": 0, "not_found": 0,
+                          "total": 0, "message": "Starting…", "current": ""}
+        self.thread = threading.Thread(target=target, args=args, daemon=True)
+        self.thread.start()
+        return True
+
+    def _run_posters(self):
+        """Retry posters for every matched title that has none saved."""
+        try:
+            with db.connect() as conn:
+                todo = [(r["imdb_id"], r["title"], r["poster_url"]) for r in conn.execute(
+                    "SELECT imdb_id, title, poster_url FROM titles WHERE imdb_id IN "
+                    f"({','.join('?' * len(ids))})", ids)] if (ids := missing_posters(conn)) else []
+                has_tmdb = bool(tmdb_key(conn))
+            self._set(total=len(todo), message="Downloading posters…")
+            for imdb_id, title, url in todo:
+                if self.stop_flag.is_set():
+                    self._set(message="Stopped.")
+                    break
+                self._set(current=title or imdb_id)
+                with db.connect() as conn:
+                    got = fetch_poster(conn, imdb_id, url)
+                    if got:
+                        conn.execute("UPDATE titles SET poster_url = ?, poster_local = 1 WHERE imdb_id = ?",
+                                     (got, imdb_id))
+                with self.lock:
+                    self.state["matched" if got else "not_found"] += 1
+                    self.state["done"] += 1
+            else:
+                left = self.state["not_found"]
+                self._set(message="Finished." + (
+                    f" {left} {'title still has' if left == 1 else 'titles still have'} no poster." + (
+                        "" if has_tmdb else " Add a TMDB key in Settings to look them up there too.")
+                    if left else ""))
+        except Exception as e:
+            self._set(message=f"Stopped by an unexpected error: {e!r}")
+        finally:
+            self._set(running=False, current="")
+
+    def stop(self):
+        self.stop_flag.set()
+
+    def _set(self, **kw):
+        with self.lock:
+            self.state.update(kw)
+
+    def _run(self, drive, retry_not_found, only_ids=None):
+        try:
+            with db.connect() as conn:
+                key = api_key(conn)
+                if not key:
+                    raise OmdbError("No OMDb API key set. Add one in Settings.")
+                statuses = ("pending", "not_found") if retry_not_found else ("pending",)
+                sql = (
+                    f"SELECT MIN(id) AS id, title, year, kind FROM items "
+                    f"WHERE meta_status IN ({','.join('?' * len(statuses))}) "
+                    f"AND kind IN ({','.join('?' * len(self.AUTO_KINDS))})"
+                )
+                params = list(statuses) + list(self.AUTO_KINDS)
+                if drive:
+                    sql += " AND drive = ?"
+                    params.append(drive)
+                if only_ids:
+                    sql += f" AND id IN ({','.join('?' * len(only_ids))})"
+                    params += list(only_ids)
+                sql += " GROUP BY norm(title), year ORDER BY title"
+                groups = conn.execute(sql, params).fetchall()
+            self._set(total=len(groups), message="Fetching…")
+
+            for g in groups:
+                if self.stop_flag.is_set():
+                    self._set(message="Stopped.")
+                    break
+                self._set(current=g["title"])
+                data = find_match(key, g["title"], g["year"], g["kind"])
+                with db.connect() as conn:
+                    if data:
+                        imdb_id = save_title(conn, data)
+                        link_item(conn, g["id"], imdb_id)
+                        with self.lock:
+                            self.state["matched"] += 1
+                    else:
+                        conn.execute(
+                            "UPDATE items SET meta_status = 'not_found' "
+                            "WHERE imdb_id IS NULL AND meta_status IN ('pending','not_found') "
+                            "AND norm(title) = ? AND year IS ?",
+                            (db.norm(g["title"]), g["year"]),
+                        )
+                        with self.lock:
+                            self.state["not_found"] += 1
+                with self.lock:
+                    self.state["done"] += 1
+                time.sleep(0.1)
+            else:
+                self._set(message="Finished.")
+        except QuotaExceeded as e:
+            self._set(message=f"Stopped: OMDb daily limit reached ({e}). Resume tomorrow; progress is saved.")
+        except OmdbError as e:
+            self._set(message=f"Stopped: {e}")
+        except Exception as e:  # keep the server alive, report the problem
+            self._set(message=f"Stopped by an unexpected error: {e!r}")
+        finally:
+            self._set(running=False, current="")
+
+
+bulk = BulkFetcher()

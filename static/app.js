@@ -1,0 +1,1617 @@
+/* CineVault front end: hash-routed single page, no build step. */
+"use strict";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const view = $("#view");
+
+const KIND_LABEL = { movie: "Movie", series: "Series", short: "Short", documentary: "Documentary", music: "Music", other: "Other" };
+const META_LABEL = { pending: "Not fetched", matched: "Matched", suspect: "Doubtful match", not_found: "No match", ignored: "Ignored" };
+
+const state = { facets: null, drives: [], settings: null };
+
+/* ---------------------------------------------------------------- helpers */
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Decimal units, the same way drive makers label capacity (a "4TB" drive = 4,000,000,000,000 bytes).
+function fmtBytes(b, digits = 1) {
+  if (b == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let i = 0, n = Number(b);
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(i >= 3 ? digits : 0)} ${units[i]}`;
+}
+
+const fmtInt = n => (n ?? 0).toLocaleString();
+
+async function api(path, opts = {}) {
+  const init = { headers: {}, ...opts };
+  if (opts.body && typeof opts.body !== "string") {
+    init.body = JSON.stringify(opts.body);
+    init.headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(path, init);
+  if (res.status === 204) return null;
+  let data = null;
+  try { data = await res.json(); } catch { /* non-JSON */ }
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `${res.status} ${res.statusText}`);
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function toast(msg, kind = "") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), kind === "err" ? 6000 : 3500);
+}
+
+function debounce(fn, ms) {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+function hue(str) {
+  let h = 0;
+  for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
+function usageClass(used, cap) {
+  if (!cap) return "";
+  const p = used / cap;
+  return p > 1 ? "over" : p > 0.92 ? "warn" : "";
+}
+
+function usageBar(used, cap, cls = "") {
+  const pct = cap ? Math.min(100, (used / cap) * 100) : 0;
+  return `<div class="bar ${usageClass(used, cap)} ${cls}"><i style="width:${pct.toFixed(1)}%"></i></div>`;
+}
+
+function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [path, query = ""] = raw.split("?");
+  return { parts: path.split("/").filter(Boolean).map(decodeURIComponent), params: new URLSearchParams(query) };
+}
+
+function go(path, params) {
+  const q = params && [...params].length ? `?${params}` : "";
+  location.hash = `#/${path}${q}`;
+}
+
+/* ---------------------------------------------------------------- poster card */
+
+function posterHtml(it, { tags = true, lazy = true } = {}) {
+  const title = it.imdb_title || it.title;
+  const h = hue(title);
+  const ph = `<div class="ph" style="background:linear-gradient(160deg,hsl(${h} 35% 26%),hsl(${(h + 40) % 360} 40% 12%))">
+      ${esc(it.title)}<small>${esc(it.year ?? "")}</small></div>`;
+  const img = it.poster ? `<img ${lazy ? 'loading="lazy"' : ""} src="${esc(it.poster)}" alt="" onerror="this.remove()">` : "";
+  let extra = "";
+  if (tags) {
+    const x = [];
+    if (it.remark && it.remark.startsWith("3D")) x.push(`<span>3D</span>`);
+    if (it.other_copies) x.push(`<span class="copies" title="You have ${it.other_copies} other cop${it.other_copies > 1 ? "ies" : "y"}">×${it.other_copies + 1}</span>`);
+    extra = `${x.length ? `<div class="x-tag">${x.join("")}</div>` : ""}
+      ${it.quality ? `<div class="q-tag">${esc(it.quality)}</div>` : ""}
+      ${it.drive ? `<div class="drive-tag">${esc(it.drive)}</div>` : ""}`;
+  }
+  return `<div class="poster">${ph}${img}${extra}</div>`;
+}
+
+function cardHtml(it) {
+  const r = [];
+  if (it.imdb_rating != null) r.push(`<span class="rate imdb">${it.imdb_rating.toFixed(1)}</span>`);
+  if (it.rt_rating != null) r.push(`<span class="rate rt">${it.rt_rating}%</span>`);
+  return `<div class="card" data-id="${it.id}" title="${esc(it.title)}">
+    ${posterHtml(it)}
+    <div class="t">${esc(it.title)}</div>
+    <div class="y"><span>${esc(it.year ?? "—")}</span>${r.join("")}</div>
+  </div>`;
+}
+
+function bindCards(root) {
+  root.addEventListener("click", e => {
+    const card = e.target.closest("[data-id]");
+    if (card && !e.target.closest("input,button,a")) openItem(Number(card.dataset.id));
+  });
+}
+
+/* ---------------------------------------------------------------- shared data */
+
+async function loadFacets(force = false) {
+  if (!state.facets || force) state.facets = await api("/api/facets");
+  return state.facets;
+}
+
+async function loadDrives() {
+  state.drives = await api("/api/drives");
+  renderSideDrives();
+  return state.drives;
+}
+
+function renderSideDrives() {
+  const { parts } = parseHash();
+  const active = parts[0] === "drive" ? parts[1] : null;
+  $("#sideDrives").innerHTML = state.drives.map(d => `
+    <a href="#/drive/${encodeURIComponent(d.label)}" class="${d.label === active ? "active" : ""} ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" title="${esc(DRIVE_STATUS[d.status] || "")}">
+      <div class="row"><span>${esc(d.label)}</span><span class="faint num">${fmtInt(d.items)}</span></div>
+      ${usageBar(d.used_bytes, d.capacity_bytes)}
+    </a>`).join("");
+}
+
+function refreshAfterChange() {
+  loadDrives();
+  loadFacets(true);
+}
+
+/* ---------------------------------------------------------------- home */
+
+async function renderHome() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  const [s, drives, settings] = await Promise.all([api("/api/stats"), loadDrives(), api("/api/settings")]);
+  const cap = drives.reduce((a, d) => a + (d.capacity_bytes || 0), 0);
+  const kinds = Object.fromEntries(s.by_kind.map(k => [k.kind, k.n]));
+  const metaPct = s.items ? Math.round((s.matched / s.items) * 100) : 0;
+
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Your vault</h1>
+      <div class="sub">${fmtInt(s.items)} titles across ${s.drives} drives</div></div></div>
+
+    ${!settings.omdb_api_key_set ? `
+      <div class="card-panel"><h2>Get posters, plots and ratings</h2>
+      <p>Add a free OMDb API key in Settings to pull movie information, IMDb ratings and Rotten Tomatoes scores for your catalogue.</p>
+      <a class="btn primary" href="#/settings">Open settings</a></div>` : s.pending > 0 ? `
+      <div class="card-panel"><h2>${fmtInt(s.pending)} titles have no movie information yet</h2>
+      <p>Fetch posters, plots and ratings for them from IMDb in the background.</p>
+      <a class="btn primary" href="#/settings">Fetch movie info</a></div>` : ""}
+
+    <div class="tiles">
+      <div class="tile"><div class="k">Titles</div><div class="v">${fmtInt(s.items)}</div>
+        <div class="s">${fmtInt(kinds.movie || 0)} movies · ${fmtInt(kinds.documentary || 0)} docs · ${fmtInt((kinds.short || 0) + (kinds.series || 0))} shorts & series</div></div>
+      <div class="tile"><div class="k">Stored</div><div class="v">${fmtBytes(s.bytes)}</div>
+        <div class="s">of ${fmtBytes(cap, 0)} total capacity</div></div>
+      <div class="tile"><div class="k">Drives</div><div class="v">${s.drives}</div>
+        <div class="s">${fmtBytes(Math.max(cap - s.bytes, 0))} free in total</div></div>
+      <div class="tile"><div class="k">Movie info</div><div class="v">${metaPct}%</div>
+        <div class="s">${fmtInt(s.matched)} matched · ${fmtInt(s.not_found)} no match</div></div>
+      ${s.action_plans ? `<a class="tile" href="#/library?has_action=1&sort=drive"><div class="k">Action plans</div><div class="v">${s.action_plans}</div><div class="s">Items marked to move or delete</div></a>` : ""}
+    </div>
+
+    <div class="section">
+      <div class="section-head"><h2>Drives</h2><a href="#/drives">See all</a></div>
+      <div class="drive-grid">${drives.map(driveCard).join("")}</div>
+    </div>
+
+    ${s.top_rated.length ? `<div class="section">
+      <div class="section-head"><h2>Highest rated in your vault</h2><a href="#/library?sort=imdb&order=desc">See all</a></div>
+      <div class="row-scroll" id="topRow">${s.top_rated.map(cardHtml).join("")}</div></div>` : ""}
+
+    <div class="section">
+      <div class="section-head"><h2>Recently added</h2><a href="#/library?sort=added&order=desc">See all</a></div>
+      <div class="row-scroll" id="recentRow">${s.recent.map(cardHtml).join("")}</div>
+    </div>`;
+  $$(".row-scroll", view).forEach(bindCards);
+  bindDriveCards(view);
+}
+
+/* ---------------------------------------------------------------- drives */
+
+function driveCard(d) {
+  const free = (d.capacity_bytes || 0) - d.used_bytes;
+  const over = d.capacity_bytes && free < 0;
+  const kinds = [["movies", "movies"], ["documentaries", "docs"], ["series", "series"], ["shorts", "shorts"], ["others", "other"]]
+    .filter(([k]) => d[k]).map(([k, l]) => `<span class="chip"><b>${fmtInt(d[k])}</b> ${l}</span>`).join("");
+  return `<div class="drive-card ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" data-drive="${esc(d.label)}">
+    <div class="top">
+      <div class="drive-icon"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="17" cy="12" r="1.3"/><path d="M6 12h6"/></svg></div>
+      <div style="flex:1;min-width:0"><div class="label">${esc(d.label)} ${statusChip(d.status)}</div>
+        <div class="faint">${fmtInt(d.items)} titles${d.location ? ` · ${esc(d.location)}` : ""}</div></div>
+    </div>
+    ${usageBar(d.used_bytes, d.capacity_bytes)}
+    <div class="meta"><span>${fmtBytes(d.used_bytes)} used</span>
+      <span>${d.capacity_bytes ? (over ? `<span class="over-note">${fmtBytes(-free)} over capacity</span>` : `${fmtBytes(free)} free`) : "capacity unknown"}</span></div>
+    <div class="kinds">${kinds}${d.action_plans ? `<span class="chip warn">${d.action_plans} to move</span>` : ""}</div>
+  </div>`;
+}
+
+function bindDriveCards(root) {
+  $$(".drive-card", root).forEach(el => el.addEventListener("click", () => go(`drive/${encodeURIComponent(el.dataset.drive)}`)));
+}
+
+const DRIVE_STATUS = { active: "Active", spare: "Spare", retired: "Retired", failed: "Failed" };
+
+function statusChip(s) {
+  if (!s || s === "active") return "";
+  return `<span class="chip status-${esc(s)}">${esc(DRIVE_STATUS[s] || s)}</span>`;
+}
+
+async function renderDrives() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  const drives = await loadDrives();
+  const mode = parseHash().params.get("view") || localStorage.getItem("cv.drivesView") || "cards";
+  const inUse = drives.filter(d => !["retired", "failed"].includes(d.status));
+  const used = drives.reduce((a, d) => a + d.used_bytes, 0);
+  const cap = inUse.reduce((a, d) => a + (d.capacity_bytes || 0), 0);
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Drives</h1>
+      <div class="sub">${drives.length} drives${drives.length !== inUse.length ? ` (${drives.length - inUse.length} retired or failed)` : ""} · ${fmtBytes(used)} used of ${fmtBytes(cap, 0)}</div></div>
+      <div class="inline">
+        <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}">Cards</button><button data-dv="manage" class="${mode === "manage" ? "on" : ""}">Manage</button></div>
+        <a class="btn" href="#/scan">Scan folder</a>
+        <button class="btn primary" id="newDrive"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add drive</button>
+      </div></div>
+    <div id="drivesBody"></div>`;
+  $$("[data-dv]", view).forEach(b => b.onclick = () => { localStorage.setItem("cv.drivesView", b.dataset.dv); go("drives", new URLSearchParams({ view: b.dataset.dv })); });
+  $("#newDrive").onclick = () => editDrive(null);
+  const body = $("#drivesBody");
+  if (mode === "cards") {
+    body.innerHTML = `<div class="drive-grid">${drives.map(driveCard).join("")}</div>`;
+    bindDriveCards(body);
+    return;
+  }
+  body.innerHTML = `<div class="table-wrap"><table class="drive-table">
+    <thead><tr><th>Label</th><th>Status</th><th>Capacity</th><th>Used</th><th style="width:140px"></th><th>Free</th><th>Titles</th>
+      <th>Brand / model</th><th>Serial no.</th><th>Purchased</th><th>Location</th><th>Notes</th><th></th></tr></thead>
+    <tbody>${drives.map(d => {
+      const free = d.capacity_bytes ? d.capacity_bytes - d.used_bytes : null;
+      return `<tr data-drive="${esc(d.label)}">
+        <td class="drive-cell"><a href="#/drive/${encodeURIComponent(d.label)}">${esc(d.label)}</a></td>
+        <td>${statusChip(d.status) || `<span class="chip">Active</span>`}</td>
+        <td class="num">${d.capacity_bytes ? fmtBytes(d.capacity_bytes, 1) : "—"}</td>
+        <td class="num">${fmtBytes(d.used_bytes)}</td>
+        <td>${usageBar(d.used_bytes, d.capacity_bytes)}</td>
+        <td class="num ${free != null && free < 0 ? "over-note" : ""}">${free == null ? "—" : free < 0 ? `−${fmtBytes(-free)}` : fmtBytes(free)}</td>
+        <td class="num">${fmtInt(d.items)}</td>
+        <td>${esc([d.brand, d.model].filter(Boolean).join(" "))}</td>
+        <td>${esc(d.serial ?? "")}</td>
+        <td>${esc(d.purchased ?? "")}</td>
+        <td>${esc(d.location ?? "")}</td>
+        <td class="notes-cell">${esc(d.notes ?? "")}</td>
+        <td><div class="inline" style="flex-wrap:nowrap">
+          <button class="btn small" data-do="edit">Edit</button>
+          <button class="btn small" data-do="move" ${d.items ? "" : "disabled"} title="Move every title on this drive to another drive">Move titles</button>
+          <button class="btn small danger" data-do="delete">Delete</button></div></td>
+      </tr>`;
+    }).join("")}</tbody></table></div>
+    <p class="faint" style="margin-top:12px">Retired and failed drives stay in the list for your records but are not counted in the total capacity.
+    Use <b>Move titles</b> after copying an old drive onto a new one.</p>`;
+  body.addEventListener("click", e => {
+    const b = e.target.closest("[data-do]");
+    if (!b) return;
+    const d = drives.find(x => x.label === b.closest("tr").dataset.drive);
+    if (b.dataset.do === "edit") editDrive(d);
+    else if (b.dataset.do === "move") moveDrive(d);
+    else if (b.dataset.do === "delete") deleteDrive(d);
+  });
+}
+
+function driveOptions(exclude) {
+  return state.drives.filter(x => x.label !== exclude).map(x => `<option value="${esc(x.label)}">`).join("");
+}
+
+function moveDrive(d) {
+  const m = modal(`
+    <div class="modal-body">
+      <h2>Move all titles from ${esc(d.label)}</h2>
+      <p class="muted" style="margin:8px 0 16px">Updates the catalogue only. It changes which drive ${fmtInt(d.items)} titles (${fmtBytes(d.used_bytes)}) are recorded on. Copy the files yourself first.
+      "Move to" action plans that point at the new drive are cleared.</p>
+      <div class="form-grid">
+        <div class="field"><label>Move to drive</label><input type="text" name="target" list="dl-mv" placeholder="Existing or new label">
+          <datalist id="dl-mv">${driveOptions(d.label)}</datalist><div class="hint">A new label creates the drive.</div></div>
+        <div class="field" style="align-self:center"><label class="inline"><input type="checkbox" name="retire" checked> Mark ${esc(d.label)} as retired afterwards</label></div>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Move titles</button></div>`, { narrow: true });
+  m.on("cancel", m.close);
+  m.on("go", async b => {
+    const target = $("[name=target]", m.el).value.trim();
+    if (!target) return toast("Choose a drive to move to", "err");
+    b.disabled = true;
+    try {
+      const r = await api(`/api/drives/${encodeURIComponent(d.label)}/move`, { method: "POST", body: { target, retire: $("[name=retire]", m.el).checked } });
+      m.close();
+      toast(`Moved ${fmtInt(r.moved)} titles from ${d.label} to ${target}`, "ok");
+      refreshAfterChange();
+      route();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
+}
+
+function afterDriveDelete() {
+  refreshAfterChange();
+  if (parseHash().parts[0] === "drive") go("drives"); else route();
+}
+
+function deleteDrive(d) {
+  if (!d.items) {
+    if (!confirm(`Delete drive ${d.label} from the list?`)) return;
+    api(`/api/drives/${encodeURIComponent(d.label)}`, { method: "DELETE" })
+      .then(() => { toast(`Deleted ${d.label}`, "ok"); afterDriveDelete(); })
+      .catch(e => toast(e.message, "err"));
+    return;
+  }
+  const m = modal(`
+    <div class="modal-body">
+      <h2>Delete ${esc(d.label)}</h2>
+      <p class="muted" style="margin:8px 0 16px">${esc(d.label)} still holds ${fmtInt(d.items)} titles. Choose the drive they are on now, and they are moved there before ${esc(d.label)} is deleted.
+      If the drive is just out of use, mark it Retired or Failed in Edit instead. That keeps its history.</p>
+      <div class="field"><label>Move its titles to</label><input type="text" name="target" list="dl-del" placeholder="Drive label">
+        <datalist id="dl-del">${driveOptions(d.label)}</datalist></div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn danger" data-act="go">Move titles and delete</button></div>`, { narrow: true });
+  m.on("cancel", m.close);
+  m.on("go", async b => {
+    const target = $("[name=target]", m.el).value.trim();
+    if (!target) return toast("Choose where the titles go", "err");
+    b.disabled = true;
+    try {
+      await api(`/api/drives/${encodeURIComponent(d.label)}?move_to=${encodeURIComponent(target)}`, { method: "DELETE" });
+      m.close();
+      toast(`Deleted ${d.label}. Its titles are now on ${target}.`, "ok");
+      afterDriveDelete();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
+}
+
+async function renderDrive(label) {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  let d;
+  try { d = await api(`/api/drives/${encodeURIComponent(label)}`); }
+  catch (e) { view.innerHTML = `<a class="back-link" href="#/drives"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All hard drives</a><div class="empty"><h2>Drive not found</h2><p>${esc(label)}</p></div>`; return; }
+  renderSideDrives();
+  const free = (d.capacity_bytes || 0) - d.used_bytes;
+  view.innerHTML = `
+    <a class="back-link" href="#/drives"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>All hard drives</a>
+    <div class="drive-hero">
+      <div class="row" style="justify-content:space-between">
+        <div class="row">
+          <div class="drive-icon" style="width:56px;height:56px"><svg viewBox="0 0 24 24" style="width:30px;height:30px"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="17" cy="12" r="1.3"/><path d="M6 12h6"/></svg></div>
+          <div><div class="big">${esc(d.label)} ${statusChip(d.status)}</div>
+            <div class="muted">${esc([[d.brand, d.model].filter(Boolean).join(" "), d.serial && `S/N ${d.serial}`, d.purchased && `bought ${d.purchased}`, d.location].filter(Boolean).join(" · ") || "Hard drive")}</div>
+            ${d.notes ? `<div class="faint" style="margin-top:2px">${esc(d.notes)}</div>` : ""}</div>
+        </div>
+        <div class="inline">
+          <a class="btn" href="#/library?drive=${encodeURIComponent(d.label)}&view=table">Open as table</a>
+          <a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>
+          <button class="btn" id="fetchDrive">Fetch movie info</button>
+          <button class="btn" id="editDrive">Edit drive</button>
+        </div>
+      </div>
+      ${usageBar(d.used_bytes, d.capacity_bytes)}
+      <div class="row muted" style="gap:22px">
+        <span><b class="num" style="color:var(--text)">${fmtInt(d.items)}</b> titles</span>
+        <span><b style="color:var(--text)">${fmtBytes(d.used_bytes)}</b> used</span>
+        <span>${d.capacity_bytes ? (free < 0 ? `<span class="over-note">${fmtBytes(-free)} over the ${fmtBytes(d.capacity_bytes, 1)} capacity. Check the sizes or drive labels.</span>` : `<b style="color:var(--text)">${fmtBytes(free)}</b> free of ${fmtBytes(d.capacity_bytes, 1)}`) : "Capacity unknown"}</span>
+        <span>${d.by_quality.map(q => `${esc(q.quality)} <b style="color:var(--text)">${q.n}</b>`).join(" · ")}</span>
+      </div>
+      ${d.by_collection.length ? `<div style="margin-top:14px" class="chips">
+        ${d.by_collection.map(c => `<a class="chip" href="#/library?drive=${encodeURIComponent(d.label)}&collection=${encodeURIComponent(c.collection)}">${esc(c.collection)} <b>${c.n}</b></a>`).join("")}</div>` : ""}
+    </div>
+    <div id="driveLib"></div>`;
+  $("#editDrive").onclick = () => editDrive(d);
+  $("#fetchDrive").onclick = async () => {
+    try { await api("/api/metadata/bulk", { method: "POST", body: { drive: d.label } }); toast(`Fetching movie info for ${d.label}. Progress is in Settings.`, "ok"); }
+    catch (e) { toast(e.message, "err"); }
+  };
+  const params = new URLSearchParams(parseHash().params);
+  renderLibrary($("#driveLib"), params, { fixed: { drive: d.label }, basePath: `drive/${encodeURIComponent(d.label)}` });
+}
+
+function editDrive(d) {
+  const isNew = !d;
+  d = d || { status: "active" };
+  const capTB = d.capacity_bytes ? +(d.capacity_bytes / 1e12).toFixed(3) : "";
+  const f = (name, label, attrs = "", cls = "") =>
+    `<div class="field ${cls}"><label>${label}</label><input type="text" name="${name}" value="${esc(d[name] ?? "")}" ${attrs}></div>`;
+  const m = modal(`
+    <div class="modal-body">
+      <h2 style="margin-bottom:16px">${isNew ? "Add drive" : `Edit ${esc(d.label)}`}</h2>
+      <div class="form-grid">
+        ${f("label", "Label", 'placeholder="e.g. 8TB-A"')}
+        <div class="field"><label>Capacity (TB)</label><input type="number" step="0.01" min="0" name="cap" value="${capTB}" placeholder="${isNew ? "Read from the label if left blank" : ""}">
+          <div class="hint">As printed on the drive (decimal TB)</div></div>
+        <div class="field"><label>Status</label><select name="status">${Object.entries(DRIVE_STATUS).map(([v, l]) => `<option value="${v}" ${v === d.status ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        ${f("location", "Location", 'placeholder="Shelf, box, enclosure…"')}
+        ${f("brand", "Brand", 'placeholder="e.g. WD, Seagate"')}
+        ${f("model", "Model", 'placeholder="e.g. Elements, IronWolf"')}
+        ${f("serial", "Serial number")}
+        <div class="field"><label>Purchased</label><input type="date" name="purchased" value="${esc(d.purchased ?? "")}"></div>
+        ${f("notes", "Notes", "", "full")}
+      </div>
+      ${!isNew && d.label ? `<div class="hint" style="margin-top:12px">Renaming the label also updates its ${fmtInt(d.items)} titles and any "Move to ${esc(d.label)}" action plans.</div>` : ""}
+    </div>
+    <div class="modal-foot">
+      ${!isNew ? `<button class="btn danger" data-act="del" style="margin-right:auto">Delete drive</button>` : ""}
+      <button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="save">${isNew ? "Add drive" : "Save"}</button>
+    </div>`, { narrow: true });
+  const val = n => $(`[name=${n}]`, m.el).value.trim();
+  $("[name=label]", m.el).focus();
+  m.on("cancel", m.close);
+  m.on("del", () => { m.close(); deleteDrive(d); });
+  m.on("save", async b => {
+    const label = val("label");
+    if (!label) return toast("A label is required", "err");
+    const body = { status: val("status") };
+    for (const k of ["notes", "brand", "model", "serial", "purchased", "location"]) body[k] = val(k);
+    if (val("cap")) body.capacity_bytes = Math.round(parseFloat(val("cap")) * 1e12);
+    else if (!isNew) body.capacity_bytes = null;
+    b.disabled = true;
+    try {
+      if (isNew) await api("/api/drives", { method: "POST", body: { ...body, label } });
+      else await api(`/api/drives/${encodeURIComponent(d.label)}`, { method: "PUT", body: { ...body, new_label: label } });
+      m.close();
+      toast(isNew ? `Added ${label}` : "Drive saved", "ok");
+      refreshAfterChange();
+      if (parseHash().parts[0] === "drive" && label !== d.label) go(`drive/${encodeURIComponent(label)}`);
+      else route();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
+}
+
+/* ---------------------------------------------------------------- library */
+
+const SORT_OPTIONS = [["title", "Title"], ["year", "Year"], ["imdb", "IMDb rating"], ["rt", "Rotten Tomatoes"], ["size", "File size"], ["drive", "Drive"], ["added", "Recently added"]];
+
+// Columns of the library table view. f: item field, sort: server sort key, edit: editable in place.
+const chip3d = r => r ? `<span class="chip ${r.startsWith("3D") ? "three-d" : ""}">${esc(r)}</span>` : "";
+const SHEET_COLS = [
+  { f: "title", label: "Title", sort: "title", edit: "text", cls: "title-cell", show: it => `<div class="tc">
+      ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-open>` : `<span class="thumb" data-open></span>`}
+      <div><a href="#" class="open-link" data-open>${esc(it.title)}</a>
+      ${it.other_copies ? ` <span class="chip" title="Copies elsewhere">×${it.other_copies + 1}</span>` : ""}</div></div>` },
+  { f: "year", label: "Year", sort: "year", edit: "number", cls: "num", show: it => esc(it.year ?? "") },
+  { f: "drive", label: "Drive", sort: "drive", edit: "text", cls: "drive-cell", show: it => esc(it.drive ?? "") },
+  { f: "kind", label: "Kind", sort: "kind", edit: "select", show: it => KIND_LABEL[it.kind] || "" },
+  { f: "quality", label: "Quality", sort: "quality", edit: "text", show: it => esc(it.quality ?? "") },
+  { f: "container", label: "Type", sort: "container", edit: "text", show: it => esc(it.container ?? "") },
+  { f: "remark", label: "Edition", sort: "remark", edit: "text", show: it => chip3d(it.remark) },
+  { f: "size_bytes", label: "Size", sort: "size", cls: "num", show: it => fmtBytes(it.size_bytes) },
+  { f: "subtitle", label: "Subs", sort: "subtitle", edit: "text", show: it => esc(it.subtitle ?? "") },
+  { f: "collection", label: "Collection", sort: "collection", edit: "text", show: it => esc(it.collection ?? "") },
+  { f: "action_plan", label: "Action plan", sort: "action_plan", edit: "text", show: it => it.action_plan ? `<span class="chip warn">${esc(it.action_plan)}</span>` : "" },
+  { f: "imdb_rating", label: "IMDb", sort: "imdb", cls: "num", show: it => it.imdb_rating != null ? `<span class="rate imdb">${it.imdb_rating.toFixed(1)}</span>` : "" },
+  { f: "rt_rating", label: "RT", sort: "rt", cls: "num", show: it => it.rt_rating != null ? `<span class="rate rt">${it.rt_rating}%</span>` : "" },
+];
+
+async function renderLibrary(container = view, params = parseHash().params, opts = {}) {
+  const fixed = opts.fixed || {};
+  const basePath = opts.basePath || "library";
+  const facets = await loadFacets();
+  const p = new URLSearchParams(params);
+  const mode = p.get("view") || localStorage.getItem("cv.view") || "grid";
+  if (container === view) {
+    const q = p.get("q") || "";
+    if ($("#globalSearch").value !== q && document.activeElement !== $("#globalSearch")) $("#globalSearch").value = q;
+  }
+
+  const sel = (name, label, options) => {
+    if (fixed[name]) return "";
+    const cur = p.get(name) || "";
+    return `<select data-f="${name}" title="${label}"><option value="">${label}</option>
+      ${options.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  };
+  const pairs = arr => arr.map(v => [v, v]);
+  const decades = [];
+  for (let y = 2020; y >= 1910; y -= 10) decades.push([String(y), `${y}s`]);
+
+  container.innerHTML = `
+    ${container === view ? `<div class="page-head"><div><h1>${p.get("collection") ? esc(p.get("collection")) : "Library"}</h1>
+      ${p.get("collection") ? `<div class="sub">Collection</div>` : ""}</div></div>` : ""}
+    <div class="filters">
+      ${sel("kind", "All kinds", facets.kinds.map(k => [k, KIND_LABEL[k]]))}
+      ${sel("drive", "All drives", pairs(facets.drives))}
+      ${sel("quality", "Any quality", pairs(facets.qualities))}
+      ${sel("remark", "Any edition", [["3D", "3D (all)"], ...pairs(facets.remarks)])}
+      ${sel("collection", "Any collection", pairs(facets.collections))}
+      ${facets.genres.length ? sel("genre", "Any genre", pairs(facets.genres)) : ""}
+      ${sel("decade", "Any decade", decades)}
+      ${sel("min_imdb", "Any IMDb", [["8", "IMDb 8+"], ["7", "IMDb 7+"], ["6", "IMDb 6+"], ["5", "IMDb 5+"]])}
+      ${sel("min_rt", "Any RT", [["90", "RT 90%+"], ["75", "RT 75%+"], ["60", "RT 60%+ (fresh)"]])}
+      ${sel("meta", "Any info status", Object.entries(META_LABEL))}
+      ${sel("has_action", "Any action plan", [["1", "Has an action plan"]])}
+      <span class="spacer"></span>
+      ${sel("sort", "Sort: Title", [...SORT_OPTIONS.slice(1),
+        ...SHEET_COLS.filter(c => p.get("sort") === c.sort && !SORT_OPTIONS.some(([v]) => v === c.sort)).map(c => [c.sort, c.label])]
+        .map(([v, l]) => [v, `Sort: ${l}`]))}
+      <button class="btn small" data-act="order" title="Sort direction">${p.get("order") === "desc" ? "↓ Desc" : "↑ Asc"}</button>
+      <div class="seg"><button data-view="grid" class="${mode === "grid" ? "on" : ""}" title="Posters">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="9" rx="1"/><rect x="3" y="15" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/></svg></button>
+        <button data-view="table" class="${mode === "table" ? "on" : ""}" title="Table">
+        <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button></div>
+    </div>
+    <div class="result-line" id="resultLine"></div>
+    <div id="results"></div>
+    <div class="sentinel" id="sentinel"></div>`;
+
+  const update = (changes) => {
+    const np = new URLSearchParams(p);
+    for (const [k, v] of Object.entries(changes)) v ? np.set(k, v) : np.delete(k);
+    go(basePath, np);
+  };
+  $$("select[data-f]", container).forEach(s => s.addEventListener("change", () => update({ [s.dataset.f]: s.value })));
+  $("[data-act=order]", container).onclick = () => update({ order: p.get("order") === "desc" ? "" : "desc" });
+  $$("[data-view]", container).forEach(b => b.onclick = () => { localStorage.setItem("cv.view", b.dataset.view); update({ view: b.dataset.view }); });
+
+  const query = new URLSearchParams(p);
+  query.delete("view");
+  for (const [k, v] of Object.entries(fixed)) query.set(k, v);
+  query.set("per_page", mode === "table" ? "100" : "60");
+
+  const results = $("#results", container);
+  const selected = new Set();
+  let page = 0, total = 0, loaded = 0, busy = false, done = false;
+
+  const curSort = p.get("sort") || "title", desc = p.get("order") === "desc";
+  if (mode === "table") {
+    const lists = { drive: facets.drives, quality: facets.qualities, container: facets.containers, remark: facets.remarks, collection: facets.collections };
+    results.innerHTML = `
+      <div class="sheet-hint faint">Click a column title to sort · double-click a cell to edit it (Enter saves, Esc cancels, Tab moves on) · click a title to open it · tick rows to move or delete them</div>
+      <div class="table-wrap sheet"><table>
+      <thead><tr><th><input type="checkbox" id="selAll" title="Select loaded rows"></th>
+        ${SHEET_COLS.map(c => c.sort
+          ? `<th class="sortable ${curSort === c.sort ? "on" : ""}" data-sort="${c.sort}">${c.label}${curSort === c.sort ? (desc ? " ▼" : " ▲") : ""}</th>`
+          : `<th>${c.label}</th>`).join("")}</tr></thead>
+      <tbody></tbody></table><div class="sentinel" id="sheetSentinel"></div></div>
+      ${Object.entries(lists).map(([f, vals]) => `<datalist id="dl-${f}">${(vals || []).map(v => `<option value="${esc(v)}">`).join("")}</datalist>`).join("")}
+      <div id="bulkbar"></div>`;
+    $$("th[data-sort]", results).forEach(th => th.onclick = () => {
+      const k = th.dataset.sort;
+      const firstDesc = ["size", "imdb", "rt"].includes(k);
+      update({ sort: k === "title" ? "" : k, order: curSort === k ? (desc ? "" : "desc") : (firstDesc ? "desc" : "") });
+    });
+  } else {
+    results.innerHTML = `<div class="grid"></div>`;
+  }
+  const body = mode === "table" ? $("tbody", results) : $(".grid", results);
+  if (mode !== "table") bindCards(body);
+
+  const clearSel = () => {
+    selected.clear();
+    $$("input[data-sel]", body).forEach(c => { c.checked = false; c.closest("tr").classList.remove("sel"); });
+    $("#selAll").checked = false;
+    renderBulkbar();
+  };
+  const renderBulkbar = () => { const bar = $("#bulkbar", results); if (bar) mountBulkbar(bar, selected, facets, clearSel); };
+
+  if (mode === "table") {
+    body.addEventListener("change", e => {
+      const c = e.target.closest("input[data-sel]");
+      if (!c) return;
+      const id = Number(c.dataset.sel);
+      c.checked ? selected.add(id) : selected.delete(id);
+      c.closest("tr").classList.toggle("sel", c.checked);
+      renderBulkbar();
+    });
+    $("#selAll").onchange = e => {
+      $$("input[data-sel]", body).forEach(c => {
+        c.checked = e.target.checked;
+        const id = Number(c.dataset.sel);
+        c.checked ? selected.add(id) : selected.delete(id);
+        c.closest("tr").classList.toggle("sel", c.checked);
+      });
+      renderBulkbar();
+    };
+  }
+
+  // ---- spreadsheet table: rows, in-place editing, opening a title
+  const items = new Map();
+  const rowHtml = it => {
+    items.set(it.id, it);
+    const on = selected.has(it.id);
+    return `<tr data-id="${it.id}" class="${on ? "sel" : ""}">
+      <td><input type="checkbox" data-sel="${it.id}" ${on ? "checked" : ""}></td>
+      ${SHEET_COLS.map(c => `<td ${c.edit ? `data-f="${c.f}" class="ed ${c.cls || ""}"` : `class="${c.cls || ""}"`}>${c.show(it)}</td>`).join("")}
+    </tr>`;
+  };
+
+  if (mode === "table") {
+    let openTimer = null;
+    body.addEventListener("click", e => {
+      const a = e.target.closest("[data-open]");
+      if (!a) return;
+      e.preventDefault();
+      clearTimeout(openTimer);
+      openTimer = setTimeout(() => openItem(Number(a.closest("tr").dataset.id)), 260);   // wait: a double-click edits instead
+    });
+    body.addEventListener("dblclick", e => {
+      const td = e.target.closest("td.ed");
+      if (!td) return;
+      clearTimeout(openTimer);
+      startEdit(td);
+    });
+
+    const startEdit = td => {
+      if (!td || td.querySelector("input:not([data-sel]),select")) return;
+      const tr = td.closest("tr"), id = Number(tr.dataset.id), it = items.get(id), f = td.dataset.f;
+      const col = SHEET_COLS.find(c => c.f === f);
+      const old = it[f] ?? "";
+      let ed;
+      if (f === "kind") {
+        ed = document.createElement("select");
+        ed.innerHTML = facets.kinds.map(k => `<option value="${k}" ${k === it.kind ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("");
+      } else {
+        ed = document.createElement("input");
+        ed.type = col.edit === "number" ? "number" : "text";
+        ed.value = old;
+        if ($(`#dl-${f}`, results)) ed.setAttribute("list", `dl-${f}`);
+      }
+      ed.className = "cell-ed";
+      td.classList.add("editing");
+      td.replaceChildren(ed);
+      ed.focus();
+      ed.select && ed.select();
+      let finished = false;
+      const restore = () => { const n = document.createElement("tbody"); n.innerHTML = rowHtml(items.get(id)); tr.replaceWith(n.firstElementChild); };
+      const nextCell = back => {
+        const cells = $$("td.ed", body.querySelector(`tr[data-id="${id}"]`));
+        return cells[cells.findIndex(c => c.dataset.f === f) + (back ? -1 : 1)];
+      };
+      const finish = async (save, move) => {
+        if (finished) return;
+        finished = true;
+        const val = ed.value.trim();
+        if (save && String(val) !== String(old)) {
+          if (f === "title" && !val) { toast("A title is required", "err"); restore(); return; }
+          try {
+            const res = await api(`/api/items/${id}`, { method: "PUT", body: { [f]: val || null } });
+            it[f] = res[f] !== undefined ? res[f] : (val || null);
+            if (f === "drive") refreshAfterChange();
+          } catch (err) { toast(err.message, "err"); }
+        }
+        restore();
+        if (move !== undefined) startEdit(nextCell(move));
+      };
+      ed.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+        else if (e.key === "Tab") { e.preventDefault(); finish(true, e.shiftKey); }
+      });
+      ed.addEventListener("blur", () => finish(true));
+      if (f === "kind") ed.addEventListener("change", () => finish(true));
+    };
+  }
+
+  async function loadMore() {
+    if (busy || done) return;
+    busy = true;
+    page++;
+    query.set("page", page);
+    try {
+      const data = await api(`/api/items?${query}`);
+      total = data.total;
+      loaded += data.items.length;
+      body.insertAdjacentHTML("beforeend", data.items.map(mode === "table" ? rowHtml : cardHtml).join(""));
+      done = loaded >= total || !data.items.length;
+      const line = $("#resultLine", container);
+      if (line) {
+        const active = [...p].filter(([k]) => !["view", "sort", "order"].includes(k)).length;
+        line.innerHTML = `<span><b>${fmtInt(total)}</b> ${total === 1 ? "title" : "titles"} · ${fmtBytes(data.total_bytes)}</span>
+          ${active ? `<button class="btn small ghost" id="clearFilters">Clear filters</button>` : ""}`;
+        const cf = $("#clearFilters", container);
+        if (cf) cf.onclick = () => go(basePath, new URLSearchParams(p.get("view") ? { view: p.get("view") } : {}));
+      }
+      if (!total) {
+        results.innerHTML = `<div class="empty"><h2>Nothing found</h2><p>Try a different search or clear the filters.</p></div>`;
+      }
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      busy = false;
+    }
+  }
+
+  await loadMore();
+  // The table scrolls inside its own box (so the column titles stay in view); the grid scrolls with the page.
+  const sheet = mode === "table" ? $(".sheet", results) : null;
+  const sentinel = sheet ? $("#sheetSentinel", results) : $("#sentinel", container);
+  const io = new IntersectionObserver(entries => {
+    if (!document.body.contains(sentinel)) { io.disconnect(); return; }
+    if (entries.some(e => e.isIntersecting)) loadMore();
+  }, { root: sheet, rootMargin: sheet ? "400px" : "800px" });
+  if (sentinel) io.observe(sentinel);
+}
+
+/* ---------------------------------------------------------------- bulk actions (table views) */
+
+// Selection bar shown under a table: move, retag or delete the selected catalogue entries.
+function mountBulkbar(bar, selected, facets, onClear) {
+  if (!selected.size) { bar.innerHTML = ""; return; }
+  const n = selected.size;
+  const word = n === 1 ? "entry" : "entries";
+  bar.innerHTML = `<div class="bulkbar"><b>${n} selected</b>
+    <span class="muted">Move to</span>
+    <input type="text" list="bulkDriveList" class="bulk-drive" placeholder="Drive" style="width:120px">
+    <datalist id="bulkDriveList">${facets.drives.map(d => `<option value="${esc(d)}">`).join("")}</datalist>
+    <button class="btn small primary" data-b="move">Move</button>
+    <button class="btn small" data-b="plan">Clear action plan</button>
+    <select data-b="kind"><option value="">Set kind…</option>${facets.kinds.map(k => `<option value="${k}">${KIND_LABEL[k]}</option>`).join("")}</select>
+    <button class="btn small danger" data-b="remove">Delete</button>
+    <span class="spacer" style="flex:1"></span>
+    <button class="btn small ghost" data-b="none">Clear selection</button></div>`;
+  const finish = msg => { toast(msg, "ok"); refreshAfterChange(); route(); };
+  const apply = async (set, msg) => {
+    try { await api("/api/items/bulk", { method: "POST", body: { ids: [...selected], set } }); finish(msg); }
+    catch (e) { toast(e.message, "err"); }
+  };
+  $("[data-b=move]", bar).onclick = () => {
+    const d = $(".bulk-drive", bar).value.trim();
+    if (!d) return toast("Choose a drive first", "err");
+    apply({ drive: d, action_plan: null }, `Moved ${n} ${word} to ${d}`);
+  };
+  $("[data-b=plan]", bar).onclick = () => apply({ action_plan: null }, "Action plans cleared");
+  $("[data-b=kind]", bar).onchange = e => e.target.value && apply({ kind: e.target.value }, `Set ${n} ${word} to ${KIND_LABEL[e.target.value]}`);
+  $("[data-b=remove]", bar).onclick = async () => {
+    if (!confirm(`Delete ${n} ${word} from the catalogue?\n\nThis removes the catalogue entries only. Nothing on the drives is touched.`)) return;
+    try {
+      const r = await api("/api/items/bulk_delete", { method: "POST", body: { ids: [...selected] } });
+      finish(`Deleted ${r.deleted} ${r.deleted === 1 ? "entry" : "entries"}`);
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("[data-b=none]", bar).onclick = onClear;
+}
+
+/* ---------------------------------------------------------------- collections */
+
+async function renderCollections() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  const cols = await api("/api/collections");
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Collections</h1><div class="sub">${cols.length} packs from your catalogue</div></div>
+      <input type="search" class="plain" id="collFilter" placeholder="Filter collections" style="width:240px"></div>
+    <div class="coll-grid">${cols.map(c => `
+      <div class="coll-card" data-name="${esc(c.collection)}">
+        <div class="mini">${c.poster ? `<img loading="lazy" src="${esc(c.poster)}" alt="">` :
+          `<div style="position:absolute;inset:0;background:linear-gradient(160deg,hsl(${hue(c.collection)} 35% 30%),hsl(${(hue(c.collection) + 40) % 360} 40% 12%))"></div>`}</div>
+        <div><div class="name">${esc(c.collection)}</div>
+          <div class="info">${c.n} titles · ${fmtBytes(c.bytes)}</div>
+          <div class="info" style="color:var(--accent)">${c.drives.map(esc).join(", ")}</div></div>
+      </div>`).join("")}</div>`;
+  $$(".coll-card", view).forEach(el => el.onclick = () => go("library", new URLSearchParams({ collection: el.dataset.name })));
+  $("#collFilter").oninput = e => {
+    const q = e.target.value.toLowerCase();
+    $$(".coll-card", view).forEach(el => el.style.display = el.dataset.name.toLowerCase().includes(q) ? "" : "none");
+  };
+}
+
+/* ---------------------------------------------------------------- duplicates */
+
+const DUP_SORTS = {
+  title: (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
+  year: (a, b) => (a.year || 0) - (b.year || 0),
+  n: (a, b) => a.n - b.n,
+  bytes: (a, b) => a.bytes - b.bytes,
+  free: (a, b) => a.free - b.free,
+};
+
+async function renderDuplicates() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  const [groups, facets] = await Promise.all([api("/api/duplicates"), loadFacets()]);
+  for (const g of groups) {
+    g.copies.sort((a, b) => (b.size_bytes || 0) - (a.size_bytes || 0));   // largest copy first
+    g.free = g.bytes - (g.copies[0].size_bytes || 0);
+  }
+  const wasted = groups.reduce((a, g) => a + g.free, 0);
+  const mode = localStorage.getItem("cv.dupview") || "cards";
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Duplicates</h1>
+      <div class="sub">${groups.length} titles you own more than once · about ${fmtBytes(wasted)} could be freed by keeping only the largest copy</div>
+      <div class="sub faint">Grouped by IMDb match, or by identical title and year. Different versions of a film are not counted as duplicates: 3D, UltraHD (2160p) and TrueHD copies are kept apart from the regular copy. Fetching movie info finds more, such as "Star Wars Episode 4" and "Star Wars - Episode IV".</div></div>
+      <div class="inline">
+        <input type="search" class="plain" id="dupFilter" placeholder="Filter" style="width:220px">
+        <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}" title="Cards">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/></svg></button>
+          <button data-dv="table" class="${mode === "table" ? "on" : ""}" title="Table">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button></div>
+      </div></div>
+    <div id="dups"></div>`;
+  $$("[data-dv]", view).forEach(b => b.onclick = () => { localStorage.setItem("cv.dupview", b.dataset.dv); renderDuplicates(); });
+  if (mode === "table") return renderDupTable(groups, facets);
+  $("#dups").innerHTML = `${groups.map(g => `
+      <div class="dup" data-t="${esc(g.title.toLowerCase())}">
+        <div class="head"><b>${esc(g.title)} <span class="faint">${esc(g.year ?? "")}</span>${g.edition ? ` <span class="chip ${g.edition === "3D" ? "three-d" : ""}">${esc(g.edition)}</span>` : ""}</b><span class="muted">${g.n} copies · ${fmtBytes(g.bytes)}</span></div>
+        <div class="copies">${g.copies.map(c => `
+          <div class="copy" data-id="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
+            <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")}</span>
+            ${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}
+            <span class="num muted" style="width:80px;text-align:right">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>
+      </div>`).join("")}`;
+  bindCards($("#dups"));
+  $("#dupFilter").oninput = e => {
+    const q = e.target.value.toLowerCase();
+    $$(".dup", view).forEach(el => el.style.display = el.dataset.t.includes(q) ? "" : "none");
+  };
+}
+
+// Spreadsheet-style view: one row per copy, copies of a title kept together (largest first),
+// sortable column headers, tick boxes, and the move / delete bar.
+function renderDupTable(groups, facets) {
+  const wrap = $("#dups");
+  const selected = new Set();
+  let sort = JSON.parse(localStorage.getItem("cv.dupsort") || '{"key":"title","dir":1}');
+  const cols = [["title", "Title"], ["year", "Year"], ["n", "Copies"], [null, "Drive"], [null, "Quality"], [null, "Type"],
+    [null, "Edition"], [null, "Size"], ["bytes", "Total"], ["free", "Can free"], [null, "Subs"], [null, "Collection"], [null, "Action plan"]];
+  wrap.innerHTML = `
+    <div class="row" style="gap:8px;margin-bottom:10px">
+      <button class="btn small" id="selSmaller" title="Tick every copy except the largest one of each title shown">Select all but the largest copy</button>
+      <span class="faint">Click a column title to sort. Click a row to open it.</span></div>
+    <div class="table-wrap"><table class="dup-table">
+      <thead><tr><th><input type="checkbox" id="selAll" title="Select all shown"></th>
+        ${cols.map(([k, l]) => k ? `<th class="sortable ${sort.key === k ? "on" : ""}" data-sort="${k}">${l}${sort.key === k ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>` : `<th>${l}</th>`).join("")}</tr></thead>
+      <tbody></tbody></table></div>
+    <div id="bulkbar"></div>`;
+  const body = $("tbody", wrap);
+  const ordered = [...groups].sort((a, b) => sort.dir * DUP_SORTS[sort.key](a, b) || DUP_SORTS.title(a, b));
+  body.innerHTML = ordered.map((g, gi) => g.copies.map((c, ci) => `
+    <tr data-id="${c.id}" data-g="${gi}" data-t="${esc(g.title.toLowerCase())}" class="${gi % 2 ? "alt" : ""} ${ci === 0 ? "first" : ""}">
+      <td><input type="checkbox" data-sel="${c.id}"></td>
+      <td>${ci === 0 ? `<b>${esc(g.title)}</b>${g.edition ? ` <span class="chip ${g.edition === "3D" ? "three-d" : ""}">${esc(g.edition)}</span>` : ""}`
+        : `<span class="faint">${c.title !== g.title ? esc(c.title) : "〃"}</span>`}</td>
+      <td class="num">${ci === 0 ? esc(g.year ?? "") : ""}</td>
+      <td class="num">${ci === 0 ? g.n : ""}</td>
+      <td class="drive-cell">${esc(c.drive ?? "")}</td>
+      <td>${esc(c.quality ?? "")}</td>
+      <td>${esc(c.container ?? "")}</td>
+      <td>${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}</td>
+      <td class="num">${fmtBytes(c.size_bytes)}${ci === 0 ? ` <span class="chip" title="Largest copy">largest</span>` : ""}</td>
+      <td class="num">${ci === 0 ? fmtBytes(g.bytes) : ""}</td>
+      <td class="num">${ci === 0 ? fmtBytes(g.free) : ""}</td>
+      <td>${esc(c.subtitle ?? "")}</td>
+      <td>${esc(c.collection ?? "")}</td>
+      <td>${c.action_plan ? `<span class="chip warn">${esc(c.action_plan)}</span>` : ""}</td>
+    </tr>`).join("")).join("");
+  bindCards(body);
+
+  const visibleBoxes = () => $$("tr", body).filter(r => r.style.display !== "none").map(r => $("input[data-sel]", r));
+  const setBox = (c, on) => {
+    c.checked = on;
+    on ? selected.add(Number(c.dataset.sel)) : selected.delete(Number(c.dataset.sel));
+    c.closest("tr").classList.toggle("sel", on);
+  };
+  const clearSel = () => { $$("input[data-sel]", body).forEach(c => setBox(c, false)); $("#selAll").checked = false; renderBar(); };
+  const renderBar = () => mountBulkbar($("#bulkbar", wrap), selected, facets, clearSel);
+
+  body.addEventListener("change", e => { const c = e.target.closest("input[data-sel]"); if (c) { setBox(c, c.checked); renderBar(); } });
+  $("#selAll").onchange = e => { visibleBoxes().forEach(c => setBox(c, e.target.checked)); renderBar(); };
+  $("#selSmaller").onclick = () => {
+    visibleBoxes().forEach(c => setBox(c, !c.closest("tr").classList.contains("first")));
+    renderBar();
+  };
+  $$("th[data-sort]", wrap).forEach(th => th.onclick = () => {
+    const key = th.dataset.sort;
+    localStorage.setItem("cv.dupsort", JSON.stringify({ key, dir: sort.key === key ? -sort.dir : (key === "title" || key === "year" ? 1 : -1) }));
+    renderDupTable(groups, facets);
+    $("#dupFilter").dispatchEvent(new Event("input"));
+  });
+  $("#dupFilter").oninput = e => {
+    const q = e.target.value.toLowerCase();
+    $$("tr", body).forEach(r => r.style.display = r.dataset.t.includes(q) ? "" : "none");
+  };
+}
+
+/* ---------------------------------------------------------------- scan folder */
+
+let lastScan = null;   // the scan being confirmed, kept while you move around the app
+
+async function renderScan(params) {
+  const drives = await loadDrives();
+  const facets = await loadFacets();
+  const p = new URLSearchParams(params);
+  if (lastScan && !p.get("new")) return renderScanConfirm(lastScan, drives, facets);
+  const recent = JSON.parse(localStorage.getItem("cv.scanPaths") || "[]");
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Scan folder</h1>
+      <div class="sub">Read a folder or a whole disk and record what is in it on one of your drives. Nothing is recorded until you confirm.</div></div></div>
+    <div class="card-panel scan-panel">
+      <div class="field"><label>Folder to scan</label>
+        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(p.get("path") || recent[0] || "")}">
+          <button class="btn" id="browse">Browse…</button></div></div>
+      <div class="field"><label>Record on drive <span class="faint">(you can change it on the next page)</span></label>
+        <input type="text" id="scanDrive" list="scanDrives" placeholder="Drive label, e.g. 4TB-G" style="width:220px" value="${esc(p.get("drive") || "")}">
+        <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>
+      <div class="faint" style="margin:-4px 0 14px">Each sub-folder becomes one title, and so does each video file lying directly in the folder.
+        A folder named "[PACK] Name" is a collection: the titles inside it get that collection.</div>
+      <button class="btn primary" id="scanGo">Scan</button>
+      ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
+    </div>`;
+  $$("[data-path]", view).forEach(a => a.onclick = e => { e.preventDefault(); $("#scanPath").value = a.dataset.path; });
+  $("#browse").onclick = () => browseFolders($("#scanPath").value, path => { $("#scanPath").value = path; });
+  $("#scanPath").onkeydown = e => { if (e.key === "Enter") $("#scanGo").click(); };
+  $("#scanGo").onclick = async () => {
+    const path = $("#scanPath").value.trim();
+    if (!path) return toast("Type or browse to a folder first", "err");
+    const btn = $("#scanGo");
+    btn.disabled = true;
+    btn.textContent = "Scanning… (large disks can take a minute)";
+    try {
+      const r = await api("/api/scan", { method: "POST", body: { path } });
+      localStorage.setItem("cv.scanPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
+      r.drive = $("#scanDrive").value.trim() || r.suggested_drive || "";
+      r.entries.forEach((e, i) => { e.i = i; });
+      lastScan = r;
+      if (!r.entries.length) { lastScan = null; toast("No folders or video files found there", "err"); btn.disabled = false; btn.textContent = "Scan"; return; }
+      if (location.hash === "#/scan") route(); else go("scan");
+    } catch (e) {
+      toast(e.message, "err");
+      btn.disabled = false;
+      btn.textContent = "Scan";
+    }
+  };
+}
+
+function renderScanConfirm(scan, drives, facets) {
+  const onDrive = (e, label) => e.existing.filter(x => (x.drive || "").toLowerCase() === label.toLowerCase());
+  // Tick everything except titles that are already recorded on the chosen drive.
+  if (!scan.ticked) scan.ticked = new Set(scan.entries.filter(e => !onDrive(e, scan.drive).length).map(e => e.i));
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Confirm scanned titles</h1>
+      <div class="sub">${scan.entries.length} found in <b>${esc(scan.path)}</b>${scan.volume_label ? ` (disk name ${esc(scan.volume_label)})` : ""} · ${fmtBytes(scan.total_bytes)}</div>
+      <div class="sub faint">Check the titles guessed from the folder names, untick anything you don't want, choose the drive, then record.</div></div>
+      <div class="inline"><button class="btn" id="rescan">Scan another folder</button></div></div>
+    <div class="scan-bar card-panel">
+      <div class="field" style="margin:0"><label>Record on drive</label>
+        <input type="text" id="confDrive" list="confDrives" placeholder="Drive label" style="width:200px" value="${esc(scan.drive)}">
+        <datalist id="confDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>
+      <div id="driveInfo" class="muted"></div>
+      <span style="flex:1"></span>
+      <button class="btn small" data-tick="all">Tick all</button>
+      <button class="btn small" data-tick="none">Untick all</button>
+      <button class="btn small" data-tick="new" title="Untick titles you already have anywhere">Only titles not in the catalogue</button>
+    </div>
+    <div class="table-wrap sheet scan-table"><table>
+      <thead><tr><th><input type="checkbox" id="tickAll"></th><th>Folder / file</th><th>Title</th><th>Year</th><th>Size</th><th>Already in catalogue</th>
+        <th>Kind</th><th>Quality</th><th>Type</th><th>Edition</th><th>Collection</th></tr></thead>
+      <tbody>${scan.entries.map(e => `
+        <tr data-i="${e.i}">
+          <td><input type="checkbox" data-tick-row ${scan.ticked.has(e.i) ? "checked" : ""}></td>
+          <td class="folder" title="${esc(e.path)}">${e.is_dir ? "📁" : "🎞"} ${esc(e.name)}${e.videos > 1 ? ` <span class="faint">(${e.videos} videos)</span>` : ""}</td>
+          <td><input class="cell-in" data-k="title" value="${esc(e.title)}" style="min-width:200px;width:100%"></td>
+          <td><input class="cell-in" data-k="year" value="${esc(e.year ?? "")}" style="width:64px"></td>
+          <td class="num">${fmtBytes(e.size_bytes)}</td>
+          <td class="existing"></td>
+          <td><select class="cell-in" data-k="kind">${facets.kinds.map(k => `<option value="${k}" ${k === e.kind ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select></td>
+          <td><input class="cell-in" data-k="quality" list="dl-q" value="${esc(e.quality ?? "")}" style="width:76px"></td>
+          <td><input class="cell-in" data-k="container" list="dl-c" value="${esc(e.container ?? "")}" style="width:72px"></td>
+          <td><input class="cell-in" data-k="remark" list="dl-r" value="${esc(e.remark ?? "")}" style="width:118px"></td>
+          <td><input class="cell-in" data-k="collection" list="dl-col" value="${esc(e.collection ?? "")}" style="width:140px"></td>
+        </tr>`).join("")}</tbody></table></div>
+    <datalist id="dl-q">${facets.qualities.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    <datalist id="dl-c">${facets.containers.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    <datalist id="dl-r">${facets.remarks.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    <datalist id="dl-col">${facets.collections.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    <div class="bulkbar scan-foot"><b id="tickCount"></b><span class="spacer" style="flex:1"></span>
+      <button class="btn" id="scanCancel">Discard scan</button>
+      <button class="btn primary" id="scanSave"></button></div>`;
+
+  const body = $(".scan-table tbody");
+  const entry = tr => scan.entries[Number(tr.dataset.i)];
+  const refresh = () => {
+    const label = scan.drive;
+    const d = drives.find(x => x.label.toLowerCase() === label.toLowerCase());
+    const sel = scan.entries.filter(e => scan.ticked.has(e.i));
+    const bytes = sel.reduce((a, e) => a + (e.size_bytes || 0), 0);
+    $("#tickCount").textContent = `${sel.length} of ${scan.entries.length} ticked · ${fmtBytes(bytes)}`;
+    $("#scanSave").textContent = label ? `Record ${sel.length} ${sel.length === 1 ? "title" : "titles"} on ${label}` : "Choose a drive";
+    $("#scanSave").disabled = !label || !sel.length;
+    $("#driveInfo").innerHTML = !label ? "" : !d ? `<span class="chip warn">New drive</span> ${esc(label)} will be added to your drive list`
+      : `${esc(d.label)} has ${fmtInt(d.items)} titles · ${fmtBytes(d.used_bytes)} used${d.capacity_bytes ? ` of ${fmtBytes(d.capacity_bytes, 1)} · after this: ${
+          d.capacity_bytes - d.used_bytes - bytes < 0 ? `<span class="over-note">${fmtBytes(bytes - (d.capacity_bytes - d.used_bytes))} over capacity</span>` : `${fmtBytes(d.capacity_bytes - d.used_bytes - bytes)} free`}` : ""}`;
+    $$("tr", body).forEach(tr => {
+      const e = entry(tr);
+      tr.classList.toggle("sel", scan.ticked.has(e.i));
+      $(".existing", tr).innerHTML = e.existing.map(x => {
+        const same = label && (x.drive || "").toLowerCase() === label.toLowerCase();
+        return `<span class="chip ${same ? "warn" : ""}" title="${esc([x.title, x.year, x.quality, x.remark, fmtBytes(x.size_bytes)].filter(Boolean).join(" · "))}">${same ? "Already on this drive" : `On ${esc(x.drive || "?")}`}</span>`;
+      }).join(" ") || `<span class="faint">New</span>`;
+    });
+    $("#tickAll").checked = sel.length === scan.entries.length;
+  };
+  refresh();
+
+  body.addEventListener("change", e => {
+    const tr = e.target.closest("tr");
+    if (e.target.matches("[data-tick-row]")) {
+      e.target.checked ? scan.ticked.add(entry(tr).i) : scan.ticked.delete(entry(tr).i);
+      refresh();
+    }
+  });
+  body.addEventListener("input", e => {   // keep edits in the scan, so they survive leaving the page
+    const k = e.target.dataset.k;
+    if (k) entry(e.target.closest("tr"))[k] = e.target.value;
+  });
+  $("#tickAll").onchange = e => { scan.ticked = new Set(e.target.checked ? scan.entries.map(x => x.i) : []); $$("[data-tick-row]", body).forEach(c => c.checked = e.target.checked); refresh(); };
+  $$("[data-tick]", view).forEach(b => b.onclick = () => {
+    const how = b.dataset.tick;
+    scan.ticked = new Set(scan.entries.filter(e => how === "all" || (how === "new" && !e.existing.length)).map(e => e.i));
+    $$("tr", body).forEach(tr => { $("[data-tick-row]", tr).checked = scan.ticked.has(entry(tr).i); });
+    refresh();
+  });
+  $("#confDrive").oninput = e => {
+    const before = scan.drive;
+    scan.drive = e.target.value.trim();
+    // untick titles already on the newly chosen drive, re-tick those that were only unticked for the old one
+    for (const en of scan.entries) {
+      if (scan.drive && onDrive(en, scan.drive).length) scan.ticked.delete(en.i);
+      else if (before && onDrive(en, before).length) scan.ticked.add(en.i);
+    }
+    $$("tr", body).forEach(tr => { $("[data-tick-row]", tr).checked = scan.ticked.has(entry(tr).i); });
+    refresh();
+  };
+  $("#rescan").onclick = () => go("scan", new URLSearchParams({ new: "1", drive: scan.drive }));
+  $("#scanCancel").onclick = () => {
+    if (!confirm("Discard this scan? Nothing has been recorded.")) return;
+    lastScan = null;
+    go("scan", new URLSearchParams({ new: "1" }));
+  };
+  $("#scanSave").onclick = async () => {
+    const sel = scan.entries.filter(e => scan.ticked.has(e.i));
+    if (sel.some(e => !String(e.title || "").trim())) return toast("Every ticked row needs a title", "err");
+    const btn = $("#scanSave");
+    btn.disabled = true;
+    try {
+      const r = await api("/api/scan/import", { method: "POST", body: {
+        drive: scan.drive,
+        entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
+          container: e.container || null, remark: e.remark || null, collection: e.collection || null,
+          size_bytes: e.size_bytes, season: e.season, episodes: e.episodes })),
+      } });
+      lastScan = null;
+      toast(`Recorded ${r.added} titles on ${r.drive}`, "ok");
+      refreshAfterChange();
+      go(`drive/${encodeURIComponent(r.drive)}`);
+    } catch (e) { toast(e.message, "err"); btn.disabled = false; }
+  };
+}
+
+function browseFolders(start, onPick) {
+  const m = modal(`<div class="modal-body">
+      <h2>Choose a folder</h2>
+      <div class="inline" style="margin:10px 0"><button class="btn small" id="fsUp">↑ Up</button><code id="fsPath" class="fs-path"></code></div>
+      <div id="fsList" class="fs-list"><div class="loading">Loading…</div></div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" id="fsUse">Use this folder</button></div>`, { narrow: true });
+  const el = m.el;
+  let cur = "", parent = null;
+  const load = async path => {
+    try {
+      const r = await api(`/api/fs?path=${encodeURIComponent(path)}`);
+      cur = r.path; parent = r.parent;
+      $("#fsPath", el).textContent = cur ? `${cur}${r.label ? `   (${r.label})` : ""}` : "This computer";
+      $("#fsUp", el).disabled = parent === null;
+      $("#fsUse", el).disabled = !cur;
+      $("#fsList", el).innerHTML = r.folders.map(f => `<div class="fs-item" data-p="${esc(f.path)}">📁 ${esc(f.name)}</div>`).join("") || `<div class="faint" style="padding:10px">No sub-folders</div>`;
+      $$(".fs-item", el).forEach(it => it.onclick = () => load(it.dataset.p));
+    } catch (e) {
+      if (path) load(""); else $("#fsList", el).innerHTML = `<div class="faint">${esc(e.message)}</div>`;
+    }
+  };
+  $("#fsUp", el).onclick = () => load(parent || "");
+  $("#fsUse", el).onclick = () => { onPick(cur); m.close(); };
+  $("[data-act=cancel]", el).onclick = () => m.close();
+  load(start || "");
+}
+
+/* ---------------------------------------------------------------- settings */
+
+let bulkTimer = null;
+
+async function renderSettings() {
+  view.innerHTML = `<div class="loading">Loading…</div>`;
+  const [settings, stats, bulk] = await Promise.all([api("/api/settings"), api("/api/stats"), api("/api/metadata/bulk")]);
+  await loadDrives();
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Settings</h1></div></div>
+
+    <div class="card-panel">
+      <h2>OMDb API key</h2>
+      <p>Movie information comes from IMDb through <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener" style="color:var(--accent)">OMDb</a>.
+      One lookup returns the plot, cast, poster, IMDb rating, Rotten Tomatoes score and Metascore. A free key allows 1,000 lookups a day.
+      A paid Patreon key raises that to 100,000.</p>
+      ${settings.omdb_from_env ? `<p><span class="chip accent">Using the key from the OMDB_API_KEY environment variable</span></p>` : `
+      <div class="inline">
+        <input type="password" id="apiKey" placeholder="${settings.omdb_api_key_set ? `Saved key ${esc(settings.omdb_api_key_hint)}. Paste a new one to replace it.` : "Paste your OMDb key"}" style="width:340px">
+        <button class="btn primary" id="saveKey">Save and test</button>
+        ${settings.omdb_api_key_set ? `<span class="chip accent">Key saved</span>` : ""}
+      </div>`}
+    </div>
+
+    <div class="card-panel">
+      <h2>Posters</h2>
+      <p>Posters are downloaded with the movie information and saved on this computer. Some of OMDb's poster links point at images IMDb has since replaced.
+      For those, CineVault can look the poster up on <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener" style="color:var(--accent)">TMDB</a> by its IMDb ID.
+      That needs a free TMDB API key, which is optional. You can also set any poster by hand with <b>Change poster</b> on a title's page.</p>
+      ${settings.tmdb_from_env ? `<p><span class="chip accent">Using the key from the TMDB_API_KEY environment variable</span></p>` : `
+      <div class="inline" style="margin-bottom:14px">
+        <input type="password" id="tmdbKey" placeholder="${settings.tmdb_api_key_set ? `Saved key ${esc(settings.tmdb_api_key_hint)}. Paste a new one to replace it.` : "TMDB API key or read access token"}" style="width:340px">
+        <button class="btn" id="saveTmdb">Save and test</button>
+        ${settings.tmdb_api_key_set ? `<span class="chip accent">Key saved</span>` : ""}
+      </div>`}
+      <div class="inline">
+        <span class="muted"><b style="color:var(--text)">${fmtInt(stats.missing_posters)}</b> matched titles have no poster saved.</span>
+        <button class="btn primary" id="posterStart" ${stats.missing_posters ? "" : "disabled"}>Download missing posters</button>
+      </div>
+    </div>
+
+    <div class="card-panel">
+      <h2>Fetch movie information</h2>
+      <p>Matches each title in the catalogue with IMDb by name and year, then saves the details and poster locally.
+      Copies of the same title share one lookup. Music, demo and other non-film items are skipped. You can match those by hand from the title's page.
+      Progress is saved as it goes, so you can stop at any time and pick up where you left off.</p>
+      <div class="tiles" style="margin-bottom:14px">
+        <div class="tile"><div class="k">Matched</div><div class="v" id="stMatched">${fmtInt(stats.matched)}</div></div>
+        <div class="tile"><div class="k">Not fetched</div><div class="v" id="stPending">${fmtInt(stats.pending)}</div></div>
+        <div class="tile"><div class="k">No match found</div><div class="v">${fmtInt(stats.not_found)}</div>
+          <div class="s"><a href="#/library?meta=not_found&view=table" style="color:var(--accent)">Review and match by hand</a></div></div>
+        <div class="tile"><div class="k">Doubtful matches</div><div class="v">${fmtInt(stats.suspect)}</div>
+          <div class="s">${stats.suspect ? `<a href="#/library?meta=suspect&view=table" style="color:var(--accent)">Review</a> · <a href="#" id="recheck" style="color:var(--accent)">Re-check automatically</a>` : "Few votes, wrong year or not a film"}</div></div>
+        <div class="tile"><div class="k">Ignored</div><div class="v">${fmtInt(stats.ignored)}</div></div>
+      </div>
+      <div class="inline">
+        <select id="bulkDriveSel"><option value="">All drives</option>${state.drives.map(d => `<option>${esc(d.label)}</option>`).join("")}</select>
+        <label class="inline muted"><input type="checkbox" id="retryNF"> Retry titles with no match</label>
+        <button class="btn primary" id="bulkStart">Start fetching</button>
+        <button class="btn" id="bulkStop">Stop</button>
+      </div>
+      <div id="bulkStatus"></div>
+    </div>
+
+    <div class="card-panel">
+      <h2>Backup and export</h2>
+      <p>Download the whole catalogue as an Excel file, with drive locations and ratings, in the same column layout as your HDD sheet.</p>
+      <a class="btn" href="/api/export.xlsx">Export to Excel</a>
+    </div>
+
+    <div class="card-panel">
+      <h2>Import from Excel</h2>
+      <p>The HDD sheet of your workbook was imported when CineVault was set up. To import it again after editing the workbook, run the command below.
+      Items are replaced from the sheet, and IMDb matches are kept.</p>
+      <code style="background:var(--bg);padding:8px 12px;border-radius:6px;display:inline-block">python importer.py "DivX Movies.xlsx" --replace</code>
+    </div>`;
+
+  const saveKey = $("#saveKey");
+  if (saveKey) saveKey.onclick = async () => {
+    const key = $("#apiKey").value.trim();
+    if (!key) return toast("Paste a key first", "err");
+    saveKey.disabled = true;
+    try { await api("/api/settings", { method: "PUT", body: { omdb_api_key: key } }); toast("Key saved and working", "ok"); renderSettings(); }
+    catch (e) { toast(e.message, "err"); }
+    finally { saveKey.disabled = false; }
+  };
+  const saveTmdb = $("#saveTmdb");
+  if (saveTmdb) saveTmdb.onclick = async () => {
+    const key = $("#tmdbKey").value.trim();
+    if (!key) return toast("Paste a key first", "err");
+    saveTmdb.disabled = true;
+    try { await api("/api/settings", { method: "PUT", body: { tmdb_api_key: key } }); toast("TMDB key saved and working", "ok"); renderSettings(); }
+    catch (e) { toast(e.message, "err"); }
+    finally { saveTmdb.disabled = false; }
+  };
+  const recheck = $("#recheck");
+  if (recheck) recheck.onclick = async e => {
+    e.preventDefault();
+    if (!confirm(`Match ${stats.suspect} doubtful titles again with stricter rules?
+
+Titles you matched by hand are not touched. This uses up to a few OMDb lookups per title.`)) return;
+    try {
+      const r = await api("/api/metadata/recheck", { method: "POST" });
+      toast(`Re-checking ${r.reset} titles`, "ok");
+      pollBulk();
+    } catch (err) { toast(err.message, "err"); }
+  };
+  $("#posterStart").onclick = async () => {
+    try {
+      const r = await api("/api/posters/missing", { method: "POST" });
+      if (!r.started) toast("Another job is running. Wait for it to finish.", "err");
+      pollBulk();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("#bulkStart").onclick = async () => {
+    try {
+      await api("/api/metadata/bulk", { method: "POST", body: { drive: $("#bulkDriveSel").value, retry_not_found: $("#retryNF").checked } });
+      pollBulk();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("#bulkStop").onclick = async () => { await api("/api/metadata/bulk", { method: "DELETE" }); toast("Stopping after the current title"); };
+  showBulk(bulk);
+  if (bulk.running) pollBulk();
+}
+
+function showBulk(b) {
+  const el = $("#bulkStatus");
+  if (!el) return false;
+  if (!b.total && !b.running && !b.message) { el.innerHTML = ""; return false; }
+  const pct = b.total ? (b.done / b.total) * 100 : 0;
+  el.innerHTML = `<div class="bar progress"><i style="width:${pct.toFixed(1)}%"></i></div>
+    <div class="muted">${b.job === "posters" ? "Posters: " : ""}${b.running ? "Running" : "Idle"} · ${fmtInt(b.done)} / ${fmtInt(b.total)} titles · ${fmtInt(b.matched)} ${b.job === "posters" ? "downloaded" : "matched"} · ${fmtInt(b.not_found)} ${b.job === "posters" ? "not found" : "no match"}
+    ${b.current ? ` · <span style="color:var(--text)">${esc(b.current)}</span>` : ""}</div>
+    ${b.message ? `<div class="faint" style="margin-top:4px">${esc(b.message)}</div>` : ""}`;
+  $("#bulkStart").disabled = b.running;
+  if ($("#posterStart")) $("#posterStart").disabled = b.running;
+  return true;
+}
+
+function pollBulk() {
+  clearInterval(bulkTimer);
+  bulkTimer = setInterval(async () => {
+    const b = await api("/api/metadata/bulk").catch(() => null);
+    if (!b || !showBulk(b) || !b.running) {
+      clearInterval(bulkTimer);
+      if (b && !b.running && $("#bulkStatus")) { refreshAfterChange(); setTimeout(renderSettings, 400); }
+    }
+  }, 1500);
+}
+
+/* ---------------------------------------------------------------- modal */
+
+function modal(html, { narrow = false, onClose } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "overlay";
+  wrap.innerHTML = `<div class="modal ${narrow ? "narrow" : ""}">
+    <button class="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>${html}</div>`;
+  $("#modalRoot").appendChild(wrap);
+  const el = $(".modal", wrap);
+  const handlers = {};
+  const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); onClose && onClose(); };
+  const onKey = e => { if (e.key === "Escape" && $("#modalRoot").lastElementChild === wrap) close(); };
+  document.addEventListener("keydown", onKey);
+  wrap.addEventListener("mousedown", e => { if (e.target === wrap) close(); });
+  $(".close", el).onclick = close;
+  el.addEventListener("click", e => {
+    const b = e.target.closest("[data-act]");
+    if (b && handlers[b.dataset.act]) handlers[b.dataset.act](b);
+  });
+  return { el, close, on: (act, fn) => { handlers[act] = fn; }, set: h => { el.innerHTML = `<button class="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>${h}`; $(".close", el).onclick = close; } };
+}
+
+/* ---------------------------------------------------------------- item detail */
+
+async function openItem(id) {
+  $("#modalRoot").innerHTML = "";
+  const m = modal(`<div class="loading">Loading…</div>`);
+  let item;
+  try { item = await api(`/api/items/${id}`); }
+  catch (e) { m.set(`<div class="modal-body">${esc(e.message)}</div>`); return; }
+  renderItem(m, item);
+}
+
+function renderItem(m, it) {
+  const meta = it.meta;
+  const poster = it.poster;
+  const card = { ...it, poster, imdb_title: meta?.title };
+  const facts = [];
+  const year = meta?.year || it.year;
+  if (year) facts.push(esc(year));
+  if (meta?.rated && meta.rated !== "Not Rated") facts.push(esc(meta.rated));
+  if (meta?.runtime) facts.push(esc(meta.runtime));
+  if (meta?.genre) facts.push(esc(meta.genre));
+  if (meta?.total_seasons) facts.push(`${esc(meta.total_seasons)} seasons`);
+  if (!meta) facts.push(KIND_LABEL[it.kind]);
+
+  const rt = meta?.rt_rating;
+  const ratings = meta ? `<div class="ratings">
+      ${meta.imdb_rating != null ? `<a class="rating-box" href="https://www.imdb.com/title/${esc(meta.imdb_id)}/" target="_blank" rel="noopener">
+        <span class="logo imdb">IMDb</span><span class="val">${meta.imdb_rating.toFixed(1)}<small>/10</small></span>
+        ${meta.imdb_votes ? `<small class="muted">${fmtInt(meta.imdb_votes)} votes</small>` : ""}</a>` : ""}
+      ${rt != null ? `<a class="rating-box" href="https://www.rottentomatoes.com/search?search=${encodeURIComponent(meta.title)}" target="_blank" rel="noopener">
+        <span class="logo rt">RT</span><span class="val">${rt}%</span><small class="muted">${rt >= 60 ? "Fresh" : "Rotten"}</small></a>` : ""}
+      ${meta.metascore != null ? `<div class="rating-box"><span class="logo mc">MC</span><span class="val">${meta.metascore}</span></div>` : ""}
+      ${meta.imdb_rating == null && rt == null && meta.metascore == null ? `<span class="muted">No ratings published yet</span>` : ""}
+    </div>` : "";
+
+  const spec = (k, v) => v ? `<div><div class="k">${k}</div><div class="v">${v}</div></div>` : "";
+  const location = `
+    <div class="location">
+      <div class="where"><div class="k">Stored on</div><div class="drive">${esc(it.drive || "—")}</div>
+        ${it.drive ? `<a class="btn small ghost" href="#/drive/${encodeURIComponent(it.drive)}" data-act="close">Open drive</a>` : ""}</div>
+      <div class="specs">
+        ${spec("Collection", it.collection ? `<a href="#/library?collection=${encodeURIComponent(it.collection)}" data-act="close" style="color:var(--accent)">${esc(it.collection)}</a>` : "")}
+        ${spec("Quality", esc(it.quality))}
+        ${spec("File type", esc(it.container))}
+        ${spec("Edition", it.remark ? `<span class="chip ${it.remark.startsWith("3D") ? "three-d" : ""}">${esc(it.remark)}</span>` : "")}
+        ${spec("Size", fmtBytes(it.size_bytes, 2))}
+        ${spec("Audio", esc(it.audio))}
+        ${spec("Subtitles", esc(it.subtitle))}
+        ${spec("Season", esc(it.season))}
+        ${spec("Episodes", esc(it.episodes))}
+        ${spec("Kind", KIND_LABEL[it.kind])}
+        ${spec("Note", esc(it.note))}
+      </div>
+    </div>
+    ${it.action_plan ? `<div class="action-plan"><b>Action plan:</b> ${esc(it.action_plan)}</div>` : ""}
+    ${it.copies.length ? `<div class="copies-list"><h2 style="margin-bottom:6px">Also on</h2>
+      ${it.copies.map(c => `<div class="copy" data-copy="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
+        <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")} ${esc(c.remark ?? "")}</span>
+        <span class="num muted">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>` : ""}`;
+
+  const metaBlock = meta ? `
+    ${meta.plot ? `<p class="plot">${esc(meta.plot)}</p>` : ""}
+    <dl class="credits">
+      ${meta.director ? `<dt>Director</dt><dd>${esc(meta.director)}</dd>` : ""}
+      ${meta.writer ? `<dt>Writers</dt><dd>${esc(meta.writer)}</dd>` : ""}
+      ${meta.actors ? `<dt>Cast</dt><dd>${esc(meta.actors)}</dd>` : ""}
+      ${meta.language ? `<dt>Language</dt><dd>${esc(meta.language)}</dd>` : ""}
+      ${meta.country ? `<dt>Country</dt><dd>${esc(meta.country)}</dd>` : ""}
+      ${meta.awards ? `<dt>Awards</dt><dd>${esc(meta.awards)}</dd>` : ""}
+      ${meta.box_office ? `<dt>Box office</dt><dd>${esc(meta.box_office)}</dd>` : ""}
+    </dl>` : `
+    <div class="meta-missing" style="margin-top:16px">
+      <span>${it.meta_status === "not_found" ? "No IMDb match was found for this title." : it.meta_status === "ignored" ? "Movie info is turned off for this title." : "No movie information yet."}</span>
+      <span class="inline">
+        <button class="btn small primary" data-act="fetch">Fetch from IMDb</button>
+        <button class="btn small" data-act="match">Find match</button>
+        ${it.meta_status !== "ignored" ? `<button class="btn small ghost" data-act="ignore">Don't fetch</button>` : ""}
+      </span>
+    </div>`;
+
+  m.set(`
+    <div class="detail-hero">
+      ${poster ? `<div class="bg" style="background-image:url('${esc(poster)}')"></div>` : ""}
+      <div class="poster-edit" data-act="poster" title="Change poster">${posterHtml(card, { tags: false, lazy: false })}<span>Change poster</span></div>
+      <div class="info">
+        <h1>${esc(meta?.title || it.title)}</h1>
+        ${meta && db_norm(meta.title) !== db_norm(it.title) ? `<div class="aka">Catalogued as “${esc(it.title)}”</div>` : ""}
+        <div class="facts">${facts.map(f => `<span>${f}</span>`).join("")}</div>
+        ${ratings}
+        ${metaBlock}
+      </div>
+    </div>
+    <div class="modal-body">${location}</div>
+    <div class="modal-foot">
+      <button class="btn danger" data-act="delete" style="margin-right:auto">Delete</button>
+      ${meta ? `<a class="btn" href="https://www.imdb.com/title/${esc(meta.imdb_id)}/" target="_blank" rel="noopener">Open on IMDb</a>
+        <button class="btn" data-act="refresh" title="Fetch the latest ratings">Refresh ratings</button>
+        <button class="btn" data-act="match">Wrong movie?</button>` : ""}
+      <button class="btn primary" data-act="edit">Edit</button>
+    </div>`);
+
+  $$("[data-copy]", m.el).forEach(el => el.onclick = () => openItem(Number(el.dataset.copy)));
+
+  const busy = async (btn, fn) => {
+    if (btn) btn.disabled = true;
+    try { await fn(); } catch (e) {
+      toast(e.message, "err");
+      if (e.data && e.data.item) renderItem(m, e.data.item);
+    } finally { if (btn) btn.disabled = false; }
+  };
+  m.on("close", m.close);
+  m.on("fetch", b => busy(b, async () => {
+    b.textContent = "Fetching…";
+    const fresh = await api(`/api/items/${it.id}/fetch`, { method: "POST" });
+    renderItem(m, fresh);
+    toast("Movie info saved", "ok");
+    refreshAfterChange();
+  }));
+  m.on("refresh", b => busy(b, async () => {
+    renderItem(m, await api(`/api/items/${it.id}/refresh`, { method: "POST" }));
+    toast("Ratings updated", "ok");
+  }));
+  m.on("ignore", b => busy(b, async () => renderItem(m, await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored" } }))));
+  m.on("match", () => openMatch(it, fresh => renderItem(m, fresh)));
+  m.on("edit", () => openEdit(it, fresh => renderItem(m, fresh)));
+  m.on("poster", () => openPoster(it, fresh => renderItem(m, fresh)));
+  m.on("delete", async () => {
+    if (!confirm(`Delete “${it.title}” on ${it.drive || "no drive"} from the catalogue?\n\nThis removes the catalogue entry only. Nothing on the drive is touched.`)) return;
+    try {
+      await api(`/api/items/${it.id}`, { method: "DELETE" });
+      m.close();
+      toast("Deleted", "ok");
+      refreshAfterChange();
+      route();
+    } catch (e) { toast(e.message, "err"); }
+  });
+}
+
+// Mirror of db.norm on the server, used to decide whether to show "Catalogued as".
+function db_norm(s) {
+  return String(s || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+function openPoster(it, onDone) {
+  const custom = it.poster && (it.poster.includes("/posters/item-") ||
+    (it.meta && it.meta.poster_url && !/^https?:\/\/(m\.media-amazon|image\.tmdb)/.test(it.meta.poster_url)));
+  const m = modal(`
+    <div class="modal-body">
+      <h2>Change poster</h2>
+      <p class="muted" style="margin:6px 0 16px">${it.meta ? `Applies to every copy of ${esc(it.meta.title)}.` : "Applies to this item only, because it has no IMDb match."}
+      The image is saved on this computer.</p>
+      <div class="poster-pick">
+        <div class="poster-preview">${posterHtml({ ...it, imdb_title: it.meta?.title }, { tags: false, lazy: false })}</div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:14px">
+          <div class="field"><label>Image link</label>
+            <div class="inline" style="flex-wrap:nowrap"><input type="text" id="purl" placeholder="https://…/poster.jpg" style="flex:1">
+            <button class="btn" data-act="url">Use link</button></div>
+            <div class="hint">Right-click a poster on any website and choose "Copy image address".</div></div>
+          <div class="field"><label>Or upload a file</label>
+            <input type="file" id="pfile" accept="image/*"></div>
+          <div class="drop" id="pdrop">or drop an image here</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      ${it.meta ? `<button class="btn" data-act="reset" style="margin-right:auto" title="Delete the saved poster and download the official one again">Download official poster again</button>`
+        : custom ? `<button class="btn danger" data-act="reset" style="margin-right:auto">Remove poster</button>` : ""}
+      <button class="btn" data-act="cancel">Close</button>
+    </div>`, { narrow: true });
+  const done = (fresh, msg) => { m.close(); onDone(fresh); toast(msg, "ok"); route(); };
+  const upload = async file => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) return toast("Choose an image file", "err");
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await fetch(`/api/items/${it.id}/poster`, { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      done(data, "Poster saved");
+    } catch (e) { toast(e.message, "err"); }
+  };
+  m.on("cancel", m.close);
+  m.on("url", async b => {
+    const url = $("#purl", m.el).value.trim();
+    if (!url) return toast("Paste an image link first", "err");
+    b.disabled = true;
+    try { done(await api(`/api/items/${it.id}/poster`, { method: "POST", body: { url } }), "Poster saved"); }
+    catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
+  m.on("reset", async b => {
+    b.disabled = true;
+    try {
+      const fresh = await api(`/api/items/${it.id}/poster`, { method: "DELETE" });
+      done(fresh, fresh.poster && fresh.poster.startsWith("/posters/") ? "Official poster downloaded" : "Poster removed");
+    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
+  $("#pfile", m.el).onchange = e => upload(e.target.files[0]);
+  const drop = $("#pdrop", m.el);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files[0]); };
+}
+
+function openMatch(it, onDone) {
+  const m = modal(`
+    <div class="modal-body">
+      <h2>Find the right movie</h2>
+      <p class="muted" style="margin:6px 0 14px">Search IMDb by title, or paste an IMDb ID such as tt0111161.</p>
+      <div class="inline">
+        <input type="text" id="mq" value="${esc(it.title)}" style="flex:1;min-width:220px">
+        <input type="number" id="my" value="${esc(it.year ?? "")}" placeholder="Year" style="width:90px">
+        <select id="mt"><option value="">Any type</option><option value="movie">Movie</option><option value="series">Series</option><option value="episode">Episode</option></select>
+        <button class="btn primary" data-act="search">Search</button>
+      </div>
+      <label class="inline muted" style="margin-top:10px"><input type="checkbox" id="mcopies" checked> Also apply to unmatched copies with the same title and year</label>
+      <div class="match-results" id="mres"></div>
+    </div>`, { narrow: true });
+  const search = async () => {
+    const res = $("#mres", m.el);
+    res.innerHTML = `<div class="loading">Searching…</div>`;
+    try {
+      const q = new URLSearchParams({ q: $("#mq", m.el).value, year: $("#my", m.el).value, type: $("#mt", m.el).value });
+      const list = await api(`/api/omdb/search?${q}`);
+      res.innerHTML = list.length ? list.map(r => `
+        <div class="match-row" data-imdb="${esc(r.imdb_id)}">
+          ${r.poster ? `<img src="${esc(r.poster)}" alt="">` : `<div class="noimg"></div>`}
+          <div style="flex:1"><b>${esc(r.title)}</b><div class="muted">${esc(r.year)} · ${esc(r.type)} · ${esc(r.imdb_id)}</div></div>
+          <span class="btn small">Use this</span></div>`).join("")
+        : `<div class="empty" style="padding:30px">No results. Try a shorter title, or remove the year.</div>`;
+    } catch (e) { res.innerHTML = `<div class="empty" style="padding:30px">${esc(e.message)}</div>`; }
+  };
+  m.on("search", search);
+  $("#mq", m.el).addEventListener("keydown", e => e.key === "Enter" && search());
+  $("#mres", m.el).addEventListener("click", async e => {
+    const row = e.target.closest("[data-imdb]");
+    if (!row) return;
+    row.style.opacity = .5;
+    try {
+      const fresh = await api(`/api/items/${it.id}/match`, { method: "POST", body: { imdb_id: row.dataset.imdb, apply_to_copies: $("#mcopies", m.el).checked } });
+      m.close();
+      onDone(fresh);
+      toast("Matched", "ok");
+      refreshAfterChange();
+    } catch (err) { toast(err.message, "err"); row.style.opacity = 1; }
+  });
+  search();
+}
+
+async function openEdit(it, onDone) {
+  const facets = await loadFacets();
+  const isNew = !it;
+  it = it || { kind: "movie" };
+  const f = (name, label, type = "text", extra = "") =>
+    `<div class="field ${extra}"><label>${label}</label><input type="${type}" name="${name}" value="${esc(it[name] ?? "")}" ${name === "drive" ? 'list="dl-drives"' : name === "collection" ? 'list="dl-colls"' : name === "quality" ? 'list="dl-q"' : name === "container" ? 'list="dl-c"' : name === "remark" ? 'list="dl-r"' : ""}></div>`;
+  const m = modal(`
+    <div class="modal-body">
+      <h2 style="margin-bottom:16px">${isNew ? "Add a title" : "Edit title"}</h2>
+      <div class="form-grid">
+        ${f("title", "Title", "text", "full")}
+        ${f("year", "Year", "number")}
+        <div class="field"><label>Kind</label><select name="kind">${facets.kinds.map(k => `<option value="${k}" ${k === it.kind ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select></div>
+        ${f("drive", "Drive")}
+        ${f("collection", "Collection")}
+        ${f("quality", "Quality")}
+        ${f("container", "File type")}
+        ${f("remark", "Edition / remark")}
+        <div class="field"><label>Size (GB)</label><input type="number" step="0.01" name="size_gb" value="${it.size_bytes ? (it.size_bytes / 1e9).toFixed(2) : ""}"></div>
+        ${f("audio", "Audio language")}
+        ${f("subtitle", "Subtitles")}
+        ${f("season", "Season")}
+        ${f("episodes", "Episodes")}
+        ${f("note", "Note", "text", "full")}
+        ${f("action_plan", "Action plan", "text", "full")}
+      </div>
+      <datalist id="dl-drives">${facets.drives.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+      <datalist id="dl-colls">${facets.collections.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+      <datalist id="dl-q">${facets.qualities.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+      <datalist id="dl-c">${facets.containers.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+      <datalist id="dl-r">${facets.remarks.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
+    </div>
+    <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="save">${isNew ? "Add" : "Save"}</button></div>`, { narrow: true });
+  $("[name=title]", m.el).focus();
+  m.on("cancel", m.close);
+  m.on("save", async b => {
+    const body = {};
+    $$("input[name], select[name]", m.el).forEach(i => { body[i.name] = i.value; });
+    body.size_bytes = body.size_gb ? Math.round(parseFloat(body.size_gb) * 1e9) : null;
+    delete body.size_gb;
+    if (!body.title.trim()) return toast("A title is required", "err");
+    b.disabled = true;
+    try {
+      const fresh = isNew ? await api("/api/items", { method: "POST", body }) : await api(`/api/items/${it.id}`, { method: "PUT", body });
+      m.close();
+      toast(isNew ? "Added" : "Saved", "ok");
+      refreshAfterChange();
+      if (isNew) { route(); openItem(fresh.id); } else onDone(fresh);
+    } catch (e) { toast(e.message, "err"); b.disabled = false; }
+  });
+}
+
+/* ---------------------------------------------------------------- router */
+
+async function route() {
+  const { parts, params } = parseHash();
+  const name = parts[0] || "home";
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || (name === "drive" && a.dataset.route === "drives")));
+  renderSideDrives();
+  try {
+    if (name === "home") await renderHome();
+    else if (name === "library") await renderLibrary(view, params);
+    else if (name === "drives") await renderDrives();
+    else if (name === "drive") await renderDrive(parts[1]);
+    else if (name === "collections") await renderCollections();
+    else if (name === "duplicates") await renderDuplicates();
+    else if (name === "scan") await renderScan(params);
+    else if (name === "settings") await renderSettings();
+    else view.innerHTML = `<div class="empty"><h2>Page not found</h2></div>`;
+  } catch (e) {
+    view.innerHTML = `<div class="empty"><h2>Something went wrong</h2><p>${esc(e.message)}</p></div>`;
+  }
+}
+
+const search = $("#globalSearch");
+search.addEventListener("input", debounce(() => {
+  const { parts, params } = parseHash();
+  const p = parts[0] === "library" ? new URLSearchParams(params) : new URLSearchParams();
+  const q = search.value.trim();
+  q ? p.set("q", q) : p.delete("q");
+  const hash = `#/library${[...p].length ? `?${p}` : ""}`;
+  if (parts[0] === "library") history.replaceState(null, "", hash), route();
+  else location.hash = hash;
+}, 250));
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
+    e.preventDefault();
+    search.focus();
+    search.select();
+  }
+});
+$("#addBtn").onclick = () => openEdit(null);
+
+window.addEventListener("hashchange", route);
+loadDrives().then(route);

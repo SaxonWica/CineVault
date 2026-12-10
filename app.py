@@ -1,0 +1,866 @@
+"""CineVault: a catalogue of the movies, series and shorts on your hard drives.
+
+Run:  python app.py   then open http://127.0.0.1:5000
+"""
+import io
+import os
+from datetime import datetime
+
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+
+import db
+import metadata
+import scanner
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+
+ITEM_FIELDS = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "audio",
+               "subtitle", "collection", "note", "drive", "action_plan", "season", "episodes"]
+KINDS = ["movie", "series", "short", "documentary", "music", "other"]
+
+SORTS = {
+    "title": "i.title COLLATE NOCASE",
+    "year": "i.year",
+    "size": "i.size_bytes",
+    "drive": "i.drive COLLATE NOCASE, i.title COLLATE NOCASE",
+    "imdb": "t.imdb_rating",
+    "rt": "t.rt_rating",
+    "added": "i.id",
+    # extra columns sortable from the table view
+    "kind": "i.kind, i.title COLLATE NOCASE",
+    "quality": "i.quality, i.title COLLATE NOCASE",
+    "container": "i.container COLLATE NOCASE, i.title COLLATE NOCASE",
+    "remark": "i.remark COLLATE NOCASE, i.title COLLATE NOCASE",
+    "subtitle": "i.subtitle COLLATE NOCASE, i.title COLLATE NOCASE",
+    "collection": "i.collection COLLATE NOCASE, i.title COLLATE NOCASE",
+    "action_plan": "i.action_plan COLLATE NOCASE, i.title COLLATE NOCASE",
+}
+
+# Columns returned in list views.
+LIST_COLS = """
+    i.id, i.title, i.year, i.kind, i.quality, i.container, i.remark, i.size_bytes, i.audio,
+    i.subtitle, i.collection, i.note, i.drive, i.action_plan, i.season, i.episodes,
+    i.imdb_id, i.meta_status, i.poster_file,
+    t.title AS imdb_title, t.genre, t.imdb_rating, t.rt_rating, t.metascore, t.runtime,
+    t.poster_url, t.poster_local, t.director
+"""
+
+
+def rows(cur):
+    return [dict(r) for r in cur]
+
+
+def poster_src(d):
+    if d.get("poster_file"):
+        return f"/posters/{d['poster_file']}"
+    if d.get("poster_local") and d.get("imdb_id"):
+        return f"/posters/{d['imdb_id']}.jpg"
+    return d.get("poster_url")
+
+
+def shape_item(d):
+    d["poster"] = poster_src(d)
+    d.pop("poster_url", None)
+    d.pop("poster_local", None)
+    d.pop("poster_file", None)
+    return d
+
+
+# ---------------------------------------------------------------- pages
+
+
+@app.route("/")
+def index():
+    return send_from_directory(app.static_folder, "index.html")
+
+
+@app.route("/logo.jpeg")
+def logo():
+    # logo.jpeg sits in the project folder, so it can be swapped without touching the code.
+    return send_from_directory(db.BASE_DIR, "logo.jpeg", max_age=60 * 60)
+
+
+@app.route("/posters/<path:name>")
+def poster(name):
+    return send_from_directory(db.POSTER_DIR, name, max_age=0)
+
+
+# ---------------------------------------------------------------- stats & facets
+
+
+@app.get("/api/stats")
+def stats():
+    with db.connect() as conn:
+        totals = dict(conn.execute(
+            "SELECT COUNT(*) AS items, COALESCE(SUM(size_bytes),0) AS bytes, "
+            "COUNT(DISTINCT drive) AS drives, "
+            "SUM(meta_status='matched') AS matched, SUM(meta_status='pending') AS pending, "
+            "SUM(meta_status='not_found') AS not_found, SUM(meta_status='ignored') AS ignored "
+            "FROM items").fetchone())
+        totals["by_kind"] = rows(conn.execute(
+            "SELECT kind, COUNT(*) AS n FROM items GROUP BY kind ORDER BY n DESC"))
+        totals["by_quality"] = rows(conn.execute(
+            "SELECT COALESCE(quality,'?') AS quality, COUNT(*) AS n FROM items GROUP BY quality ORDER BY n DESC"))
+        totals["top_rated"] = [shape_item(d) for d in rows(conn.execute(
+            f"SELECT {LIST_COLS} FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
+            "WHERE t.imdb_rating IS NOT NULL AND t.imdb_votes > 25000 "
+            "GROUP BY i.imdb_id ORDER BY t.imdb_rating DESC LIMIT 20"))]
+        totals["recent"] = [shape_item(d) for d in rows(conn.execute(
+            f"SELECT {LIST_COLS} FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id "
+            "ORDER BY i.id DESC LIMIT 20"))]
+        totals["missing_posters"] = len(metadata.missing_posters(conn))
+        totals["suspect"] = conn.execute(
+            "SELECT COUNT(*) FROM items i JOIN titles t ON t.imdb_id = i.imdb_id WHERE "
+            + metadata.suspicious_sql()).fetchone()[0]
+        totals["action_plans"] = conn.execute(
+            "SELECT COUNT(*) FROM items WHERE action_plan IS NOT NULL").fetchone()[0]
+    return jsonify(totals)
+
+
+@app.get("/api/facets")
+def facets():
+    with db.connect() as conn:
+        def distinct(col):
+            return [r[0] for r in conn.execute(
+                f"SELECT DISTINCT {col} FROM items WHERE {col} IS NOT NULL ORDER BY {col} COLLATE NOCASE")]
+        genres = set()
+        for (g,) in conn.execute(
+                "SELECT DISTINCT t.genre FROM titles t JOIN items i ON i.imdb_id = t.imdb_id WHERE t.genre IS NOT NULL"):
+            genres.update(x.strip() for x in g.split(",") if x.strip())
+        return jsonify({
+            "drives": [r[0] for r in conn.execute("SELECT label FROM drives ORDER BY label")],
+            "kinds": KINDS,
+            "qualities": distinct("quality"),
+            "containers": distinct("container"),
+            "remarks": distinct("remark"),
+            "collections": distinct("collection"),
+            "subtitles": distinct("subtitle"),
+            "genres": sorted(genres),
+        })
+
+
+# ---------------------------------------------------------------- drives
+
+
+def drive_rows(conn, label=None):
+    sql = (
+        "SELECT d.label, d.capacity_bytes, d.notes, d.brand, d.model, d.serial, d.purchased, "
+        "d.status, d.location, COUNT(i.id) AS items, "
+        "COALESCE(SUM(i.size_bytes),0) AS used_bytes, "
+        "SUM(i.kind='movie') AS movies, SUM(i.kind='series') AS series, SUM(i.kind='short') AS shorts, "
+        "SUM(i.kind='documentary') AS documentaries, SUM(i.kind IN ('music','other')) AS others, "
+        "SUM(i.action_plan IS NOT NULL) AS action_plans, "
+        "COUNT(DISTINCT i.collection) AS collections "
+        "FROM drives d LEFT JOIN items i ON i.drive = d.label "
+    )
+    params = []
+    if label:
+        sql += "WHERE d.label = ? "
+        params.append(label)
+    sql += "GROUP BY d.label"
+    out = rows(conn.execute(sql, params))
+    # Natural order: 1.5TB-A, 2TB-A ... 4TB-F
+    out.sort(key=lambda d: (db.capacity_from_label(d["label"]) or 0, d["label"]))
+    return out
+
+
+@app.get("/api/drives")
+def list_drives():
+    with db.connect() as conn:
+        return jsonify(drive_rows(conn))
+
+
+@app.get("/api/drives/<label>")
+def get_drive(label):
+    with db.connect() as conn:
+        found = drive_rows(conn, label)
+        if not found:
+            abort(404)
+        d = found[0]
+        d["by_collection"] = rows(conn.execute(
+            "SELECT collection, COUNT(*) AS n, SUM(size_bytes) AS bytes FROM items "
+            "WHERE drive = ? AND collection IS NOT NULL GROUP BY collection ORDER BY collection COLLATE NOCASE",
+            (label,)))
+        d["by_quality"] = rows(conn.execute(
+            "SELECT COALESCE(quality,'?') AS quality, COUNT(*) AS n FROM items WHERE drive = ? "
+            "GROUP BY quality ORDER BY n DESC", (label,)))
+        return jsonify(d)
+
+
+@app.post("/api/drives")
+def create_drive():
+    data = request.get_json(force=True)
+    label = (data.get("label") or "").strip()
+    if not label:
+        abort(400, "label is required")
+    with db.connect() as conn:
+        db.ensure_drive(conn, label)
+        _update_drive(conn, label, data)
+        return jsonify(drive_rows(conn, label)[0]), 201
+
+
+@app.put("/api/drives/<label>")
+def update_drive(label):
+    data = request.get_json(force=True)
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM drives WHERE label = ?", (label,)).fetchone():
+            abort(404)
+        _update_drive(conn, label, data)
+        new_label = (data.get("new_label") or "").strip()
+        if new_label and new_label != label:
+            if conn.execute("SELECT 1 FROM drives WHERE label = ?", (new_label,)).fetchone():
+                abort(409, f"A drive named {new_label} already exists")
+            conn.execute("UPDATE drives SET label = ? WHERE label = ?", (new_label, label))
+            conn.execute("UPDATE items SET drive = ? WHERE drive = ?", (new_label, label))
+            conn.execute("UPDATE items SET action_plan = ? WHERE action_plan = ?",
+                         (f"Move to {new_label}", f"Move to {label}"))
+            label = new_label
+        return jsonify(drive_rows(conn, label)[0])
+
+
+def _update_drive(conn, label, data):
+    if "capacity_bytes" in data:
+        cap = data["capacity_bytes"]
+        try:
+            cap = int(float(cap)) if cap not in (None, "") else None
+        except (TypeError, ValueError):
+            abort(400, "capacity_bytes must be a number")
+        conn.execute("UPDATE drives SET capacity_bytes = ? WHERE label = ?", (cap, label))
+    for field in db.DRIVE_TEXT_FIELDS:
+        if field in data:
+            v = (str(data[field]).strip() if data[field] is not None else "") or None
+            conn.execute(f"UPDATE drives SET {field} = ? WHERE label = ?", (v, label))
+    if "status" in data:
+        if data["status"] not in db.DRIVE_STATUSES:
+            abort(400, f"status must be one of {', '.join(db.DRIVE_STATUSES)}")
+        conn.execute("UPDATE drives SET status = ? WHERE label = ?", (data["status"], label))
+
+
+def _move_contents(conn, source, target):
+    """Move every item from one drive to another. Returns the number moved."""
+    target = (target or "").strip()
+    if not target:
+        abort(400, "target drive is required")
+    if target == source:
+        abort(400, "Choose a different drive to move to")
+    db.ensure_drive(conn, target)
+    cur = conn.execute(
+        "UPDATE items SET drive = ?, updated_at = datetime('now'), "
+        "action_plan = CASE WHEN action_plan = 'Move to ' || ? THEN NULL ELSE action_plan END "
+        "WHERE drive = ?", (target, target, source))
+    return cur.rowcount
+
+
+@app.post("/api/drives/<label>/move")
+def move_drive_contents(label):
+    """Move everything on a drive to another one, e.g. after copying an old drive to a new one."""
+    data = request.get_json(force=True)
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM drives WHERE label = ?", (label,)).fetchone():
+            abort(404)
+        moved = _move_contents(conn, label, data.get("target"))
+        if data.get("retire"):
+            conn.execute("UPDATE drives SET status = 'retired' WHERE label = ?", (label,))
+    return jsonify({"moved": moved})
+
+
+@app.delete("/api/drives/<label>")
+def delete_drive(label):
+    """Delete a drive. With ?move_to=X its items move to X; otherwise it must be empty."""
+    move_to = request.args.get("move_to")
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM drives WHERE label = ?", (label,)).fetchone():
+            abort(404)
+        if move_to:
+            _move_contents(conn, label, move_to)
+        n = conn.execute("SELECT COUNT(*) FROM items WHERE drive = ?", (label,)).fetchone()[0]
+        if n:
+            abort(409, f"{label} still holds {n} items. Move them to another drive first.")
+        conn.execute("DELETE FROM drives WHERE label = ?", (label,))
+    return "", 204
+
+
+# ---------------------------------------------------------------- collections & duplicates
+
+
+@app.get("/api/collections")
+def collections():
+    with db.connect() as conn:
+        out = rows(conn.execute(
+            "SELECT i.collection, COUNT(*) AS n, SUM(i.size_bytes) AS bytes, "
+            "GROUP_CONCAT(DISTINCT i.drive) AS drives, "
+            "(SELECT CASE WHEN t.poster_local THEN '/posters/' || t.imdb_id || '.jpg' ELSE t.poster_url END "
+            "   FROM items i2 JOIN titles t ON t.imdb_id = i2.imdb_id "
+            "   WHERE i2.collection = i.collection AND t.poster_url IS NOT NULL "
+            "   ORDER BY i2.year LIMIT 1) AS poster "
+            "FROM items i WHERE i.collection IS NOT NULL "
+            "GROUP BY i.collection ORDER BY i.collection COLLATE NOCASE"))
+        for c in out:
+            c["drives"] = sorted(set((c["drives"] or "").split(","))) if c["drives"] else []
+        return jsonify(out)
+
+
+# Copies of a different version are not duplicates: a 3D copy (remark 3D-HALFSBS, 3D-OVERUNDER...),
+# an UltraHD copy (quality 2160p) and a TrueHD copy (remark TrueHD / TrueHD Atmos) are each kept
+# apart from the regular copy. Two copies of the same version (e.g. 1080p and 720p regular) still show up.
+EDITION_SQL = ("CASE WHEN UPPER(COALESCE(i.remark,'')) LIKE '3D%' THEN '3D' "
+               "WHEN i.quality = '2160p' THEN 'UHD' "
+               "WHEN UPPER(COALESCE(i.remark,'')) LIKE 'TRUEHD%' THEN 'TrueHD' ELSE '' END")
+GKEY = f"COALESCE(i.imdb_id, norm(i.title) || '|' || COALESCE(i.year,'')) || '|' || {EDITION_SQL}"
+
+
+@app.get("/api/duplicates")
+def duplicates():
+    """Titles you own more than one copy of (same IMDb id, or same title + year, same version)."""
+    with db.connect() as conn:
+        groups = rows(conn.execute(
+            f"SELECT {GKEY} AS gkey, {EDITION_SQL} AS edition, "
+            "COUNT(*) AS n, MIN(i.title) AS title, MIN(i.year) AS year, "
+            "SUM(i.size_bytes) AS bytes "
+            "FROM items i GROUP BY gkey HAVING COUNT(*) > 1 ORDER BY title COLLATE NOCASE"))
+        keys = {g["gkey"]: g for g in groups}
+        for g in groups:
+            g["copies"] = []
+        for d in rows(conn.execute(
+                f"SELECT {LIST_COLS}, {GKEY} AS gkey "
+                "FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id")):
+            if d["gkey"] in keys:
+                keys[d["gkey"]]["copies"].append(shape_item(d))
+        return jsonify(groups)
+
+
+# ---------------------------------------------------------------- items
+
+
+def build_filters(args):
+    where, params = [], []
+    q = args.get("q", "").strip()
+    if q:
+        for tok in db.norm(q).split():
+            where.append(
+                "norm(i.title || ' ' || COALESCE(i.collection,'') || ' ' || COALESCE(i.note,'') || ' ' || "
+                "COALESCE(t.title,'') || ' ' || COALESCE(t.director,'') || ' ' || COALESCE(t.actors,'') || ' ' || "
+                "COALESCE(i.year,'')) LIKE ?")
+            params.append(f"%{tok}%")
+    for arg, col in [("drive", "i.drive"), ("kind", "i.kind"), ("quality", "i.quality"),
+                     ("container", "i.container"), ("collection", "i.collection"),
+                     ("meta", "i.meta_status"), ("subtitle", "i.subtitle")]:
+        v = args.get(arg)
+        if arg == "meta" and v == "suspect":
+            where.append(metadata.suspicious_sql())
+            continue
+        if v:
+            if v == "__none__":
+                where.append(f"{col} IS NULL")
+            else:
+                where.append(f"{col} = ?")
+                params.append(v)
+    remark = args.get("remark")
+    if remark == "3D":
+        where.append("i.remark LIKE '3D%'")
+    elif remark:
+        where.append("i.remark = ?")
+        params.append(remark)
+    if args.get("genre"):
+        where.append("(',' || REPLACE(t.genre, ', ', ',') || ',') LIKE ?")
+        params.append(f"%,{args['genre']},%")
+    if args.get("min_imdb"):
+        where.append("t.imdb_rating >= ?")
+        params.append(float(args["min_imdb"]))
+    if args.get("min_rt"):
+        where.append("t.rt_rating >= ?")
+        params.append(int(args["min_rt"]))
+    if args.get("decade"):
+        d = int(args["decade"])
+        where.append("i.year BETWEEN ? AND ?")
+        params += [d, d + 9]
+    if args.get("has_action") == "1":
+        where.append("i.action_plan IS NOT NULL")
+    return (" WHERE " + " AND ".join(where)) if where else "", params
+
+
+@app.get("/api/items")
+def list_items():
+    args = request.args
+    where, params = build_filters(args)
+    sort = SORTS.get(args.get("sort", "title"), SORTS["title"])
+    order = "DESC" if args.get("order") == "desc" else "ASC"
+    nulls_last = sort.split(" ")[0].rstrip(",")
+    order_sql = f"{nulls_last} IS NULL, " + ", ".join(f"{p.strip()} {order}" for p in sort.split(","))
+    page = max(int(args.get("page", 1)), 1)
+    per_page = min(max(int(args.get("per_page", 60)), 1), 500)
+    with db.connect() as conn:
+        base = f"FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id{where}"
+        total, total_bytes = conn.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(i.size_bytes),0) {base}", params).fetchone()
+        items = [shape_item(d) for d in rows(conn.execute(
+            f"SELECT {LIST_COLS}, "
+            "(SELECT COUNT(*) FROM items c WHERE c.id != i.id AND "
+            " ((i.imdb_id IS NOT NULL AND c.imdb_id = i.imdb_id) OR "
+            "  (c.title = i.title COLLATE NOCASE AND c.year IS i.year))) AS other_copies "
+            f"{base} ORDER BY {order_sql}, i.id LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page]))]
+    return jsonify({"total": total, "total_bytes": total_bytes, "page": page,
+                    "per_page": per_page, "items": items})
+
+
+def load_item(conn, item_id):
+    r = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not r:
+        abort(404)
+    item = dict(r)
+    item["meta"] = None
+    if item["imdb_id"]:
+        t = conn.execute("SELECT * FROM titles WHERE imdb_id = ?", (item["imdb_id"],)).fetchone()
+        if t:
+            meta = dict(t)
+            meta.pop("raw_json", None)
+            meta["poster"] = poster_src(meta)
+            item["meta"] = meta
+    item["poster"] = poster_src(item) if item["poster_file"] else (item["meta"] or {}).get("poster")
+    item["copies"] = rows(conn.execute(
+        "SELECT id, title, year, drive, quality, container, remark, size_bytes, collection FROM items "
+        "WHERE id != ? AND ((? IS NOT NULL AND imdb_id = ?) OR (norm(title) = ? AND year IS ?)) "
+        "ORDER BY drive",
+        (item_id, item["imdb_id"], item["imdb_id"], db.norm(item["title"]), item["year"])))
+    return item
+
+
+@app.get("/api/items/<int:item_id>")
+def get_item(item_id):
+    with db.connect() as conn:
+        return jsonify(load_item(conn, item_id))
+
+
+def clean_payload(data):
+    out = {}
+    for f in ITEM_FIELDS:
+        if f in data:
+            v = data[f]
+            if isinstance(v, str):
+                v = v.strip() or None
+            if f in ("year", "size_bytes") and v is not None:
+                try:
+                    v = int(float(v))
+                except (TypeError, ValueError):
+                    abort(400, f"{f} must be a number")
+            if f == "kind" and v not in KINDS:
+                abort(400, f"kind must be one of {', '.join(KINDS)}")
+            out[f] = v
+    return out
+
+
+@app.post("/api/items")
+def create_item():
+    data = clean_payload(request.get_json(force=True))
+    if not data.get("title"):
+        abort(400, "title is required")
+    data.setdefault("kind", "movie")
+    data["source"] = "app"
+    with db.connect() as conn:
+        db.ensure_drive(conn, data.get("drive"))
+        cols = list(data)
+        cur = conn.execute(f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
+                           [data[c] for c in cols])
+        return jsonify(load_item(conn, cur.lastrowid)), 201
+
+
+@app.put("/api/items/<int:item_id>")
+def update_item(item_id):
+    data = clean_payload(request.get_json(force=True))
+    if "title" in data and not data["title"]:
+        abort(400, "title is required")
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
+            abort(404)
+        db.ensure_drive(conn, data.get("drive"))
+        if data:
+            conn.execute(
+                f"UPDATE items SET {', '.join(f'{c} = ?' for c in data)}, updated_at = datetime('now') WHERE id = ?",
+                list(data.values()) + [item_id])
+        return jsonify(load_item(conn, item_id))
+
+
+def delete_items(conn, ids):
+    """Remove catalogue entries (the files on the drives are not touched) and their own custom posters."""
+    marks = ",".join("?" * len(ids))
+    for r in conn.execute(f"SELECT poster_file FROM items WHERE id IN ({marks}) AND poster_file IS NOT NULL", ids):
+        try:
+            os.remove(os.path.join(db.POSTER_DIR, r["poster_file"]))
+        except OSError:
+            pass
+    return conn.execute(f"DELETE FROM items WHERE id IN ({marks})", ids).rowcount
+
+
+@app.delete("/api/items/<int:item_id>")
+def delete_item(item_id):
+    with db.connect() as conn:
+        delete_items(conn, [item_id])
+    return "", 204
+
+
+@app.post("/api/items/bulk_delete")
+def bulk_delete():
+    """Delete several catalogue entries at once: {ids: [...]}."""
+    ids = [int(i) for i in (request.get_json(force=True) or {}).get("ids", [])]
+    if not ids:
+        abort(400, "ids are required")
+    with db.connect() as conn:
+        n = delete_items(conn, ids)
+    return jsonify({"deleted": n})
+
+
+@app.post("/api/items/bulk")
+def bulk_update():
+    """Move or retag several items at once: {ids: [...], set: {drive: '4TB-A'}}."""
+    data = request.get_json(force=True)
+    ids = [int(i) for i in data.get("ids", [])]
+    changes = clean_payload(data.get("set", {}))
+    if not ids or not changes:
+        abort(400, "ids and set are required")
+    with db.connect() as conn:
+        db.ensure_drive(conn, changes.get("drive"))
+        conn.execute(
+            f"UPDATE items SET {', '.join(f'{c} = ?' for c in changes)}, updated_at = datetime('now') "
+            f"WHERE id IN ({','.join('?' * len(ids))})", list(changes.values()) + ids)
+    return jsonify({"updated": len(ids)})
+
+
+# ---------------------------------------------------------------- folder scan
+
+
+def local_only():
+    """Folder browsing and scanning read this computer's disks, so only answer requests from this computer
+    (unless CINEVAULT_ALLOW_REMOTE_SCAN=1 is set, for a server you reach from another machine)."""
+    if os.environ.get("CINEVAULT_ALLOW_REMOTE_SCAN") == "1":
+        return
+    if request.remote_addr not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        abort(403, "Folder scanning is only available on the computer running CineVault.")
+
+
+@app.get("/api/fs")
+def fs_list():
+    local_only()
+    try:
+        return jsonify(scanner.list_folders(request.args.get("path", "")))
+    except ValueError as e:
+        abort(400, str(e))
+
+
+@app.post("/api/scan")
+def scan_folder():
+    """Detect titles in a folder. Nothing is recorded until /api/scan/import."""
+    local_only()
+    path = (request.get_json(force=True) or {}).get("path", "")
+    if not path.strip():
+        abort(400, "Choose a folder to scan")
+    try:
+        path, entries = scanner.scan(path)
+    except ValueError as e:
+        abort(400, str(e))
+    label = scanner.volume_label(path)
+    with db.connect() as conn:
+        scanner.mark_existing(conn, entries)
+        drives = {r["label"].lower(): r["label"] for r in conn.execute("SELECT label FROM drives")}
+    return jsonify({"path": path, "volume_label": label,
+                    "suggested_drive": drives.get((label or "").lower()),
+                    "entries": entries, "total_bytes": sum(e["size_bytes"] for e in entries)})
+
+
+@app.post("/api/scan/import")
+def scan_import():
+    """Record confirmed scan entries on a drive: {drive, entries: [{title, year, kind, ...}]}."""
+    data = request.get_json(force=True) or {}
+    drive = (data.get("drive") or "").strip()
+    if not drive:
+        abort(400, "Choose the drive to record these titles on")
+    entries = data.get("entries") or []
+    if not entries:
+        abort(400, "Nothing selected")
+    fields = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "subtitle",
+              "collection", "note", "season", "episodes"]
+    rows_in = []
+    for e in entries:
+        item = clean_payload({k: e.get(k) for k in fields if k in e})
+        if not item.get("title"):
+            abort(400, "Every selected row needs a title")
+        item.setdefault("kind", "movie")
+        rows_in.append(item)
+    with db.connect() as conn:
+        db.ensure_drive(conn, drive)
+        for item in rows_in:
+            cols = list(item) + ["drive", "source", "meta_status"]
+            conn.execute(f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
+                         list(item.values()) + [drive, "scan", "pending"])
+    return jsonify({"added": len(rows_in), "drive": drive})
+
+
+# ---------------------------------------------------------------- metadata
+
+
+def omdb_errors(fn):
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapper(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except metadata.OmdbError as e:
+            return jsonify({"error": str(e)}), 502
+    return wrapper
+
+
+@app.get("/api/omdb/search")
+@omdb_errors
+def omdb_search():
+    with db.connect() as conn:
+        key = metadata.api_key(conn)
+    year = request.args.get("year") or None
+    results = metadata.search(key, request.args.get("q", ""), year, request.args.get("type") or None)
+    if not results and year:  # retry without the year
+        results = metadata.search(key, request.args.get("q", ""), None, request.args.get("type") or None)
+    return jsonify(results)
+
+
+@app.post("/api/items/<int:item_id>/fetch")
+@omdb_errors
+def fetch_item(item_id):
+    with db.connect() as conn:
+        imdb_id = metadata.fetch_for_item(conn, item_id)
+        item = load_item(conn, item_id)
+    if not imdb_id:
+        return jsonify({"error": "No match found on IMDb. Try Find match to search by another title.",
+                        "item": item}), 404
+    return jsonify(item)
+
+
+@app.post("/api/items/<int:item_id>/match")
+@omdb_errors
+def match_item(item_id):
+    data = request.get_json(force=True)
+    imdb_id = (data.get("imdb_id") or "").strip()
+    if not imdb_id:
+        abort(400, "imdb_id is required")
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
+            abort(404)
+        metadata.refresh_title(conn, imdb_id)
+        metadata.link_item(conn, item_id, imdb_id, data.get("apply_to_copies", True), source="manual")
+        return jsonify(load_item(conn, item_id))
+
+
+@app.post("/api/items/<int:item_id>/refresh")
+@omdb_errors
+def refresh_item(item_id):
+    with db.connect() as conn:
+        item = load_item(conn, item_id)
+        if not item["imdb_id"]:
+            abort(400, "This item has no IMDb match yet")
+        metadata.refresh_title(conn, item["imdb_id"])
+        return jsonify(load_item(conn, item_id))
+
+
+@app.post("/api/items/<int:item_id>/meta_status")
+def set_meta_status(item_id):
+    status = request.get_json(force=True).get("status")
+    if status not in ("pending", "ignored"):
+        abort(400, "status must be pending or ignored")
+    with db.connect() as conn:
+        conn.execute("UPDATE items SET meta_status = ?, imdb_id = NULL WHERE id = ?", (status, item_id))
+        return jsonify(load_item(conn, item_id))
+
+
+# ---------------------------------------------------------------- posters
+
+MAX_POSTER_BYTES = 15 * 1024 * 1024
+
+
+@app.post("/api/items/<int:item_id>/poster")
+def set_poster(item_id):
+    """Set a poster from an uploaded file (multipart 'file') or an image URL ({url})."""
+    with db.connect() as conn:
+        item = conn.execute("SELECT id, imdb_id, poster_file FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not item:
+            abort(404)
+        # Matched titles share one poster across copies; unmatched items get their own.
+        name = item["imdb_id"] or f"item-{item_id}"
+        upload = request.files.get("file")
+        if upload:
+            data = upload.read(MAX_POSTER_BYTES + 1)
+            if len(data) > MAX_POSTER_BYTES:
+                abort(400, "The image is larger than 15 MB")
+            if not (upload.mimetype or "").startswith("image/"):
+                abort(400, "Choose an image file (JPG, PNG or WebP)")
+            metadata.save_image_bytes(data, name)
+            source = "upload"
+        else:
+            url = ((request.get_json(silent=True) or {}).get("url") or "").strip()
+            if not url.lower().startswith(("http://", "https://")):
+                abort(400, "Give an image link starting with http:// or https://")
+            if not metadata.download_image(url, name):
+                abort(400, "Could not download an image from that link")
+            source = url
+        if item["imdb_id"]:
+            conn.execute("UPDATE titles SET poster_url = ?, poster_local = 1 WHERE imdb_id = ?",
+                         (source, item["imdb_id"]))
+            conn.execute("UPDATE items SET poster_file = NULL WHERE id = ?", (item_id,))
+        else:
+            conn.execute("UPDATE items SET poster_file = ? WHERE id = ?", (f"{name}.jpg", item_id))
+        return jsonify(load_item(conn, item_id))
+
+
+@app.delete("/api/items/<int:item_id>/poster")
+@omdb_errors
+def reset_poster(item_id):
+    """Remove a custom poster. For a matched title, download the official poster again."""
+    with db.connect() as conn:
+        item = conn.execute("SELECT imdb_id, poster_file FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not item:
+            abort(404)
+        if item["poster_file"]:
+            path = os.path.join(db.POSTER_DIR, item["poster_file"])
+            if os.path.exists(path):
+                os.remove(path)
+            conn.execute("UPDATE items SET poster_file = NULL WHERE id = ?", (item_id,))
+        elif item["imdb_id"]:
+            path = metadata.poster_path(item["imdb_id"])
+            if os.path.exists(path):
+                os.remove(path)
+            conn.execute("UPDATE titles SET poster_local = 0 WHERE imdb_id = ?", (item["imdb_id"],))
+            metadata.refresh_title(conn, item["imdb_id"])
+        return jsonify(load_item(conn, item_id))
+
+
+@app.post("/api/metadata/recheck")
+def recheck_suspicious():
+    """Send doubtful automatic matches back through the (stricter) matcher."""
+    with db.connect() as conn:
+        if not metadata.api_key(conn):
+            return jsonify({"error": "No OMDb API key set. Add one in Settings."}), 400
+        if metadata.bulk.status()["running"]:
+            return jsonify({"error": "Another job is running. Wait for it to finish."}), 409
+        ids = [r[0] for r in conn.execute(
+            "SELECT i.id FROM items i JOIN titles t ON t.imdb_id = i.imdb_id WHERE " + metadata.suspicious_sql())]
+        if ids:
+            conn.execute(
+                f"UPDATE items SET imdb_id = NULL, meta_status = 'pending', match_source = NULL "
+                f"WHERE id IN ({','.join('?' * len(ids))})", ids)
+    if ids:
+        metadata.bulk.start(only_ids=ids)
+    return jsonify({"reset": len(ids), **metadata.bulk.status()})
+
+
+@app.post("/api/posters/missing")
+def posters_missing_start():
+    started = metadata.bulk.start_posters()
+    return jsonify({"started": started, **metadata.bulk.status()})
+
+
+@app.get("/api/metadata/bulk")
+def bulk_status():
+    return jsonify(metadata.bulk.status())
+
+
+@app.post("/api/metadata/bulk")
+def bulk_start():
+    data = request.get_json(silent=True) or {}
+    with db.connect() as conn:
+        if not metadata.api_key(conn):
+            return jsonify({"error": "No OMDb API key set. Add one in Settings."}), 400
+    started = metadata.bulk.start(drive=data.get("drive") or None,
+                                  retry_not_found=bool(data.get("retry_not_found")))
+    return jsonify({"started": started, **metadata.bulk.status()})
+
+
+@app.delete("/api/metadata/bulk")
+def bulk_stop():
+    metadata.bulk.stop()
+    return jsonify(metadata.bulk.status())
+
+
+# ---------------------------------------------------------------- settings & export
+
+
+@app.get("/api/settings")
+def get_settings():
+    with db.connect() as conn:
+        key = db.get_setting(conn, "omdb_api_key") or ""
+        tkey = db.get_setting(conn, "tmdb_api_key") or ""
+    return jsonify({
+        "tmdb_api_key_set": bool(tkey or os.environ.get("TMDB_API_KEY")),
+        "tmdb_api_key_hint": (tkey[:2] + "…" + tkey[-2:]) if len(tkey) > 4 else "",
+        "tmdb_from_env": bool(os.environ.get("TMDB_API_KEY")),
+        "omdb_api_key_set": bool(key or os.environ.get("OMDB_API_KEY")),
+        "omdb_api_key_hint": (key[:2] + "…" + key[-2:]) if len(key) > 4 else "",
+        "omdb_from_env": bool(os.environ.get("OMDB_API_KEY")),
+    })
+
+
+@app.put("/api/settings")
+@omdb_errors
+def put_settings():
+    data = request.get_json(force=True)
+    if "omdb_api_key" in data:
+        key = (data.get("omdb_api_key") or "").strip()
+        if key and not metadata.test_key(key):
+            return jsonify({"error": "OMDb did not accept that key"}), 400
+        with db.connect() as conn:
+            db.set_setting(conn, "omdb_api_key", key or None)
+    if "tmdb_api_key" in data:
+        key = (data.get("tmdb_api_key") or "").strip()
+        if key and not metadata.test_tmdb_key(key):
+            return jsonify({"error": "TMDB did not accept that key"}), 400
+        with db.connect() as conn:
+            db.set_setting(conn, "tmdb_api_key", key or None)
+    return get_settings()
+
+
+@app.get("/api/export.xlsx")
+def export_xlsx():
+    import openpyxl
+    from openpyxl.styles import Font
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "HDD"
+    headers = ["No", "Movie Title", "Year", "Kind", "Quality", "Type", "Remark", "Size", "Audio", "Subtitle",
+               "Collection", "Note", "Disc ID", "Action Plan", "IMDb ID", "IMDb Rating", "Rotten Tomatoes",
+               "Metascore", "Genre", "Director"]
+    ws.append(headers)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    with db.connect() as conn:
+        for n, r in enumerate(conn.execute(
+                "SELECT i.*, t.imdb_rating, t.rt_rating, t.metascore, t.genre, t.director "
+                "FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id "
+                "ORDER BY i.drive, i.title COLLATE NOCASE"), start=1):
+            ws.append([n, r["title"], r["year"], r["kind"], r["quality"], r["container"], r["remark"],
+                       r["size_bytes"], r["audio"], r["subtitle"], r["collection"], r["note"], r["drive"],
+                       r["action_plan"], r["imdb_id"], r["imdb_rating"],
+                       f"{r['rt_rating']}%" if r["rt_rating"] is not None else None,
+                       r["metascore"], r["genre"], r["director"]])
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    name = f"CineVault-{datetime.now():%Y%m%d}.xlsx"
+    return send_file(buf, as_attachment=True, download_name=name,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.errorhandler(400)
+@app.errorhandler(404)
+@app.errorhandler(409)
+def json_error(e):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": e.description}), e.code
+    return e
+
+
+db.init_db()
+
+if __name__ == "__main__":
+    host = os.environ.get("CINEVAULT_HOST", "127.0.0.1")
+    port = int(os.environ.get("CINEVAULT_PORT", "5000"))
+    print(f"CineVault running at http://{host}:{port}")
+    app.run(host=host, port=port, debug=False, threaded=True)
