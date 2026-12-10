@@ -85,6 +85,12 @@ def logo():
     return send_from_directory(db.BASE_DIR, "logo.jpeg", max_age=60 * 60)
 
 
+@app.route("/noposter.jpeg")
+def no_poster():
+    # Shown for titles without a poster; like the logo, it can be swapped in the project folder.
+    return send_from_directory(db.BASE_DIR, "noposter.jpeg", max_age=24 * 60 * 60)
+
+
 @app.route("/posters/<path:name>")
 def poster(name):
     return send_from_directory(db.POSTER_DIR, name, max_age=0)

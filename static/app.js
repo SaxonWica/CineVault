@@ -90,10 +90,8 @@ function go(path, params) {
 /* ---------------------------------------------------------------- poster card */
 
 function posterHtml(it, { tags = true, lazy = true } = {}) {
-  const title = it.imdb_title || it.title;
-  const h = hue(title);
-  const ph = `<div class="ph" style="background:linear-gradient(160deg,hsl(${h} 35% 26%),hsl(${(h + 40) % 360} 40% 12%))">
-      ${esc(it.title)}<small>${esc(it.year ?? "")}</small></div>`;
+  // no poster (or a dead link, which removes the <img>): the "no poster" picture underneath shows
+  const ph = `<div class="ph" role="img" aria-label="No poster for ${esc(it.title)}"></div>`;
   const img = it.poster ? `<img ${lazy ? 'loading="lazy"' : ""} src="${esc(it.poster)}" alt="" onerror="this.remove()">` : "";
   let extra = "";
   if (tags) {
@@ -505,7 +503,7 @@ const SORT_OPTIONS = [["title", "Title"], ["year", "Year"], ["imdb", "IMDb ratin
 const chip3d = r => r ? `<span class="chip ${r.startsWith("3D") ? "three-d" : ""}">${esc(r)}</span>` : "";
 const SHEET_COLS = [
   { f: "title", label: "Title", sort: "title", edit: "text", cls: "title-cell", show: it => `<div class="tc">
-      ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-open>` : `<span class="thumb" data-open></span>`}
+      ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-open onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<span class="thumb" data-open></span>`}
       <div><a href="#" class="open-link" data-open>${esc(it.title)}</a>
       ${it.season || it.episodes ? ` <span class="faint">${esc(seasonText(it))}</span>` : ""}
       ${it.other_copies ? ` <span class="chip" title="Copies elsewhere">×${it.other_copies + 1}</span>` : ""}</div></div>` },
@@ -1851,7 +1849,7 @@ function openMatch(it, onDone) {
       const list = await api(`/api/omdb/search?${q}`);
       res.innerHTML = list.length ? list.map(r => `
         <div class="match-row" data-imdb="${esc(r.imdb_id)}">
-          ${r.poster ? `<img src="${esc(r.poster)}" alt="">` : `<div class="noimg"></div>`}
+          ${r.poster ? `<img src="${esc(r.poster)}" alt="" onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<div class="noimg"></div>`}
           <div style="flex:1"><b>${esc(r.title)}</b><div class="muted">${esc(r.year)} · ${esc(r.type)} · ${esc(r.imdb_id)}</div></div>
           <span class="btn small">Use this</span></div>`).join("")
         : `<div class="empty" style="padding:30px">No results. Try a shorter title, or remove the year.</div>`;
