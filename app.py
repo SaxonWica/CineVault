@@ -221,6 +221,15 @@ def get_drive(label):
         return jsonify(d)
 
 
+@app.get("/api/drives/mounted")
+def mounted_drives():
+    """Drives connected to the computer running CineVault now: {label: root}."""
+    with db.connect() as conn:
+        drives = [dict(r) for r in conn.execute(
+            "SELECT label, disk_id, last_root FROM drives WHERE media = 'hdd'")]
+    return jsonify(drivetag.mounted_drives(drives))
+
+
 @app.post("/api/drives")
 def create_drive():
     data = request.get_json(force=True)
@@ -902,7 +911,7 @@ def scan_folder():
             if rescan.lower() not in drives:
                 abort(404, f"Drive {rescan} not found")
             rescan = drives[rescan.lower()]
-            missing = scanner.match_drive(conn, rescan, entries)
+            missing = scanner.match_drive(conn, rescan, entries, scanned=path)
     system = os.environ.get("SystemDrive", "C:").rstrip("\\/").lower() + "\\"
     return jsonify({"path": path, "volume_label": label, "disk_root": root,
                     "disk_is_system": root.lower() == system,   # the Windows disk: not a movie drive, do not mark it

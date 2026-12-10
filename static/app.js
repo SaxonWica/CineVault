@@ -175,12 +175,29 @@ async function loadDrives() {
   return state.drives;
 }
 
+// Drives connected to the computer running CineVault ({label: root}), checked every 30 s while the page is open.
+state.mounted = {};
+async function loadMounted() {
+  try { state.mounted = await api("/api/drives/mounted"); } catch { return; }
+  markMounted();
+}
+function markMounted(root = document) {
+  $$("[data-drive]", root).forEach(el => {
+    const at = state.mounted[el.dataset.drive];
+    el.classList.toggle("mounted", !!at);
+    if (at) el.title = `Connected at ${at}`;
+    else if (el.title.startsWith("Connected at")) el.title = "";
+  });
+}
+setInterval(() => { if (!document.hidden) loadMounted(); }, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadMounted(); });
+
 function renderSideDrives() {
   const { parts } = parseHash();
   const active = parts[0] === "drive" ? parts[1] : null;
   const discs = state.drives.filter(d => d.media === "disc");
   $("#sideDrives").innerHTML = state.drives.filter(d => d.media !== "disc").map(d => `
-    <a href="#/drive/${encodeURIComponent(d.label)}" class="${d.label === active ? "active" : ""} ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" title="${esc(DRIVE_STATUS[d.status] || "")}">
+    <a href="#/drive/${encodeURIComponent(d.label)}" data-drive="${esc(d.label)}" class="${d.label === active ? "active" : ""} ${["retired", "failed"].includes(d.status) ? "inactive" : ""} ${state.mounted[d.label] ? "mounted" : ""}" title="${esc(state.mounted[d.label] ? `Connected at ${state.mounted[d.label]}` : DRIVE_STATUS[d.status] || "")}">
       <div class="row"><span>${esc(d.label)}</span><span class="faint num">${fmtInt(d.items)}</span></div>
       ${usageBar(d.used_bytes, d.capacity_bytes)}
     </a>`).join("") + (discs.length ? `
@@ -251,7 +268,8 @@ function driveCard(d) {
   const over = d.capacity_bytes && free < 0;
   const kinds = [["movies", "movies"], ["documentaries", "docs"], ["series", "series"], ["shorts", "shorts"], ["others", "other"]]
     .filter(([k]) => d[k]).map(([k, l]) => `<span class="chip"><b>${fmtInt(d[k])}</b> ${l}</span>`).join("");
-  return `<div class="drive-card ${["retired", "failed"].includes(d.status) ? "inactive" : ""}" data-drive="${esc(d.label)}">
+  const at = state.mounted[d.label];
+  return `<div class="drive-card ${["retired", "failed"].includes(d.status) ? "inactive" : ""} ${at ? "mounted" : ""}" data-drive="${esc(d.label)}" ${at ? `title="Connected at ${esc(at)}"` : ""}>
     <div class="top">
       <div class="drive-icon"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="17" cy="12" r="1.3"/><path d="M6 12h6"/></svg></div>
       <div style="flex:1;min-width:0"><div class="label">${esc(d.label)} ${statusChip(d.status)}</div>
@@ -265,6 +283,7 @@ function driveCard(d) {
 }
 
 function bindDriveCards(root) {
+  markMounted(root);
   $$(".drive-card", root).forEach(el => el.addEventListener("click", () => go(`drive/${encodeURIComponent(el.dataset.drive)}`)));
 }
 
@@ -1776,7 +1795,7 @@ async function renderScan(params) {
       if (r.rescan_drive) {
         byDrive[r.rescan_drive] = r.path;
         localStorage.setItem("cv.scanPathByDrive", JSON.stringify(byDrive));
-        r.removeIds = new Set((r.missing || []).map(m => m.id));
+        r.removeIds = new Set((r.missing || []).filter(m => !m.unknown_place).map(m => m.id));
       }
       lastScan = r;
       if (!r.entries.length) {   // never offer to wipe a drive because a folder was empty or unreachable
@@ -1850,11 +1869,14 @@ function renderScanConfirm(scan, drives, facets) {
       <div class="row" style="justify-content:space-between"><h2>No longer on ${esc(scan.drive)} (${missing.length})</h2>
         <div class="inline"><button class="btn small" data-rm="all">Remove all</button><button class="btn small" data-rm="none">Keep all</button></div></div>
       <p class="faint">These are recorded on ${esc(scan.drive)} but were not found in this scan. Ticked ones are removed from the catalogue
-        (nothing on disk is touched). Untick any that are still there, for example in a folder you did not scan, or that you moved and will record elsewhere.</p>
+        (nothing on disk is touched). Untick any that are still there, for example in a folder you did not scan, or that you moved and will record elsewhere.
+        Titles found earlier in another folder of the disk are not listed.</p>
+      ${missing.some(m => m.unknown_place) ? `<p class="faint"><span class="chip">Folder unknown</span> titles were recorded before CineVault kept folder paths, so
+        they may be in a folder you did not scan: they are kept unless you tick them. Rescanning the whole disk once records every path.</p>` : ""}
       <div class="table-wrap"><table><thead><tr><th></th><th>Title</th><th>Year</th><th>Season</th><th>Size</th><th>Info</th></tr></thead>
         <tbody>${missing.map(m => `<tr data-mid="${m.id}">
           <td><input type="checkbox" data-rm-row ${scan.removeIds.has(m.id) ? "checked" : ""}></td>
-          <td>${esc(m.title)}${m.action_plan ? ` <span class="chip warn">${esc(m.action_plan)}</span>` : ""}</td>
+          <td>${esc(m.title)}${m.action_plan ? ` <span class="chip warn">${esc(m.action_plan)}</span>` : ""}${m.unknown_place ? ` <span class="chip" title="Recorded before folder paths were kept: it may be in a folder you did not scan">Folder unknown</span>` : ""}</td>
           <td class="num">${esc(m.year ?? "")}</td><td>${esc(seasonText(m))}</td>
           <td class="num">${fmtBytes(m.size_bytes)}</td>
           <td>${m.imdb_id ? `<span class="chip" title="Its IMDb info and poster go with it">IMDb matched</span>` : ""}${m.collection ? ` <span class="faint">${esc(m.collection)}</span>` : ""}</td>
@@ -1946,7 +1968,7 @@ function renderScanConfirm(scan, drives, facets) {
       refresh();
     });
     $$("[data-rm]", mp).forEach(b => b.onclick = () => {
-      scan.removeIds = new Set(b.dataset.rm === "all" ? missing.map(m => m.id) : []);
+      scan.removeIds = new Set(b.dataset.rm === "all" ? missing.filter(m => !m.unknown_place).map(m => m.id) : []);
       $$("[data-rm-row]", mp).forEach(c => c.checked = b.dataset.rm === "all");
       refresh();
     });
@@ -2895,3 +2917,4 @@ $("#addBtn").onclick = () => openEdit(null);
 
 window.addEventListener("hashchange", route);
 loadDrives().then(route);
+loadMounted();

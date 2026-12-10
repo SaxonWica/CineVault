@@ -110,7 +110,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
-  the drive's unmatched items as `missing`. `/api/scan/import` updates entries with `match_id` in place (file
+  the drive's unmatched items as `missing`. Rescanning a folder inside the disk (`scanned`, compared without the
+  drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
+  come back as `unknown_place` (kept unless ticked). `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
 
 - Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):
@@ -128,6 +130,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `/location`) finds where the drive is mounted now (tag on the last root or any letter, else the volume name, else
   the old path), joins `scan_path` without its root, and opens Explorer. Only for a browser on the server itself
   (`request_from_this_computer`, also its own LAN addresses); the item JSON has `can_open`.
+  `/api/drives/mounted` (`drivetag.mounted_drives`, cached 10 s; shares that do not answer are skipped for 2 min)
+  lists connected drives; the sidebar, Drives cards and Manage rows get a green `mounted` look (checked every 30 s).
 - Extra tools → Subtitle check (`#/tools/subtitles`, `/api/tools/subtitles/check`, `local_only`, read-only): runs
   `scanner.scan` on a folder and, per title, reads the subtitle tracks of MKV files (a small EBML reader: SeekHead
   -> Tracks; a missing Language means `eng`, as the Matroska spec says) and MP4/MOV files (moov -> trak -> mdhd/hdlr;

@@ -556,3 +556,10 @@ body.sensitive::after {
 .sub-fname { margin-right: 6px; word-break: break-all; }
 .poster .x-tag span.lang { background: rgba(30, 150, 120, .92); }
 .poster .x-tag span.nosub { background: rgba(200, 60, 60, .92); }
+
+/* drives connected to the computer running CineVault */
+.drive-card.mounted { background: linear-gradient(160deg, rgba(79, 192, 141, .13), var(--panel) 65%); border-color: rgba(79, 192, 141, .45); }
+.drive-card.mounted .drive-icon { color: var(--ok); }
+.side-drives a.mounted { background: rgba(79, 192, 141, .10); box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
+.side-drives a.mounted:hover, .side-drives a.mounted.active { background: rgba(79, 192, 141, .18); }
+tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }

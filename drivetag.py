@@ -100,6 +100,52 @@ def root_by_label(label):
     return None
 
 
+_mounted_cache = {"at": 0, "key": None, "value": {}}
+_unreachable = {}     # share root -> time until which it is not tried again (it did not answer)
+
+
+def mounted_drives(drives, max_age=10):
+    """Which catalogue drives are connected now: {label: root}. drives is [{label, disk_id, last_root}].
+    A drive counts when its CineVault-drive.json is on a mounted letter or on the share it was last seen at, or
+    (not marked yet) when a mounted disk has its label as volume name. Unreachable shares are given up after
+    a few seconds. Cached for max_age seconds."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor, wait
+    import scanner
+
+    key = tuple((d["label"], d.get("disk_id"), d.get("last_root")) for d in drives)
+    c = _mounted_cache
+    if c["key"] == key and time.time() - c["at"] < max_age:
+        return c["value"]
+    letters = mounted_roots()
+    now = time.time()
+    roots = [r for r in dict.fromkeys(letters + [d["last_root"] for d in drives if d.get("last_root")])
+             if r in letters or _unreachable.get(r, 0) < now]
+    pool = ThreadPoolExecutor(8)
+    tags = {r: pool.submit(read_tag, r) for r in roots}
+    labels = {r: pool.submit(scanner.volume_label, r) for r in letters} if sys.platform == "win32" else {}
+    wait(list(tags.values()) + list(labels.values()), timeout=4)
+    pool.shutdown(wait=False, cancel_futures=True)
+    by_id, by_label = {}, {}
+    for r, f in tags.items():
+        if not f.done() and r not in letters:
+            _unreachable[r] = now + 120          # a share that did not answer: skip it for two minutes
+        if f.done() and not f.cancelled() and f.result():
+            by_id.setdefault(f.result()["id"], r)
+    for r, f in labels.items():
+        if f.done() and not f.cancelled() and f.result():
+            by_label.setdefault(f.result().lower(), r)
+    out = {}
+    for d in drives:
+        root = by_id.get(d.get("disk_id")) if d.get("disk_id") else None
+        if not root and not d.get("disk_id"):
+            root = by_label.get(d["label"].lower())
+        if root:
+            out[d["label"]] = root
+    c.update(at=time.time(), key=key, value=out)
+    return out
+
+
 def locate(scan_path, drive_label, disk_id=None, last_root=None):
     """Where a scanned title is now: {path, exists, root, how} or {error}."""
     if not scan_path:

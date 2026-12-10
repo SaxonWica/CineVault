@@ -392,16 +392,34 @@ def mark_existing(conn, entries):
                          and (e.get("kind") != "series" or not e.get("season") or c.get("season") == e["season"])]
 
 
-def match_drive(conn, drive, entries):
+def _rel(path):
+    """A path without its drive or share, lower case, with "\\" separators: comparable across drive letters."""
+    return re.sub(r"[\\/]+", lambda m: "\\", os.path.splitdrive(path or "")[1]).strip("\\").lower()
+
+
+def match_drive(conn, drive, entries, scanned=None):
     """For a rescan: pair each scan entry with the title already recorded on that drive (same title,
     compatible year, same season and, when both have one, the same episode range). Sets entry["match"]
-    and entry["status"] (new / same / changed) and returns the drive's titles the scan did not find."""
+    and entry["status"] (new / same / changed) and returns the drive's titles the scan did not find.
+
+    scanned is the folder that was scanned. When it is a folder inside the disk ("E:\\1080p"), titles a
+    scan found in another folder of the disk ("E:\\2160p\\...") are neither matched nor reported missing;
+    titles never found by a scan (no recorded path) are matched, and the unmatched ones are reported with
+    unknown_place, because they may well be in a folder that was not scanned."""
     from metadata import similarity
 
     rows = [dict(r) for r in conn.execute(
         "SELECT i.id, i.title, i.year, i.kind, i.season, i.episodes, i.size_bytes, i.quality, i.container, "
-        "i.remark, i.collection, i.action_plan, i.imdb_id, t.title AS imdb_title FROM items i "
+        "i.remark, i.collection, i.action_plan, i.imdb_id, i.scan_path, t.title AS imdb_title FROM items i "
         "LEFT JOIN titles t ON t.imdb_id = i.imdb_id WHERE i.drive = ? ORDER BY i.id", (drive,))]
+    scope = _rel(scanned) if scanned else ""
+    if scope:
+        def inside(r):
+            rel = _rel(r["scan_path"])
+            return rel == scope or rel.startswith(scope + "\\")
+        rows = [r for r in rows if not r["scan_path"] or inside(r)]
+        for r in rows:
+            r["unknown_place"] = not r["scan_path"]
     used = set()
 
     def score(e, r):
