@@ -31,6 +31,9 @@ SORTS = {
     "imdb": "t.imdb_rating",
     "rt": "t.rt_rating",
     "added": "i.id",
+    # numbered seasons in order, then Specials / Extras
+    "season": "CASE WHEN i.season GLOB '[0-9]*' THEN CAST(i.season AS INTEGER) ELSE 9999 END, i.season, "
+              "CAST(i.episodes AS INTEGER), i.drive",
     # extra columns sortable from the table view
     "kind": "i.kind, i.title COLLATE NOCASE",
     "quality": "i.quality, i.title COLLATE NOCASE",
@@ -47,7 +50,8 @@ LIST_COLS = """
     i.subtitle, i.collection, i.note, i.drive, i.action_plan, i.season, i.episodes,
     i.imdb_id, i.meta_status, i.poster_file,
     t.title AS imdb_title, t.genre, t.imdb_rating, t.rt_rating, t.metascore, t.runtime,
-    t.poster_url, t.poster_local, t.director
+    t.poster_url, t.poster_local, t.director,
+    i.match_source, t.imdb_votes, t.type AS imdb_type, t.year AS imdb_year
 """
 
 
@@ -64,6 +68,8 @@ def poster_src(d):
 
 
 def shape_item(d):
+    d["doubts"] = metadata.doubt_reasons(d.get("meta_status"), d.pop("match_source", None), d.get("year"),
+                                         d.pop("imdb_votes", None), d.pop("imdb_type", None), d.pop("imdb_year", None))
     d["poster"] = poster_src(d)
     d.pop("poster_url", None)
     d.pop("poster_local", None)
@@ -360,16 +366,37 @@ def duplicates():
 # ---------------------------------------------------------------- items
 
 
+# The seasons of one series: its IMDb entry; a season not matched yet joins a matched season of the same
+# name (series_ids), else seasons go by name. Queries using SERIES_KEY start with SERIES_WITH and join
+# SERIES_JOIN.
+SERIES_WITH = ("WITH series_ids AS (SELECT norm(title) AS n, MIN(imdb_id) AS id FROM items "
+               "WHERE kind = 'series' AND imdb_id IS NOT NULL GROUP BY 1) ")
+SERIES_JOIN = " LEFT JOIN series_ids sk ON i.kind = 'series' AND i.imdb_id IS NULL AND sk.n = norm(i.title)"
+SERIES_KEY = "COALESCE(i.imdb_id, sk.id, norm(i.title))"
+
+
 def build_filters(args):
     where, params = [], []
     q = args.get("q", "").strip()
-    if q:
-        for tok in db.norm(q).split():
-            where.append(
-                "norm(i.title || ' ' || COALESCE(i.collection,'') || ' ' || COALESCE(i.note,'') || ' ' || "
-                "COALESCE(t.title,'') || ' ' || COALESCE(t.director,'') || ' ' || COALESCE(t.actors,'') || ' ' || "
-                "COALESCE(i.year,'')) LIKE ?")
-            params.append(f"%{tok}%")
+    tokens = db.norm(re.sub(r"['’`]", "", q)).split()
+    if tokens:
+        # Each word must be found in the title, collection, note, IMDb title, director, cast or year, also
+        # inside a word ("fellas" finds Goodfellas); short words and numbers must match a whole word
+        # ("he man" finds He-Man, not every "the").
+        # Apostrophes are dropped on both sides, so "schindler's" and "schindlers" find each other.
+        hay = ("(' ' || norm(REPLACE(REPLACE(i.title || ' ' || COALESCE(i.collection,'') || ' ' || "
+               "COALESCE(i.note,'') || ' ' || COALESCE(t.title,'') || ' ' || COALESCE(t.director,'') || ' ' || "
+               "COALESCE(t.actors,'') || ' ' || COALESCE(i.year,''), '''', ''), '’', '')) || ' ')")
+        conds = []
+        for tok in tokens:
+            conds.append(f"{hay} LIKE ?")
+            params.append(f"% {tok} %" if len(tok) <= 2 or tok.isdigit() else f"%{tok}%")
+        cond = " AND ".join(conds)
+        if len(tokens) == 1 and len(tokens[0]) >= 4:
+            # one word also matches a hyphenated name written without the hyphen: "heman", "spiderman"
+            cond = (f"({cond} OR (' ' || norm(REPLACE(i.title || ' ' || COALESCE(t.title,''), '-', ''))) LIKE ?)")
+            params.append(f"%{tokens[0]}%")
+        where.append(f"({cond})")
     for arg, col in [("drive", "i.drive"), ("kind", "i.kind"), ("quality", "i.quality"),
                      ("container", "i.container"), ("collection", "i.collection"),
                      ("meta", "i.meta_status"), ("subtitle", "i.subtitle")]:
@@ -402,6 +429,9 @@ def build_filters(args):
         d = int(args["decade"])
         where.append("i.year BETWEEN ? AND ?")
         params += [d, d + 9]
+    if args.get("series"):
+        where.append(f"i.kind = 'series' AND {SERIES_KEY} = ?")
+        params.append(args["series"])
     if args.get("has_action") == "1":
         where.append("i.action_plan IS NOT NULL")
     return (" WHERE " + " AND ".join(where)) if where else "", params
@@ -413,22 +443,52 @@ def list_items():
     where, params = build_filters(args)
     sort = SORTS.get(args.get("sort", "title"), SORTS["title"])
     order = "DESC" if args.get("order") == "desc" else "ASC"
-    nulls_last = sort.split(" ")[0].rstrip(",")
+    nulls_last = sort.split(",")[0].replace(" COLLATE NOCASE", "").strip()
     order_sql = f"{nulls_last} IS NULL, " + ", ".join(f"{p.strip()} {order}" for p in sort.split(","))
     page = max(int(args.get("page", 1)), 1)
     per_page = min(max(int(args.get("per_page", 60)), 1), 500)
     with db.connect() as conn:
-        base = f"FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id{where}"
-        total, total_bytes = conn.execute(
-            f"SELECT COUNT(*), COALESCE(SUM(i.size_bytes),0) {base}", params).fetchone()
-        items = [shape_item(d) for d in rows(conn.execute(
-            f"SELECT {LIST_COLS}, "
-            "(SELECT COUNT(*) FROM items c WHERE c.id != i.id AND "
-            " ((i.imdb_id IS NOT NULL AND c.imdb_id = i.imdb_id) OR "
-            "  (c.title = i.title COLLATE NOCASE AND c.year IS i.year)) "
-            " AND c.season IS i.season AND c.episodes IS i.episodes) AS other_copies "
-            f"{base} ORDER BY {order_sql}, i.id LIMIT ? OFFSET ?",
-            params + [per_page, (page - 1) * per_page]))]
+        base = f"FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id{SERIES_JOIN}{where}"
+        # Copies are counted for the page's rows only (pg): SQLite would count them for skipped rows too.
+        copies_sql = ("(SELECT COUNT(*) FROM items c WHERE c.id != pg.id AND "
+                      " ((pg.imdb_id IS NOT NULL AND c.imdb_id = pg.imdb_id) OR "
+                      "  (c.title = pg.title COLLATE NOCASE AND c.year IS pg.year)) "
+                      " AND c.season IS pg.season AND c.episodes IS pg.episodes) AS other_copies")
+        page_order = re.sub(r"\b[it]\.", "", order_sql)
+        if args.get("group") == "series":
+            # All seasons of a series make one entry (its first season stands for it); open it with ?series=<key>.
+            gkey = f"CASE WHEN i.kind = 'series' THEN {SERIES_KEY} ELSE '#' || i.id END"
+            total, total_bytes = conn.execute(
+                f"{SERIES_WITH}SELECT COUNT(DISTINCT {gkey}), COALESCE(SUM(i.size_bytes),0) {base}", params).fetchone()
+            outer_order = page_order.replace("size_bytes", "group_bytes")
+            found = rows(conn.execute(
+                f"{SERIES_WITH}, f AS (SELECT {LIST_COLS}, {gkey} AS gkey {base}), "
+                "g AS (SELECT *, ROW_NUMBER() OVER w AS rn, COUNT(*) OVER p AS group_count, "
+                "  SUM(size_bytes) OVER p AS group_bytes, MIN(drive) OVER p AS group_drive_min, "
+                "  MAX(drive) OVER p AS group_drive_max, MIN(NULLIF(CAST(season AS INTEGER), 0)) OVER p AS group_season_min, "
+                "  MAX(CAST(season AS INTEGER)) OVER p AS group_season_max FROM f "
+                "  WINDOW p AS (PARTITION BY gkey), "
+                "  w AS (PARTITION BY gkey ORDER BY CAST(season AS INTEGER), CAST(episodes AS INTEGER), id)), "
+                f"pg AS (SELECT * FROM g WHERE rn = 1 ORDER BY {outer_order}, id LIMIT ? OFFSET ?) "
+                f"SELECT pg.*, {copies_sql} FROM pg ORDER BY {outer_order}, id",
+                params + [per_page, (page - 1) * per_page]))
+            items = []
+            for d in found:
+                d.pop("rn")
+                key = d.pop("gkey")
+                if d["group_count"] > 1:
+                    d["series_key"] = key
+                else:
+                    for k in [k for k in d if k.startswith("group_")]:
+                        d.pop(k)
+                items.append(shape_item(d))
+        else:
+            total, total_bytes = conn.execute(
+                f"{SERIES_WITH}SELECT COUNT(*), COALESCE(SUM(i.size_bytes),0) {base}", params).fetchone()
+            items = [shape_item(d) for d in rows(conn.execute(
+                f"{SERIES_WITH}, pg AS (SELECT {LIST_COLS} {base} ORDER BY {order_sql}, i.id LIMIT ? OFFSET ?) "
+                f"SELECT pg.*, {copies_sql} FROM pg ORDER BY {page_order}, id",
+                params + [per_page, (page - 1) * per_page]))]
     return jsonify({"total": total, "total_bytes": total_bytes, "page": page,
                     "per_page": per_page, "items": items})
 
@@ -447,6 +507,9 @@ def load_item(conn, item_id):
             meta["poster"] = poster_src(meta)
             item["meta"] = meta
     item["poster"] = poster_src(item) if item["poster_file"] else (item["meta"] or {}).get("poster")
+    meta = item["meta"] or {}
+    item["doubts"] = metadata.doubt_reasons(item["meta_status"], item["match_source"], item["year"],
+                                            meta.get("imdb_votes"), meta.get("type"), meta.get("year"))
     item["copies"] = rows(conn.execute(
         "SELECT id, title, year, drive, quality, container, remark, size_bytes, collection FROM items "
         "WHERE id != ? AND ((? IS NOT NULL AND imdb_id = ?) OR (norm(title) = ? AND year IS ?)) "
@@ -631,6 +694,10 @@ def scan_import():
         if not item.get("title"):
             abort(400, "Every selected row needs a title")
         item.setdefault("kind", "movie")
+        # What the scan found on disk, kept as found so a wrong guess can be traced back.
+        for k, src in (("scan_path", "path"), ("scan_name", "name"), ("scan_file", "main_file")):
+            v = e.get(src)
+            item[k] = str(v)[:1000] if v else None
         rows_in.append((item, e.get("match_id")))
     added = updated = removed = 0
     with db.connect() as conn:
@@ -640,14 +707,15 @@ def scan_import():
             if match_id and int(match_id) in on_drive:
                 # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
                 keep_existing = ("kind", "collection", "note", "subtitle")
-                upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k == "size_bytes")}
-                conn.execute(f"UPDATE items SET {', '.join(f'{c} = ?' for c in upd)}, updated_at = datetime('now') "
+                upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k in ("size_bytes", "scan_path", "scan_name", "scan_file"))}
+                conn.execute(f"UPDATE items SET {', '.join(f'{c} = ?' for c in upd)}, scanned_at = datetime('now'), "
+                             "updated_at = datetime('now') "
                              "WHERE id = ?", list(upd.values()) + [int(match_id)])
                 updated += 1
             else:
-                cols = list(item) + ["drive", "source", "meta_status"]
-                conn.execute(f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
-                             list(item.values()) + [drive, "scan", "pending"])
+                cols = list(item) + ["drive", "source", "meta_status", "scanned_at"]
+                conn.execute(f"INSERT INTO items({', '.join(cols)}) VALUES({', '.join('?' * (len(cols) - 1))}, "
+                             "datetime('now'))", list(item.values()) + [drive, "scan", "pending"])
                 added += 1
         stale = [i for i in remove_ids if i in on_drive]
         if stale:
@@ -674,12 +742,25 @@ def omdb_errors(fn):
 @omdb_errors
 def omdb_search():
     with db.connect() as conn:
-        key = metadata.api_key(conn)
+        key, tkey = metadata.api_key(conn), metadata.tmdb_key(conn)
     year = request.args.get("year") or None
-    results = metadata.search(key, request.args.get("q", ""), year, request.args.get("type") or None)
+    results = metadata.search(key, request.args.get("q", ""), year, request.args.get("type") or None, tmdb=tkey)
     if not results and year:  # retry without the year
-        results = metadata.search(key, request.args.get("q", ""), None, request.args.get("type") or None)
+        results = metadata.search(key, request.args.get("q", ""), None, request.args.get("type") or None, tmdb=tkey)
     return jsonify(results)
+
+
+@app.post("/api/items/<int:item_id>/confirm")
+def confirm_match(item_id):
+    """The automatic match is right: treat it as a hand-made match, so it is no longer doubtful
+    and re-checks leave it alone. Applies to every copy matched to the same IMDb entry."""
+    with db.connect() as conn:
+        item = load_item(conn, item_id)
+        if not item["imdb_id"]:
+            abort(400, "This title has no IMDb match to confirm.")
+        conn.execute("UPDATE items SET match_source = 'manual', updated_at = datetime('now') "
+                     "WHERE imdb_id = ? AND meta_status = 'matched'", (item["imdb_id"],))
+        return jsonify(load_item(conn, item_id))
 
 
 @app.post("/api/items/<int:item_id>/fetch")

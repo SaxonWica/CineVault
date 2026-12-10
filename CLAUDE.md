@@ -61,6 +61,15 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   TrueHD and regular copies are separate versions and not duplicates of each other. Different resolutions of
   the same version (1080p vs 720p) are duplicates, as the user wants.
 - Deleting an item only removes the catalogue entry, never files on disk.
+- The library asks `/api/items` with `group=series`: all seasons of a series (`SERIES_KEY`: IMDb id, else the
+  IMDb id of a matched season with the same norm title, else norm title) come back as one row with
+  `series_key` and `group_*` fields; `?series=<key>` lists its seasons (sort `season`).
+- Search (`q`): words of 3+ letters match anywhere, shorter words and numbers only whole words; apostrophes
+  are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
+- Scan imports store `scan_path`, `scan_name`, `scan_file` and `scanned_at` (what was found on disk), shown
+  under "Found by folder scan" in the title window for troubleshooting.
+- Doubtful matches (`metadata.suspicious_sql` / `doubt_reasons`): "Match is correct"
+  (`/api/items/<id>/confirm`) sets `match_source='manual'` on every copy with that IMDb id.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. `/api/scan/import` updates entries with `match_id` in place (file

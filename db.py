@@ -76,6 +76,10 @@ CREATE TABLE IF NOT EXISTS items (
     meta_status TEXT NOT NULL DEFAULT 'pending', -- pending | matched | not_found | ignored
     source      TEXT,
     source_row  INTEGER,
+    scan_path   TEXT,  -- where the last folder scan found it (for troubleshooting)
+    scan_name   TEXT,  -- the folder or file name as found on disk
+    scan_file   TEXT,  -- its main video file
+    scanned_at  TEXT,
     created_at  TEXT DEFAULT (datetime('now')),
     updated_at  TEXT DEFAULT (datetime('now'))
 );
@@ -125,6 +129,9 @@ def init_db():
             conn.execute("ALTER TABLE items ADD COLUMN poster_file TEXT")
         if "match_source" not in have:
             conn.execute("ALTER TABLE items ADD COLUMN match_source TEXT")
+        for col in ("scan_path", "scan_name", "scan_file", "scanned_at"):
+            if col not in have:
+                conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
 
 
 DRIVE_STATUSES = ("active", "spare", "retired", "failed")

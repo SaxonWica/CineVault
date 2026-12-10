@@ -124,7 +124,7 @@ def _entry(path, name, is_dir, collection=None):
         "path": path, "name": name, "is_dir": is_dir, "size_bytes": size, "videos": videos,
         "title": info["title"], "year": info["year"], "quality": info["quality"], "remark": info["remark"],
         "container": container, "kind": kind, "season": info["season"], "episodes": episodes,
-        "collection": collection,
+        "collection": collection, "main_file": main,
     }
 
 
@@ -271,7 +271,7 @@ def series_entries(path, name):
             "container": _most_common(os.path.splitext(n)[1][1:].upper() for n in g["names"]),
             "kind": "series", "season": label,
             "episodes": _episodes_text(set() if label == "Extras" else g["eps"], g["videos"]),
-            "collection": None,
+            "collection": None, "main_file": min(g["names"], key=str.lower),
         })
     if len(out) == 1 and groups.get(None) and out[0]["season"] is None:
         out[0]["name"] = name

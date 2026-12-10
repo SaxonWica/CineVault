@@ -423,3 +423,23 @@ input[type=file] { color: var(--muted); }
 .name-fix .nf-new { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .name-fix:has(input:not(:checked)) .nf-old { text-decoration: none; color: var(--text); }
 .name-fix:has(input:not(:checked)) .nf-new { color: var(--muted); font-weight: 400; }
+
+/* doubtful automatic match */
+.doubt-bar { display: flex; gap: 10px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  margin: 12px 0 4px; padding: 10px 14px; border-radius: 10px; background: rgba(240, 180, 76, .1);
+  border: 1px solid rgba(240, 180, 76, .35); color: var(--text); font-size: 13px; }
+.doubt-bar b { color: var(--accent); }
+.doubt-why { font-size: 11.5px; color: var(--accent); opacity: .85; margin-top: 2px; }
+
+/* Where a folder scan found the title */
+.scan-origin { margin-top: 12px; font-size: 13px; color: var(--muted); }
+.scan-origin summary { cursor: pointer; }
+.scan-origin dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0 0; }
+.scan-origin dt { color: var(--muted); }
+.scan-origin dd { margin: 0; color: var(--text); word-break: break-all; }
+.scan-origin .btn { margin-left: 6px; }
+
+/* A series shown as one entry: a small stack of cards behind its poster */
+.card.series-group .poster { box-shadow: 0 -5px 0 -2px #3a4152, 0 -10px 0 -4px #2a3040, 0 4px 14px rgba(0,0,0,.35); }
+.card.series-group:hover .poster { box-shadow: 0 -5px 0 -2px #3a4152, 0 -10px 0 -4px #2a3040, 0 10px 26px rgba(0,0,0,.5); }
+.group-row .open-link { color: var(--accent); }

@@ -97,18 +97,32 @@ function posterHtml(it, { tags = true, lazy = true } = {}) {
   if (tags) {
     const x = [];
     if (it.remark && it.remark.startsWith("3D")) x.push(`<span>3D</span>`);
-    if (it.other_copies) x.push(`<span class="copies" title="You have ${it.other_copies} other cop${it.other_copies > 1 ? "ies" : "y"}">×${it.other_copies + 1}</span>`);
+    if (it.series_key) x.push(`<span class="copies" title="${it.group_count} entries">${it.group_count}</span>`);
+    else if (it.other_copies) x.push(`<span class="copies" title="You have ${it.other_copies} other cop${it.other_copies > 1 ? "ies" : "y"}">×${it.other_copies + 1}</span>`);
     extra = `${x.length ? `<div class="x-tag">${x.join("")}</div>` : ""}
-      ${it.quality ? `<div class="q-tag">${esc(it.quality)}</div>` : ""}
-      ${it.drive ? `<div class="drive-tag">${esc(it.drive)}</div>` : ""}`;
+      ${it.quality && !it.series_key ? `<div class="q-tag">${esc(it.quality)}</div>` : ""}
+      ${it.series_key ? `<div class="drive-tag">${esc(groupDrives(it))}</div>` : it.drive ? `<div class="drive-tag">${esc(it.drive)}</div>` : ""}`;
   }
   return `<div class="poster">${ph}${img}${extra}</div>`;
 }
+
+// A series shown as one entry in the library (all its seasons): ranges of seasons and drives.
+function groupSeasons(it) {
+  const a = it.group_season_min, b = it.group_season_max;
+  if (a == null) return `${it.group_count} parts`;
+  return a === b ? `Season ${a} · ${it.group_count} parts` : `Seasons ${a}–${b}`;
+}
+const groupDrives = it => it.group_drive_min === it.group_drive_max ? (it.group_drive_min || "") : `${it.group_drive_min} – ${it.group_drive_max}`;
 
 function cardHtml(it) {
   const r = [];
   if (it.imdb_rating != null) r.push(`<span class="rate imdb">${it.imdb_rating.toFixed(1)}</span>`);
   if (it.rt_rating != null) r.push(`<span class="rate rt">${it.rt_rating}%</span>`);
+  if (it.series_key) return `<div class="card series-group" data-series="${esc(it.series_key)}" title="${esc(it.title)}: ${it.group_count} entries">
+    ${posterHtml(it)}
+    <div class="t">${esc(it.title)}</div>
+    <div class="y"><span>${esc(groupSeasons(it))}</span>${r.join("")}</div>
+  </div>`;
   return `<div class="card" data-id="${it.id}" title="${esc(it.title)}">
     ${posterHtml(it)}
     <div class="t">${esc(it.title)}</div>
@@ -116,8 +130,10 @@ function cardHtml(it) {
   </div>`;
 }
 
-function bindCards(root) {
+function bindCards(root, onSeries) {
   root.addEventListener("click", e => {
+    const group = e.target.closest("[data-series]");
+    if (group && onSeries) return onSeries(group.dataset.series);
     const card = e.target.closest("[data-id]");
     if (card && !e.target.closest("input,button,a")) openItem(Number(card.dataset.id));
   });
@@ -506,7 +522,8 @@ const SHEET_COLS = [
       ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-open onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<span class="thumb" data-open></span>`}
       <div><a href="#" class="open-link" data-open>${esc(it.title)}</a>
       ${it.season || it.episodes ? ` <span class="faint">${esc(seasonText(it))}</span>` : ""}
-      ${it.other_copies ? ` <span class="chip" title="Copies elsewhere">×${it.other_copies + 1}</span>` : ""}</div></div>` },
+      ${it.other_copies ? ` <span class="chip" title="Copies elsewhere">×${it.other_copies + 1}</span>` : ""}
+      ${it.doubts?.length ? `<div class="doubt-why">Doubtful: ${esc(it.doubts.join(" · "))}</div>` : ""}</div></div>` },
   { f: "year", label: "Year", sort: "year", edit: "number", cls: "num", show: it => esc(it.year ?? "") },
   { f: "drive", label: "Drive", sort: "drive", edit: "text", cls: "drive-cell", show: it => esc(it.drive ?? "") },
   { f: "kind", label: "Kind", sort: "kind", edit: "select", show: it => KIND_LABEL[it.kind] || "" },
@@ -542,8 +559,11 @@ async function renderLibrary(container = view, params = parseHash().params, opts
   const decades = [];
   for (let y = 2020; y >= 1910; y -= 10) decades.push([String(y), `${y}s`]);
 
+  const series = p.get("series");
   container.innerHTML = `
-    ${container === view ? `<div class="page-head"><div><h1>${p.get("collection") ? esc(p.get("collection")) : "Library"}</h1>
+    ${series ? `<a class="back-link" href="#" data-act="unseries"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back to all titles</a>
+      <div class="page-head series-head"><div><h1 id="seriesTitle">Series</h1><div class="sub" id="seriesSub">All seasons</div></div></div>`
+    : container === view ? `<div class="page-head"><div><h1>${p.get("collection") ? esc(p.get("collection")) : "Library"}</h1>
       ${p.get("collection") ? `<div class="sub">Collection</div>` : ""}</div></div>` : ""}
     <div class="filters">
       ${sel("kind", "All kinds", facets.kinds.map(k => [k, KIND_LABEL[k]]))}
@@ -558,7 +578,7 @@ async function renderLibrary(container = view, params = parseHash().params, opts
       ${sel("meta", "Any info status", Object.entries(META_LABEL))}
       ${sel("has_action", "Any action plan", [["1", "Has an action plan"]])}
       <span class="spacer"></span>
-      ${sel("sort", "Sort: Title", [...SORT_OPTIONS.slice(1),
+      ${sel("sort", series ? "Sort: Season" : "Sort: Title", [...(series ? [["title", "Title"]] : []), ...SORT_OPTIONS.slice(1),
         ...SHEET_COLS.filter(c => p.get("sort") === c.sort && !SORT_OPTIONS.some(([v]) => v === c.sort)).map(c => [c.sort, c.label])]
         .map(([v, l]) => [v, `Sort: ${l}`]))}
       <button class="btn small" data-act="order" title="Sort direction">${p.get("order") === "desc" ? "↓ Desc" : "↑ Asc"}</button>
@@ -577,6 +597,8 @@ async function renderLibrary(container = view, params = parseHash().params, opts
     go(basePath, np);
   };
   $$("select[data-f]", container).forEach(s => s.addEventListener("change", () => update({ [s.dataset.f]: s.value })));
+  if (series) $("[data-act=unseries]", container).onclick = e => { e.preventDefault(); update({ series: "" }); };
+  const openSeries = key => update({ series: key });
   $("[data-act=order]", container).onclick = () => update({ order: p.get("order") === "desc" ? "" : "desc" });
   $$("[data-view]", container).forEach(b => b.onclick = () => { localStorage.setItem("cv.view", b.dataset.view); update({ view: b.dataset.view }); });
 
@@ -584,6 +606,8 @@ async function renderLibrary(container = view, params = parseHash().params, opts
   query.delete("view");
   for (const [k, v] of Object.entries(fixed)) query.set(k, v);
   query.set("per_page", mode === "table" ? "100" : "60");
+  if (!series) query.set("group", "series");             // every season of a series makes one entry
+  else if (!p.get("sort")) query.set("sort", "season");
 
   const results = $("#results", container);
   const selected = new Set();
@@ -611,7 +635,7 @@ async function renderLibrary(container = view, params = parseHash().params, opts
     results.innerHTML = `<div class="grid"></div>`;
   }
   const body = mode === "table" ? $("tbody", results) : $(".grid", results);
-  if (mode !== "table") bindCards(body);
+  if (mode !== "table") bindCards(body, openSeries);
 
   const clearSel = () => {
     selected.clear();
@@ -643,7 +667,23 @@ async function renderLibrary(container = view, params = parseHash().params, opts
 
   // ---- spreadsheet table: rows, in-place editing, opening a title
   const items = new Map();
+  const groupCell = (c, it) => {
+    switch (c.f) {
+      case "title": return `<div class="tc">
+        ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-series-open onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<span class="thumb" data-series-open></span>`}
+        <div><a href="#" class="open-link" data-series-open>${esc(it.title)}</a>
+        <div class="faint">${esc(groupSeasons(it))} · ${it.group_count} entries</div></div></div>`;
+      case "year": return esc(it.year ?? "");
+      case "drive": return esc(groupDrives(it));
+      case "kind": return KIND_LABEL[it.kind] || "";
+      case "size_bytes": return fmtBytes(it.group_bytes);
+      case "imdb_rating": case "rt_rating": return c.show(it);
+      default: return "";
+    }
+  };
   const rowHtml = it => {
+    if (it.series_key) return `<tr class="group-row" data-series="${esc(it.series_key)}"><td></td>
+      ${SHEET_COLS.map(c => `<td class="${c.cls || ""}">${groupCell(c, it)}</td>`).join("")}</tr>`;
     items.set(it.id, it);
     const on = selected.has(it.id);
     return `<tr data-id="${it.id}" class="${on ? "sel" : ""}">
@@ -656,6 +696,8 @@ async function renderLibrary(container = view, params = parseHash().params, opts
   if (mode === "table") {
     let openTimer = null;
     body.addEventListener("click", e => {
+      const g = e.target.closest("[data-series-open]");
+      if (g) { e.preventDefault(); openSeries(g.closest("tr").dataset.series); return; }
       const a = e.target.closest("[data-open]");
       if (!a) return;
       e.preventDefault();
@@ -731,6 +773,14 @@ async function renderLibrary(container = view, params = parseHash().params, opts
       loaded += data.items.length;
       body.insertAdjacentHTML("beforeend", data.items.map(mode === "table" ? rowHtml : cardHtml).join(""));
       done = loaded >= total || !data.items.length;
+      if (series && page === 1 && data.items.length) {
+        const st = $("#seriesTitle", container), sub = $("#seriesSub", container);
+        if (st) st.textContent = data.items[0].title;
+        if (sub) {
+          const seasons = new Set(data.items.map(i => i.season).filter(Boolean));
+          sub.textContent = `${seasons.size ? `${seasons.size} season${seasons.size === 1 ? "" : "s"} · ` : ""}${fmtInt(total)} entries`;
+        }
+      }
       const line = $("#resultLine", container);
       if (line) {
         const active = [...p].filter(([k]) => !["view", "sort", "order"].includes(k)).length;
@@ -1190,6 +1240,7 @@ function renderScanConfirm(scan, drives, facets) {
         entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
           size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null,
+          path: e.path, name: e.name, main_file: e.main_file || null,
           match_id: isRescan && e.match ? e.match.id : undefined })),
         remove_ids: rm,
       } });
@@ -1623,6 +1674,13 @@ function renderItem(m, it) {
         ${spec("Note", esc(it.note))}
       </div>
     </div>
+    ${it.scan_path ? `<details class="scan-origin"><summary>Found by folder scan${it.scanned_at ? `, ${esc(friendlyDate(it.scanned_at.replace(" ", "T") + "Z"))}` : ""}</summary>
+      <dl>
+        <dt>Name on disk</dt><dd>${esc(it.scan_name)}</dd>
+        ${it.scan_file && it.scan_file !== it.scan_name ? `<dt>Main video</dt><dd>${esc(it.scan_file)}</dd>` : ""}
+        <dt>Full path</dt><dd><span class="scan-path">${esc(it.scan_path)}</span>
+          <button class="btn small ghost" data-act="copy-path">Copy</button></dd>
+      </dl></details>` : ""}
     ${it.action_plan ? `<div class="action-plan"><b>Action plan:</b> ${esc(it.action_plan)}</div>` : ""}
     ${it.copies.length ? `<div class="copies-list"><h2 style="margin-bottom:6px">Also on</h2>
       ${it.copies.map(c => `<div class="copy" data-copy="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
@@ -1657,6 +1715,12 @@ function renderItem(m, it) {
         <h1>${esc(meta?.title || it.title)}</h1>
         ${meta && db_norm(meta.title) !== db_norm(it.title) ? `<div class="aka">Catalogued as “${esc(it.title)}”</div>` : ""}
         <div class="facts">${facts.map(f => `<span>${f}</span>`).join("")}</div>
+        ${it.doubts?.length ? `<div class="doubt-bar">
+          <span><b>Doubtful match:</b> ${esc(it.doubts.join(" · "))}. Check it is the right ${it.kind === "series" ? "series" : "film"}.</span>
+          <span class="inline">
+            <button class="btn small primary" data-act="confirm">Match is correct</button>
+            <button class="btn small" data-act="match">Wrong movie?</button>
+          </span></div>` : ""}
         ${ratings}
         ${metaBlock}
       </div>
@@ -1693,6 +1757,15 @@ function renderItem(m, it) {
   }));
   m.on("ignore", b => busy(b, async () => renderItem(m, await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored" } }))));
   m.on("match", () => openMatch(it, fresh => renderItem(m, fresh)));
+  m.on("copy-path", async () => {
+    try { await navigator.clipboard.writeText(it.scan_path); toast("Path copied", "ok"); }
+    catch { toast("Copying is blocked here; select the path and copy it", "err"); }
+  });
+  m.on("confirm", b => busy(b, async () => {
+    renderItem(m, await api(`/api/items/${it.id}/confirm`, { method: "POST" }));
+    toast(`Match confirmed${it.copies.length ? " for every copy" : ""}`, "ok");
+    refreshAfterChange();
+  }));
   m.on("edit", () => openEdit(it, fresh => renderItem(m, fresh)));
   m.on("poster", () => openPoster(it, fresh => renderItem(m, fresh)));
   m.on("delete", async () => {
@@ -1850,7 +1923,7 @@ function openMatch(it, onDone) {
       res.innerHTML = list.length ? list.map(r => `
         <div class="match-row" data-imdb="${esc(r.imdb_id)}">
           ${r.poster ? `<img src="${esc(r.poster)}" alt="" onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<div class="noimg"></div>`}
-          <div style="flex:1"><b>${esc(r.title)}</b><div class="muted">${esc(r.year)} · ${esc(r.type)} · ${esc(r.imdb_id)}</div></div>
+          <div style="flex:1"><b>${esc(r.title)}</b><div class="muted">${esc(r.year)} · ${esc(r.type)} · ${esc(r.imdb_id)}${r.via ? ` · <span title="Found on TMDB, which also knows original and alternative titles. IMDb may list it under another name.">via ${esc(r.via)}</span>` : ""}</div></div>
           <span class="btn small">Use this</span></div>`).join("")
         : `<div class="empty" style="padding:30px">No results. Try a shorter title, or remove the year.</div>`;
     } catch (e) { res.innerHTML = `<div class="empty" style="padding:30px">${esc(e.message)}</div>`; }

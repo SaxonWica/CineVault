@@ -69,8 +69,26 @@ def test_key(key):
     return bool(data)
 
 
-def search(key, query, year=None, kind=None):
-    """Candidates for a manual match. Returns a list of {imdb_id, title, year, type, poster}."""
+def search(key, query, year=None, kind=None, tmdb=None):
+    """Candidates for a manual match. Returns a list of {imdb_id, title, year, type, poster}.
+
+    With a TMDB key, TMDB's results are added: TMDB also knows original and alternative titles,
+    so "Getting Acquainted" finds the film IMDb lists as "A Fair Exchange".
+    """
+    out = _omdb_search(key, query, year, kind, fallbacks=False)
+    m = re.fullmatch(r"\s*(tt\d{6,10})\s*", query or "")
+    if tmdb and not m and (query or "").strip():
+        seen = {r["imdb_id"] for r in out}
+        for c in tmdb_candidates(tmdb, query, year, kind):
+            if c["imdb_id"] not in seen:
+                seen.add(c["imdb_id"])
+                alias = c["title"] if c["title"] == c["original_title"] or not c["original_title"] else f"{c['title']} / {c['original_title']}"
+                out.append({"imdb_id": c["imdb_id"], "title": alias, "year": c["year"], "type": c["type"],
+                            "poster": c["poster"], "via": "TMDB"})
+    return out or _omdb_search(key, query, year, kind)   # nothing anywhere: try other spellings on OMDb
+
+
+def _omdb_search(key, query, year=None, kind=None, fallbacks=True):
     out = []
     m = re.fullmatch(r"\s*(tt\d{6,10})\s*", query or "")
     if m:
@@ -81,7 +99,7 @@ def search(key, query, year=None, kind=None):
     data = _call(key, s=query, y=year, type=kind)
     for r in (data or {}).get("Search", []):
         out.append(_brief(r))
-    if out:
+    if out or not fallbacks:
         return out
     # Nothing: OMDb may spell it with "&" for "and" (or the other way round), or with apostrophes
     # the catalogue lost ("A Days Pleasure" for "A Day's Pleasure").
@@ -239,24 +257,32 @@ MIN_VOTES = 1000
 MAX_CALLS_PER_TITLE = 12
 
 
-def find_match(key, title, year=None, kind=None):
+def find_match(key, title, year=None, kind=None, tmdb=None):
     """Best-effort automatic match. Returns the full OMDb record or None.
 
-    1. Exact-title lookups for each spelling variant, accepted only if plausible.
-    2. Otherwise search, take the closest titles, and pick the best-known one.
+    1. Exact-title lookup as catalogued.
+    2. With a TMDB key: TMDB search, which also knows original and alternative titles; its IMDb ID
+       is then looked up on OMDb. TMDB lookups do not count against the OMDb quota.
+    3. Exact-title lookups for the other spelling variants, accepted only if plausible.
+    4. Otherwise search, take the closest titles, and pick the best-known one.
     """
     omdb_type = {"series": "series"}.get(kind)
     variants = _title_variants(title)
     variants += [a for v in variants[:1] for a in spelling_variants(v) if a not in variants]
     calls = 0
 
-    for variant in variants:
+    for n, variant in enumerate(variants):
         if calls >= MAX_CALLS_PER_TITLE:
             return None
         data = _call(key, t=variant, y=year, type=omdb_type, plot="full")
         calls += 1
         if _acceptable(data, variants, year):
             return data
+        if n == 0 and tmdb:
+            data, used = _match_via_tmdb(key, tmdb, title, year, kind, variants)
+            calls += used
+            if data:
+                return data
 
     candidates = {}
     for variant in variants[:2]:
@@ -295,6 +321,21 @@ def suspicious_sql():
             "AND (t.imdb_votes IS NULL OR t.imdb_votes < 1000 "
             "OR t.type NOT IN ('movie', 'series') "
             "OR (i.year IS NOT NULL AND ABS(CAST(substr(t.year, 1, 4) AS INTEGER) - i.year) > 1)))")
+
+
+def doubt_reasons(meta_status, match_source, item_year, votes, imdb_type, imdb_year):
+    """Why an automatic match looks doubtful, in words (empty when it does not). Mirrors suspicious_sql()."""
+    if meta_status != "matched" or (match_source or "auto") == "manual":
+        return []
+    out = []
+    if not votes or votes < MIN_VOTES:
+        out.append(f"only {votes:,} IMDb votes" if votes else "no IMDb votes")
+    if imdb_type and imdb_type not in ("movie", "series"):
+        out.append(f"IMDb lists it as {'an' if imdb_type[0] in 'aeiou' else 'a'} {imdb_type}")
+    ry = _first_year(str(imdb_year or ""))
+    if item_year and ry and abs(ry - item_year) > 1:
+        out.append(f"IMDb year {ry}, catalogued as {item_year}")
+    return out
 
 
 def _num(v, cast=float):
@@ -402,6 +443,73 @@ def _tmdb_request(key, imdb_id):
     return requests.get(TMDB_FIND.format(imdb_id), params=params, headers=headers, timeout=TIMEOUT)
 
 
+TMDB_API = "https://api.themoviedb.org/3"
+
+
+def _tmdb_get(key, path, **params):
+    headers = {"Accept": "application/json"}
+    if key.count(".") == 2:          # v4 read-access token (JWT)
+        headers["Authorization"] = f"Bearer {key}"
+    else:                            # v3 API key
+        params["api_key"] = key
+    try:
+        resp = requests.get(TMDB_API + path, params=params, headers=headers, timeout=TIMEOUT)
+    except requests.RequestException:
+        return {}
+    return _json(resp) if resp.ok else {}
+
+
+def tmdb_candidates(key, title, year=None, kind=None, limit=5):
+    """TMDB search (matches original and alternative titles too), with each result's IMDb ID.
+
+    Returns [{imdb_id, tmdb_id, title, original_title, year, type, poster}]; results without an
+    IMDb ID are left out.
+    """
+    if not key or not (title or "").strip():
+        return []
+    tv = kind == "series"
+    params = {"query": title.strip()}
+    if year:
+        params["first_air_date_year" if tv else "year"] = year
+    out = []
+    for r in _tmdb_get(key, "/search/tv" if tv else "/search/movie", **params).get("results", [])[:limit]:
+        imdb_id = _tmdb_get(key, f"/{'tv' if tv else 'movie'}/{r['id']}/external_ids").get("imdb_id")
+        if not imdb_id:
+            continue
+        date = r.get("first_air_date" if tv else "release_date") or ""
+        out.append({"imdb_id": imdb_id, "tmdb_id": r["id"], "type": "series" if tv else "movie",
+                    "title": r.get("name" if tv else "title"), "original_title": r.get("original_name" if tv else "original_title"),
+                    "year": date[:4] or None, "poster": TMDB_IMG.format(r["poster_path"]) if r.get("poster_path") else None})
+    return out
+
+
+def _tmdb_alt_titles(key, cand):
+    tv = cand["type"] == "series"
+    data = _tmdb_get(key, f"/{'tv' if tv else 'movie'}/{cand['tmdb_id']}/alternative_titles")
+    return [t.get("title") for t in data.get("results" if tv else "titles", []) if t.get("title")]
+
+
+def _match_via_tmdb(key, tmdb, title, year, kind, variants):
+    """Find the film on TMDB, then fetch its OMDb record by IMDb ID. Returns (record or None, OMDb calls)."""
+    calls = 0
+    for cand in tmdb_candidates(tmdb, title, year, kind, limit=3):
+        cy = _first_year(cand["year"])
+        if year and cy and abs(cy - year) > 1:
+            continue
+        # TMDB's search is loose: the catalogued title must match one of the film's names.
+        names = [n for n in (cand["title"], cand["original_title"]) if n]
+        if max((_best_similarity(n, variants) for n in names), default=0) < MIN_SIMILARITY:
+            names = _tmdb_alt_titles(tmdb, cand)
+            if max((_best_similarity(n, variants) for n in names), default=0) < MIN_SIMILARITY:
+                continue
+        data = _call(key, i=cand["imdb_id"], plot="full")
+        calls += 1
+        ry = _first_year((data or {}).get("Year"))
+        if data and data.get("Type") in ACCEPTED_TYPES and (not year or not ry or abs(ry - year) <= 1):
+            return data, calls
+    return None, calls
+
+
 def tmdb_poster_url(key, imdb_id):
     if not key:
         return None
@@ -469,7 +577,7 @@ def fetch_for_item(conn, item_id):
     item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if not item:
         raise OmdbError("Item not found")
-    data = find_match(api_key(conn), item["title"], item["year"], item["kind"])
+    data = find_match(api_key(conn), item["title"], item["year"], item["kind"], tmdb=tmdb_key(conn))
     if not data:
         conn.execute("UPDATE items SET meta_status = 'not_found' WHERE id = ?", (item_id,))
         return None
@@ -562,6 +670,7 @@ class BulkFetcher:
         try:
             with db.connect() as conn:
                 key = api_key(conn)
+                tkey = tmdb_key(conn)
                 if not key:
                     raise OmdbError("No OMDb API key set. Add one in Settings.")
                 statuses = ("pending", "not_found") if retry_not_found else ("pending",)
@@ -586,7 +695,7 @@ class BulkFetcher:
                     self._set(message="Stopped.")
                     break
                 self._set(current=g["title"])
-                data = find_match(key, g["title"], g["year"], g["kind"])
+                data = find_match(key, g["title"], g["year"], g["kind"], tmdb=tkey)
                 with db.connect() as conn:
                     if data:
                         imdb_id = save_title(conn, data)
