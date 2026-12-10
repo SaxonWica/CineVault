@@ -411,7 +411,6 @@ input[type=file] { color: var(--muted); }
 .srv-progress.err .srv-step span { color: var(--danger); }
 #srvOutput { margin-top: 12px; }
 .srv-new ul { margin: 6px 0 10px 18px; color: var(--muted); line-height: 1.6; }
-#srvOutput summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 
 /* rescan */
 .chip.status-new { background: rgba(80, 200, 120, .15); color: #6fd99a; }

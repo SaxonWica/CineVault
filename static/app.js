@@ -1288,11 +1288,16 @@ async function setupServerPanel() {
     prog.innerHTML = `<div class="srv-step"><span>${esc(label)}</span><b>${Math.round(pct)}%</b></div>
       <div class="bar progress"><i style="width:${Math.max(2, pct).toFixed(1)}%"></i></div>`;
   };
+  // "New in this update" list plus every command that ran and its output, updated while it runs.
   const showResult = (r) => {
     const items = (r.changes || []).map(c => `<li>${esc(c)}</li>`).join("");
-    out.hidden = !items && !r.output;
+    if (!items && !r.output) { out.hidden = true; return; }
+    const old = $("pre", out), atEnd = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 8;
+    out.hidden = false;
     out.innerHTML = (items ? `<div class="srv-new"><b>New in this update</b><ul>${items}</ul></div>` : "")
-      + (r.output ? `<details ${r.ok === false ? "open" : ""}><summary>Technical details</summary><pre class="srv-output">${esc(r.output)}</pre></details>` : "");
+      + (r.output ? `<pre class="srv-output">${esc(r.output)}</pre>` : "");
+    const pre = $("pre", out);
+    if (pre) pre.scrollTop = atEnd ? pre.scrollHeight : old.scrollTop;
   };
 
   // After a restart: creep the bar from 85% toward 99% until the new server answers, then reload.
@@ -1320,8 +1325,8 @@ async function setupServerPanel() {
     let r;
     try { r = await api("/api/system/update"); } catch (e) { setTimeout(followUpdate, 1000); return; }
     setProgress(r.percent || 0, r.label || "Updating", r.done && r.ok === false ? "err" : (r.done && !r.restarting ? "ok" : ""));
-    if (!r.done) { setTimeout(followUpdate, 400); return; }
     showResult(r);
+    if (!r.done) { setTimeout(followUpdate, 400); return; }
     if (r.ok === false) { toast("Update failed. See the details below.", "err"); enable(); return; }
     if (!r.updated) { toast("CineVault is up to date", "ok"); enable(); return; }
     if (r.restarting) waitForRestart();

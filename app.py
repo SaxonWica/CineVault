@@ -1005,6 +1005,8 @@ def _git_fetch_with_progress(log):
             if m:
                 lo, hi = weights[m.group(1)]
                 _update_state(percent=10 + lo + (hi - lo) * int(m.group(2)) / 100)
+                if "done" in line:
+                    out.append(line)
             elif line:
                 out.append(line)
     if buf.strip():
@@ -1020,52 +1022,69 @@ def _git_fetch_with_progress(log):
 def _run_update():
     log = []
 
+    def publish():
+        _update_state(output="\n".join(log).strip())
+
+    def cmd(args, timeout=60, runner=None):
+        """Run one command, showing it in the log before it starts and its output when it ends."""
+        shown = ["python" if a == sys.executable else a for a in args]
+        log.append(("\n" if log else "") + "$ " + " ".join(shown))
+        publish()
+        code, out = runner() if runner else run_cmd(args, timeout=timeout)
+        if out:
+            log.append(out)
+        if code:
+            log.append(f"(exit code {code})")
+        publish()
+        return code, out
+
     def fail(msg, **kw):
-        _update_state(running=False, done=True, ok=False, label=msg, output="\n\n".join(log), **kw)
+        _update_state(running=False, done=True, ok=False, label=msg, output="\n".join(log).strip(), **kw)
 
     try:
         _update_state(step="check", label="Checking the current version", percent=3)
-        code, before = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)
+        code, before = cmd(["git", "rev-parse", "HEAD"], timeout=15)
         if code:
-            return fail(f"This copy of CineVault is not a git checkout, so it cannot update itself. {before}")
+            return fail("This copy of CineVault is not a git checkout, so it cannot update itself.")
 
         _update_state(step="download", label="Downloading the latest version from GitHub", percent=10)
-        code, out = _git_fetch_with_progress(log)
-        log.append(f"$ git fetch\n{out}".strip())
+        code, _ = cmd(["git", "fetch", "--progress"], runner=lambda: _git_fetch_with_progress(log))
         if code:
-            return fail("Downloading the update failed. See the details.")
+            return fail("Downloading the update failed. See the commands below.")
 
         _update_state(step="apply", label="Applying the update", percent=62)
-        code, out = run_cmd(["git", "merge", "--ff-only", "@{u}"], timeout=60)
-        log.append(f"$ git merge --ff-only\n{out}")
+        code, _ = cmd(["git", "merge", "--ff-only", "@{u}"])
         if code:
-            return fail("The update could not be applied (local changes on this computer?). See the details.")
-        after = run_cmd(["git", "rev-parse", "HEAD"], timeout=15)[1]
+            return fail("The update could not be applied (local changes on this computer?). See the commands below.")
+        after = cmd(["git", "rev-parse", "HEAD"], timeout=15)[1]
         if after == before:
             return _update_state(running=False, done=True, ok=True, updated=False, percent=100,
-                                 label="CineVault is already up to date", output="\n\n".join(log))
+                                 label="CineVault is already up to date", output="\n".join(log).strip())
 
-        changes = run_cmd(["git", "log", "--format=%s", f"{before}..{after}"], timeout=15)[1]
-        changed_files = run_cmd(["git", "diff", "--name-only", before, after], timeout=15)[1].split()
+        changes = cmd(["git", "log", "--format=%s", f"{before[:7]}..{after[:7]}"], timeout=15)[1]
+        changed_files = cmd(["git", "diff", "--name-only", before[:7], after[:7]], timeout=15)[1].split()
         _update_state(changes=[c for c in changes.splitlines() if c.strip()], updated=True, percent=70)
         if "requirements.txt" in changed_files:
             _update_state(step="install", label="Installing new libraries", percent=72)
             pip = [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"]
             if sys.prefix == sys.base_prefix:     # not a virtual environment: install for this user
                 pip.insert(4, "--user")
-            code, out = run_cmd(pip, timeout=600)
-            log.append(f"$ {' '.join(pip[1:])}\n{out}")
+            code, _ = cmd(pip, timeout=600)
             if code:
                 return fail("Installing the new libraries failed, so the server was not restarted.")
+        else:
+            log.append("\nrequirements.txt did not change: no libraries to install.")
 
         if SUPERVISED:
+            log.append("\nRestarting the server…")
             _update_state(running=False, done=True, ok=True, restarting=True, step="restart", percent=85,
-                          label="Restarting the server", output="\n\n".join(log))
+                          label="Restarting the server", output="\n".join(log).strip())
             schedule_restart()
         else:
             _update_state(running=False, done=True, ok=True, restarting=False, percent=100,
-                          label="Updated. Restart CineVault by hand to use the new version.", output="\n\n".join(log))
+                          label="Updated. Restart CineVault by hand to use the new version.", output="\n".join(log).strip())
     except Exception as e:     # never leave the page waiting on a dead thread
+        log.append(f"Error: {e}")
         fail(f"The update stopped with an error: {e}")
 
 

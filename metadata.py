@@ -81,6 +81,25 @@ def search(key, query, year=None, kind=None):
     data = _call(key, s=query, y=year, type=kind)
     for r in (data or {}).get("Search", []):
         out.append(_brief(r))
+    if out:
+        return out
+    # Nothing: OMDb may spell it with "&" for "and" (or the other way round), or with apostrophes
+    # the catalogue lost ("A Days Pleasure" for "A Day's Pleasure").
+    seen = set()
+    for variant in spelling_variants(query or ""):
+        for r in ((_call(key, s=variant, y=year, type=kind) or {}).get("Search", [])):
+            if r.get("imdbID") not in seen:
+                seen.add(r.get("imdbID"))
+                out.append(_brief(r))
+        if out:
+            return out
+    # Still nothing and the year is known: search its most telling word and keep look-alike titles.
+    if year:
+        words = sorted((w for w in db.norm(query).split() if len(w) > 3), key=len, reverse=True)
+        if words:
+            for r in ((_call(key, s=words[0], y=year, type=kind) or {}).get("Search", [])):
+                if similarity(r.get("Title", ""), query) >= 0.75:
+                    out.append(_brief(r))
     return out
 
 
@@ -111,11 +130,72 @@ def _title_variants(title):
     return list(dict.fromkeys(v.strip() for v in variants if v.strip()))
 
 
+# Catalogue titles often lose their apostrophes ("A Days Pleasure", "You Dont Mess With The Zohan"),
+# but OMDb matches words literally, so "Days" never finds "Day's". These spellings put them back.
+_CONTRACTIONS = {
+    "dont": "don't", "cant": "can't", "wont": "won't", "isnt": "isn't", "doesnt": "doesn't", "didnt": "didn't",
+    "aint": "ain't", "arent": "aren't", "wasnt": "wasn't", "werent": "weren't", "havent": "haven't",
+    "hasnt": "hasn't", "couldnt": "couldn't", "wouldnt": "wouldn't", "shouldnt": "shouldn't",
+    "im": "I'm", "ive": "I've", "youre": "you're", "youve": "you've", "youll": "you'll", "theyre": "they're",
+    "weve": "we've", "whats": "what's", "thats": "that's", "theres": "there's", "lets": "let's",
+}
+_NOT_POSSESSIVE = {"is", "as", "us", "was", "has", "his", "this", "its", "yes", "plus", "series", "news", "always",
+                   "perhaps", "unless", "less", "across", "famous", "jesus", "christmas", "bus", "gas", "atlas",
+                   "chaos", "lens", "kiss", "boss", "miss", "mess", "class", "glass", "grass", "cross", "dress"}
+MAX_APOSTROPHE_VARIANTS = 4
+
+
+def apostrophe_variants(title):
+    """Spellings of a title with its lost apostrophes put back, most likely first.
+
+    "A Days Pleasure" -> ["A Day's Pleasure"]; contractions are always fixed, and each plural-looking
+    word is tried as a possessive in turn (most titles have one), then all of them at once.
+    """
+    if "'" in title or "\u2019" in title:
+        return []
+    words = title.split()
+    fixed = []
+    for w in words:
+        m = re.fullmatch(r"([A-Za-z]+)([.,:!?]*)", w)
+        c = m and _CONTRACTIONS.get(m.group(1).lower())
+        if c:
+            c = c[0].upper() + c[1:] if w[0].isupper() else c   # keep the capital: "Dont" -> "Don't"
+            w = c + m.group(2)
+        fixed.append(w)
+    out = []
+    if fixed != words:
+        out.append(" ".join(fixed))
+    plural = [i for i, w in enumerate(fixed)
+              if re.fullmatch(r"[A-Za-z]{2,}s", w) and not w.lower().endswith(("ss", "us", "is")) and w.lower() not in _NOT_POSSESSIVE]
+    for i in plural:
+        out.append(" ".join(w[:-1] + "'s" if j == i else w for j, w in enumerate(fixed)))
+    if len(plural) > 1:
+        out.append(" ".join(w[:-1] + "'s" if j in plural else w for j, w in enumerate(fixed)))
+    return list(dict.fromkeys(out))[:MAX_APOSTROPHE_VARIANTS]
+
+
+def and_variants(title):
+    """OMDb treats "and" and "&" as different words: "Fast and Furious" -> ["Fast & Furious"]."""
+    if re.search(r"\s&\s", title):
+        return [re.sub(r"\s&\s", " and ", title)]
+    if re.search(r"(?i)\sand\s", title):
+        return [re.sub(r"(?i)\sand\s", " & ", title)]
+    return []
+
+
+def spelling_variants(title):
+    """Other ways OMDb may spell a catalogue title: "&"/"and" swapped, lost apostrophes put back."""
+    out = and_variants(title) + apostrophe_variants(title)
+    for v in and_variants(title):
+        out += apostrophe_variants(v)[:1]
+    return list(dict.fromkeys(out))
+
+
 _ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
 
 
 def _key(text):
-    words = [_ROMAN.get(w, w) for w in db.norm(text).split()]
+    words = [_ROMAN.get(w, w) for w in db.norm((text or "").replace("&", " and ")).split()]
     if words and words[0] in ("the", "a", "an"):
         words = words[1:]
     return " ".join(words)
@@ -167,6 +247,7 @@ def find_match(key, title, year=None, kind=None):
     """
     omdb_type = {"series": "series"}.get(kind)
     variants = _title_variants(title)
+    variants += [a for v in variants[:1] for a in spelling_variants(v) if a not in variants]
     calls = 0
 
     for variant in variants:
