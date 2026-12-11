@@ -443,9 +443,24 @@ def match_drive(conn, drive, entries, scanned=None):
             s += 1
         return s
 
-    for e in entries:
-        best = None
-        for r in rows:
+    # The folder or file recorded for a title is that title, whatever its name says now: matching may have
+    # changed the title to IMDb's ("Anderson Falls [2020]" became "Darkness Falls") or corrected the year.
+    by_path = {}
+    for r in rows:
+        if r["scan_path"]:
+            by_path.setdefault(_rel(r["scan_path"]), []).append(r)
+    pre = {}
+    for i, e in enumerate(entries):
+        for r in by_path.get(_rel(e.get("path")), []):
+            if (r["id"] not in used and (e.get("season") or None) == (r["season"] or None)
+                    and (not e.get("episodes") or not r["episodes"] or e["episodes"] == r["episodes"])):
+                used.add(r["id"])
+                pre[i] = r
+                break
+
+    for i, e in enumerate(entries):
+        best = (0, pre[i]) if i in pre else None
+        for r in rows if i not in pre else ():
             if r["id"] in used:
                 continue
             sc = score(e, r)

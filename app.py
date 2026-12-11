@@ -374,7 +374,12 @@ EDITION_SQL = ("CASE WHEN UPPER(COALESCE(i.remark,'')) LIKE '3D%' THEN '3D' "
                "WHEN i.quality = '2160p' THEN 'UHD' "
                "WHEN UPPER(COALESCE(i.remark,'')) LIKE 'TRUEHD%' THEN 'TrueHD' ELSE '' END")
 # Series parts (season + episode range) are kept apart too: X Files season 1 and season 2 are not duplicates.
-GKEY = (f"COALESCE(i.imdb_id, norm(i.title) || '|' || COALESCE(i.year,'')) || '|' || {EDITION_SQL} || "
+# A copy not matched yet takes the IMDb id of a matched copy with the same title and year (when that title
+# and year point to one IMDb id only), so a newly scanned drive's copies pair with the matched ones.
+GKEY_WITH = ("WITH title_ids AS (SELECT norm(title) AS n, year AS y, MIN(imdb_id) AS id FROM items "
+             "WHERE imdb_id IS NOT NULL GROUP BY 1, 2 HAVING COUNT(DISTINCT imdb_id) = 1) ")
+GKEY_JOIN = " LEFT JOIN title_ids ti ON i.imdb_id IS NULL AND ti.n = norm(i.title) AND ti.y IS i.year"
+GKEY = (f"COALESCE(i.imdb_id, ti.id, norm(i.title) || '|' || COALESCE(i.year,'')) || '|' || {EDITION_SQL} || "
         "'|' || COALESCE(i.season,'') || '|' || COALESCE(i.episodes,'')")
 
 
@@ -383,16 +388,16 @@ def duplicates():
     """Titles you own more than one copy of (same IMDb id, or same title + year, same version)."""
     with db.connect() as conn:
         groups = rows(conn.execute(
-            f"SELECT {GKEY} AS gkey, {EDITION_SQL} AS edition, "
+            f"{GKEY_WITH}SELECT {GKEY} AS gkey, {EDITION_SQL} AS edition, "
             "COUNT(*) AS n, MIN(i.title) AS title, MIN(i.year) AS year, "
             "SUM(i.size_bytes) AS bytes "
-            "FROM items i GROUP BY gkey HAVING COUNT(*) > 1 ORDER BY title COLLATE NOCASE"))
+            f"FROM items i{GKEY_JOIN} GROUP BY gkey HAVING COUNT(*) > 1 ORDER BY title COLLATE NOCASE"))
         keys = {g["gkey"]: g for g in groups}
         for g in groups:
             g["copies"] = []
         for d in rows(conn.execute(
-                f"SELECT {LIST_COLS}, {GKEY} AS gkey "
-                "FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id")):
+                f"{GKEY_WITH}SELECT {LIST_COLS}, {GKEY} AS gkey "
+                f"FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id{GKEY_JOIN}")):
             if d["gkey"] in keys:
                 keys[d["gkey"]]["copies"].append(shape_item(d))
         return jsonify(groups)

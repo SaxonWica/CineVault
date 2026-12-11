@@ -63,7 +63,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Quality is in `quality` (`2160p` = UltraHD).
 - Duplicates (`/api/duplicates`) group by IMDb id or norm(title)+year **and version**: 3D, UHD (2160p),
   TrueHD and regular copies are separate versions and not duplicates of each other. Different resolutions of
-  the same version (1080p vs 720p) are duplicates, as the user wants. The page (`#/duplicates?drive=<label>`) is a
+  the same version (1080p vs 720p) are duplicates, as the user wants. A copy not matched yet takes the IMDb id
+  of a matched copy with the same norm title and year (`GKEY_WITH`/`GKEY_JOIN`), so a newly scanned drive pairs up. The page (`#/duplicates?drive=<label>`) is a
   card on Extra tools, not in the sidebar; the drive filter keeps titles with a copy on that drive.
 - Deleting an item only removes the catalogue entry, never files on disk.
 - The library asks `/api/items` with `group=series`: all seasons of a series (`SERIES_KEY`: IMDb id, else the
@@ -113,7 +114,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
-  (title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
+  (first by recorded `scan_path` = the entry's path, whatever the title or year now says, since matching may
+  have renamed it; then title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. Rescanning a folder inside the disk (`scanned`, compared without the
   drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
   come back as `unknown_place` (kept unless ticked). `/api/scan/import` updates entries with `match_id` in place (file
