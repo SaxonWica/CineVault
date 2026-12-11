@@ -232,6 +232,23 @@ def similarity(a, b):
                SequenceMatcher(None, ka.replace(" ", ""), kb.replace(" ", "")).ratio())  # S.W.A.T. vs SWAT
 
 
+# Words a title may gain or lose and still name the same film ("Fast and Furious" / "Fast & Furious").
+FILLER_WORDS = {"the", "a", "an", "and", "of", "part", "movie", "film"}
+
+
+def adds_word(candidate, title):
+    """True when candidate is title with a meaningful whole word more: "No Man of God" for "Man of God".
+    OMDb's exact-title lookup (?t=) answers such near names, which are usually a different film."""
+    wc, wt = _key(candidate).split(), _key(title).split()
+    n = len(wt)
+    if not wt or len(wc) <= n:
+        return False
+    for i in range(len(wc) - n + 1):
+        if wc[i:i + n] == wt:
+            return any(w not in FILLER_WORDS for w in wc[:i] + wc[i + n:])
+    return False
+
+
 def _best_similarity(candidate, variants):
     return max(similarity(candidate, v) for v in variants)
 
@@ -280,6 +297,8 @@ def find_match(key, title, year=None, kind=None, tmdb=None):
             return None
         data = _call(key, t=variant, y=year, type=omdb_type, plot="full")
         calls += 1
+        if data and all(adds_word(data.get("Title", ""), v) for v in variants):
+            data = None                   # "No Man of God" for "Man of God": OMDb's near name, not the film
         if _acceptable(data, variants, year):
             return data
         if n == 0 and tmdb:
