@@ -31,7 +31,7 @@ REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half[ -]?sbs)\b"), ("3D-FULLSBS", r"\b(f
 WEB_RX = re.compile(r"\bweb(?:[ ._-]?(?:rip|dl|hd|r))?\b", re.I)
 # Release-name words that mark the end of the title part.
 TAG_RX = re.compile(r"\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|webrip|webr|web-?hd|"
-                    r"hdrip|dvdrip|dvd5|dvd9|hdtv|x264|x265|h264|h265|hevc|xvid|divx|remux|truehd|atmos|dts|ac3|"
+                    r"hdrip|dvdrip|dvd5|dvd9|hdtv|[xh][ .]?26[45]|hevc|xvid|divx|mp4|mkv|remux|truehd|atmos|dts|ac3|"
                     r"aac|10bit|hdr|3d|h-?sbs|half-?sbs|extended|unrated|remastered|proper|repack)\b", re.I)
 YEAR_RX = re.compile(r"[\[(\s._-]((?:19[0-9]|20[0-9])[0-9])(?=[\])\s._-]|$)")
 SEASON_RX = re.compile(r"\b(?:s(\d{1,2})(?:e\d{1,3})?|season[ ._-]?(\d{1,2}))\b", re.I)
@@ -244,8 +244,12 @@ def looks_like_series(path, name, nested=True):
 YEARS_IN_BRACKETS_RX = re.compile(r"[\[(]\s*((?:19|20)\d\d)(?:\s*-\s*(?:19|20)?\d{2,4})?\s*[\])]")
 
 
+# "Seasons 01-09", "Season 1 - 5", "Complete Seasons 1 to 3": not part of the series' title
+SEASONS_WORDS_RX = re.compile(r"(?i)(?<![a-z0-9])(?:complete\s+)?seasons?[ ._-]*\d{1,2}(?:\s*(?:-|to|&)\s*\d{1,2})?(?!\d)")
+
+
 def _series_title_year(name):
-    clean = END_RX.sub(" ", name)
+    clean = SEASONS_WORDS_RX.sub(" ", END_RX.sub(" ", name))
     years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", clean)]
     clean = YEARS_IN_BRACKETS_RX.sub(" ", clean)
     info = parse_name(clean)
@@ -421,15 +425,23 @@ def match_drive(conn, drive, entries, scanned=None):
         for r in rows:
             r["unknown_place"] = not r["scan_path"]
     used = set()
+    # The seasons of one series answer to each other's names: season 1 recorded as "The Smurfs" and
+    # seasons 2-9 as "The Smurfs Seasons 01-09" are all found by either name.
+    series_names = {}
+    for r in rows:
+        if r["kind"] == "series" and r["imdb_id"]:
+            series_names.setdefault(r["imdb_id"], set()).update(x for x in (r["title"], r["imdb_title"]) if x)
 
     def score(e, r):
         if (e.get("season") or None) != (r["season"] or None):
             return None
         if e.get("year") and r["year"] and abs(int(e["year"]) - int(r["year"])) > 1:
             return None
+        names = series_names.get(r["imdb_id"]) if r["kind"] == "series" else None
+        names = names or {x for x in (r["title"], r["imdb_title"]) if x}
         if db.norm(e["title"]) == db.norm(r["title"]):
             s = 10
-        elif similarity(e["title"], r["title"]) >= 0.9 or (r["imdb_title"] and similarity(e["title"], r["imdb_title"]) >= 0.9):
+        elif any(similarity(e["title"], n) >= 0.9 for n in names):
             s = 5
         else:
             return None

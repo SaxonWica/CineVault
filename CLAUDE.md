@@ -115,7 +115,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (first by recorded `scan_path` = the entry's path, whatever the title or year now says, since matching may
-  have renamed it; then title or IMDb title similarity >= 0.9, same season, compatible year), returning `match`/`status` per entry and
+  have renamed it; then title or IMDb title similarity >= 0.9, same season, compatible year; the seasons of one
+  series (same IMDb id) answer to each other's titles, and series titles drop "Seasons 01-09"), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. Rescanning a folder inside the disk (`scanned`, compared without the
   drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
   come back as `unknown_place` (kept unless ticked). `/api/scan/import` updates entries with `match_id` in place (file
