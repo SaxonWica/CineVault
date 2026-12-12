@@ -387,21 +387,106 @@ def _scan(path, progress=None):
     listed = [e for e in _listdir(path) if e.name.lower() not in SKIP_DIRS and not e.name.startswith(".")]
     for n, e in enumerate(listed):
         report(n, len(listed), e.name)
-        is_dir = e.is_dir(follow_symlinks=False)
-        if is_dir and e.name.upper().startswith("[PACK]"):
-            coll = e.name[6:].strip() or None
-            for c in _listdir(e.path):
-                cdir = c.is_dir(follow_symlinks=False)
-                if cdir or os.path.splitext(c.name)[1].lower() in VIDEO_EXT:
-                    out.append(_entry(c.path, c.name, cdir, coll))
-        elif is_dir and looks_like_series(e.path, e.name):
-            out.extend(series_entries(e.path, e.name))
-        elif is_dir or os.path.splitext(e.name)[1].lower() in VIDEO_EXT:
-            ent = _entry(e.path, e.name, is_dir)
-            if ent["videos"] or ent["size_bytes"]:
-                out.append(ent)
+        out.extend(_entries_of(e, lambda child, n=n: report(n, len(listed), child)))
     report(len(listed), len(listed), None)
     return path, out
+
+
+def _entries_of(e, report, depth=0):
+    """The scan entries of one item of a folder: a title, a [PACK] collection's titles, a series' seasons, or the
+    titles inside a category folder ("Series", "Movies", "1080p TrueHD"), which is looked through."""
+    is_dir = e.is_dir(follow_symlinks=False)
+    if is_dir and e.name.upper().startswith("[PACK]"):
+        coll = e.name[6:].strip() or None
+        out = []
+        for c in _listdir(e.path):
+            cdir = c.is_dir(follow_symlinks=False)
+            if cdir or os.path.splitext(c.name)[1].lower() in VIDEO_EXT:
+                report(f"{e.name} / {c.name}")
+                out.append(_entry(c.path, c.name, cdir, coll))
+        return out
+    if is_dir and depth < CATEGORY_MAX_DEPTH and is_category(e.path, e.name):
+        out = []
+        for c in _listdir(e.path):
+            if c.name.lower() in SKIP_DIRS or c.name.startswith("."):
+                continue
+            report(f"{e.name} / {c.name}")
+            out.extend(_entries_of(c, lambda child, c=c: report(f"{e.name} / {child}"), depth + 1))
+        info = parse_name(e.name)
+        _inherit(out, info["quality"], info["remark"])        # "1080p TrueHD": the titles inside are 1080p TrueHD
+        if COLLECTION_DIR_RX.search(e.name):        # "Super Mario Collection (TV Series, Cartoons & Movies)" -> Super Mario
+            name = COLLECTION_DIR_RX.sub(" ", re.sub(r"[\[(][^\])]*[\])]", " ", e.name))
+            name = re.sub(r"\s+", " ", name).strip(" -_.") or e.name
+            for x in out:
+                x["collection"] = x.get("collection") or name
+        return out
+    if is_dir and looks_like_series(e.path, e.name):
+        return series_entries(e.path, e.name)
+    if is_dir or os.path.splitext(e.name)[1].lower() in VIDEO_EXT:
+        ent = _entry(e.path, e.name, is_dir)
+        if ent["videos"] or ent["size_bytes"]:
+            return [ent]
+    return []
+
+
+CATEGORY_MAX_DEPTH = 3
+# Sub-folders that belong to one title rather than being titles of their own
+PART_DIR_RX = re.compile(r"(?i)^(extras?|featurettes?|bonus|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes|trailers?|"
+                         r"specials?|subs?|subtitles?|samples?|artwork|covers?|scans?|bdmv|video_ts|audio_ts|certificate|"
+                         r"(cd|dvd|disc|disk|part)[ ._-]?\d{1,2})$")
+COLLECTION_DIR_RX = re.compile(r"(?i)\b(collection|trilogy|quadrilogy|saga|anthology|box[ ._-]?set)\b")
+BIG_VIDEO = 50 * 1000 * 1000
+
+
+def is_category(path, name):
+    """Is this folder a category that holds separate titles ("Series", "Movies", "1080p TrueHD", "Kids"), rather than
+    one title? Its name has no year or season, it holds no film of its own, its sub-folders are not seasons,
+    episodes or parts, and most of them are titles: a year or season in the name, a series, or a video inside."""
+    if YEAR_RX.search(f" {name} ") or SEASON_TOKEN_RX.search(name) or SEASON_RANGE_RX.search(name):
+        return False
+    try:
+        items = list(os.scandir(path))
+    except OSError:
+        return False
+    subs = []
+    for i in items:
+        try:
+            if i.is_file() and os.path.splitext(i.name)[1].lower() in VIDEO_EXT and i.stat().st_size >= BIG_VIDEO:
+                return False                               # a film (or episode) of its own: one title
+            if i.is_dir() and i.name.lower() not in SKIP_DIRS and not i.name.startswith("."):
+                subs.append(i)
+        except OSError:
+            continue
+    if len(subs) < 2 or any(PART_DIR_RX.match(d.name) for d in subs):
+        return False
+    if has_season_subdirs(path):
+        return False
+    # Seasons of one show, whatever follows the season number ("Penn.and.Teller.Bullshit.S01.DVDRip.XviD-FQM",
+    # "...S02...-FFNDVD"): a series, not a category
+    shows = set()
+    seasonal = 0
+    for d in subs:
+        m = SEASON_TOKEN_RX.search(d.name) or SEASON_RANGE_RX.search(d.name)
+        if m:
+            seasonal += 1
+            shows.add(db.norm(d.name[:m.start()]))
+    if seasonal * 2 >= len(subs) and len(shows - {""}) <= 1:
+        return False
+    if sum(episode_info(d.name + ".x")[1] is not None for d in subs) * 2 >= len(subs):
+        return False                                       # episodes, each in its own folder
+    titled = 0
+    for d in subs:
+        if YEAR_RX.search(f" {d.name} ") or SEASON_TOKEN_RX.search(d.name) or SEASON_RANGE_RX.search(d.name) \
+                or d.name.upper().startswith("[PACK]") or _holds_video(d.path) or looks_like_series(d.path, d.name, nested=False):
+            titled += 1
+    return titled >= 2 and titled * 2 >= len(subs)
+
+
+def _holds_video(path):
+    try:
+        return any(os.path.splitext(n)[1].lower() in VIDEO_EXT for n in os.listdir(path))
+    except OSError:
+        return False
 
 
 def mark_existing(conn, entries):

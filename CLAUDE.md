@@ -86,6 +86,14 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   and lists each copy.
 - Search (`q`): words of 3+ letters match anywhere, shorter words and numbers only whole words; apostrophes
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
+- Category folders: a folder inside the scanned one that holds separate titles ("Series", "Movies", "1080p TrueHD",
+  "Gundam" with several shows) is looked through, up to 3 levels (`scanner.is_category`: no year or season in its
+  name, no film of its own, no season/episode/part sub-folders, sub-folders mostly titles; seasons of one show with
+  different release suffixes stay a series). Its quality/edition pass to the titles inside, and a "... Collection" /
+  trilogy / saga name becomes their collection. So scanning a drive root gives the same titles as its main folder.
+- The subtitle check calls a `tick` before every file: Stop (`job["cancel"]`) works inside a title with many files,
+  and a 5 ms pause per file keeps the server answering during big scans. The rescan page asks before scanning a
+  folder other than the drive's last scanned one.
 - A scan also reads quality and edition from the folder it starts in and the folders above it (`scanner.folder_tags`:
   `\\saxonnuc\jk8tba\1080p TrueHD` -> 1080p, TrueHD) for entries whose own names do not say; a 3D or TrueHD
   folder also wins over WebRip.

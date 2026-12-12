@@ -1108,7 +1108,8 @@ def run_scan(path, rescan, job=None, all_subs=False):
     if job and skip:
         job["skipped"] = len(skip)
     skip_ids = {id(e) for e in skip}
-    add_language_and_subs([e for e in entries if id(e) not in skip_ids], report("subs"))
+    add_language_and_subs([e for e in entries if id(e) not in skip_ids], report("subs"),
+                          (lambda: bool(job.get("cancel"))) if job else None)
     for e in skip:                     # keep what the catalogue says; the import changes nothing for them
         e["audio"] = scanner.name_flags(e["name"].split(" / ")[0])[0] or e["match"].get("audio")
         e["subtitle"] = e["match"]["subtitle"]
@@ -1199,14 +1200,24 @@ def scan_job(job_id):
     return jsonify(out)
 
 
-def add_language_and_subs(entries, progress=None):
+def add_language_and_subs(entries, progress=None, cancelled=None):
     """Language and subtitles for each scanned title: the language code and NoSub written after the year in the
-    folder name, and English subtitles found inside the video or next to it (subtitles.check_entry)."""
+    folder name, and English subtitles found inside the video or next to it (subtitles.check_entry).
+    cancelled() is asked before every file, so Stop works inside a title with many files; a short pause per
+    file leaves the server time to answer other pages while a big scan runs."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
+    import time
+
+    def tick():
+        if cancelled and cancelled():
+            raise ScanCancelled()
+        time.sleep(0.005)
 
     def one(e):
         try:
-            return subtitles.check_entry(e)
+            return subtitles.check_entry(e, tick)
+        except ScanCancelled:
+            raise
         except Exception:          # an unreadable file never stops a scan
             return None
 

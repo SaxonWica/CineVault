@@ -9,6 +9,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+import db
 import scanner
 
 SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup", ".smi"}
@@ -458,18 +459,24 @@ def _sub_info(sub, videos):
     return {"file": name, "lang": lang, "how": how, "forced": forced, "video": owner}
 
 
-def check_entry(e):
+def check_entry(e, tick=None):
+    """tick() is called before each file is read: it may raise to stop, or pause to let other work run."""
+    tick = tick or (lambda: None)
     videos, subs = _files(e["path"], e["is_dir"])
-    if e.get("kind") == "series" and e.get("season") and str(e["season"]).isdigit():
+    if e.get("kind") in db.SERIES_KINDS and e.get("season") and str(e["season"]).isdigit():
         season = int(e["season"])          # a season entry may share its folder with the other seasons
         own = [v for v in videos if scanner.episode_info(os.path.basename(v))[0] in (season, None)]
         videos = own or videos
     # .sub files of a VobSub pair are described by their .idx
     idx = {os.path.splitext(s)[0].lower() for s in subs if s.lower().endswith(".idx")}
     subs = [s for s in subs if not (s.lower().endswith(".sub") and os.path.splitext(s)[0].lower() in idx)]
-    ext_subs = [_sub_info(s, videos) for s in subs]
+    ext_subs = []
+    for s in subs:
+        tick()
+        ext_subs.append(_sub_info(s, videos))
     per_video = []
     for v in videos:
+        tick()
         res = _check_video(v)
         inside_en = bool(res["tracks"]) and any(t["lang"] == "en" and not t["forced"] for t in res["tracks"])
         outside_en = any(s["lang"] == "en" and not s["forced"] and s["video"] == v for s in ext_subs)

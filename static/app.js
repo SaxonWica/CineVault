@@ -1963,6 +1963,11 @@ async function renderScan(params) {
   $("#scanGo").onclick = async () => {
     const path = $("#scanPath").value.trim();
     if (!path) return toast("Type or browse to a folder first", "err");
+    const normP = x => x.replace(/[\\/]+$/, "").toLowerCase();
+    if (rescan && last?.path && last.mounted && normP(path) !== normP(last.path)
+        && !confirm(`The last scan of ${rescan} read\n${last.path}\n\nYou chose\n${path}\n\n`
+          + `${normP(last.path).startsWith(normP(path) + "\\") ? "That is the whole drive (or a bigger part of it), so the scan takes longer. " : ""}`
+          + `Scan the folder you chose? Cancel to go back and change it.`)) return;
     const btn = $("#scanGo");
     btn.disabled = true;
     btn.textContent = "Scanning…";
