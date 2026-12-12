@@ -352,23 +352,28 @@ def _inherit(entries, quality, remark):
     return entries
 
 
-def scan(path):
-    """Detect the titles in a folder. Returns a list of entries (nothing is written)."""
+def scan(path, progress=None):
+    """Detect the titles in a folder. Returns a list of entries (nothing is written).
+    progress(done, total, name) is called before each entry of the folder is read (it may raise to stop)."""
     path = os.path.abspath(os.path.expanduser(path.strip().strip('"')))
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
-    path_out, entries = _scan(path)
+    path_out, entries = _scan(path, progress)
     return path_out, _inherit(entries, *folder_tags(path))
 
 
-def _scan(path):
+def _scan(path, progress=None):
+    report = progress or (lambda *a: None)
     root_name = os.path.basename(path.rstrip("\\/")) or path
+    report(0, 1, root_name)
     if looks_like_series(path, root_name, nested=False):
-        return path, series_entries(path, root_name)
+        out = series_entries(path, root_name)
+        report(1, 1, None)
+        return path, out
     out = []
-    for e in _listdir(path):
-        if e.name.lower() in SKIP_DIRS or e.name.startswith("."):
-            continue
+    listed = [e for e in _listdir(path) if e.name.lower() not in SKIP_DIRS and not e.name.startswith(".")]
+    for n, e in enumerate(listed):
+        report(n, len(listed), e.name)
         is_dir = e.is_dir(follow_symlinks=False)
         if is_dir and e.name.upper().startswith("[PACK]"):
             coll = e.name[6:].strip() or None
@@ -382,6 +387,7 @@ def _scan(path):
             ent = _entry(e.path, e.name, is_dir)
             if ent["videos"] or ent["size_bytes"]:
                 out.append(ent)
+    report(len(listed), len(listed), None)
     return path, out
 
 

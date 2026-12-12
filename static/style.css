@@ -103,6 +103,11 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); }
 .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
 .bar.warn > i { background: #e88b3a; }
 .bar.over > i { background: var(--danger); }
+/* drive usage: green → yellow → red across the whole bar (usageBar sets the size so the fill is a slice of it) */
+.bar.heat > i { background: linear-gradient(90deg, #4cc07a 0%, #9fcf4a 35%, #f0c04c 62%, #ef8a3c 82%, #e5484d 100%) left / 100% 100% no-repeat; }
+.bar.heat.over > i { background: var(--danger); }
+.usage-pct { flex: none; text-align: right; font-size: 20px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.usage-pct span { display: block; margin-top: 3px; font-size: 10px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 
 /* ---------- drives ---------- */
 .drive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
@@ -571,3 +576,16 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
 .fn-new:focus { border-color: var(--accent); outline: none; }
 .fn-new.bad { border-color: #ff8b8b; }
+
+/* Settings → Server → Change log */
+.cl-list { max-height: 55vh; overflow: auto; padding-right: 6px; }
+.cl-day { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .05em; }
+.cl-list ul, .cl-new ul { margin: 0; padding-left: 18px; }
+.cl-list li, .cl-new li { margin: 3px 0; line-height: 1.4; }
+.cl-pending { margin: 4px 0 8px; }
+.cl-new { padding: 10px 12px; border: 1px solid rgba(240, 180, 76, .45); border-radius: 10px; background: rgba(240, 180, 76, .06); }
+
+/* scan progress */
+.scan-prog { margin-top: 14px; }
+.scan-now { display: flex; align-items: center; gap: 12px; margin-top: 6px; font-size: 12px; }
+.scan-now span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS drives (
     location       TEXT,
     media          TEXT NOT NULL DEFAULT 'hdd',     -- hdd | disc (DVD/CD from the old DivX sheets)
     disk_id        TEXT,                            -- id in CineVault-drive.json at the disk's root (drivetag.py)
-    last_root      TEXT                             -- where the disk was mounted at the last scan (a drive letter or share)
+    last_root      TEXT,                            -- where the disk was mounted at the last scan (a drive letter or share)
+    last_scan_path TEXT                             -- the folder the last scan of this drive read (to offer it on a rescan)
 );
 
 -- Metadata from IMDb (via OMDb), shared by every copy of the same title.
@@ -151,6 +152,7 @@ DRIVE_UPGRADES = [
     ("brand", "TEXT"), ("model", "TEXT"), ("serial", "TEXT"), ("purchased", "TEXT"),
     ("status", "TEXT NOT NULL DEFAULT 'active'"), ("location", "TEXT"),
     ("media", "TEXT NOT NULL DEFAULT 'hdd'"), ("disk_id", "TEXT"), ("last_root", "TEXT"),
+    ("last_scan_path", "TEXT"),
 ]
 DRIVE_MEDIA = ("hdd", "disc")
 

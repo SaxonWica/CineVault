@@ -22,7 +22,8 @@ Command-line options `--host`, `--port` and `--allow-remote` (alias `--allow-rem
 `python app.py` is a supervisor: it runs the server as a child process (`CINEVAULT_SUPERVISED=1`) and starts it
 again when the child exits with code 75. Settings → Server uses that: `/api/system/update` runs `git pull --ff-only`
 (plus `py -m pip install` when requirements.txt changed) and restarts; `/api/system/restart` just restarts. The
-child exits when the supervisor dies. `--no-supervisor` runs the server directly. When testing a restart, kill only
+child exits when the supervisor dies. Settings → Server → Change log (`/api/system/changelog`) lists `git log` by day with build
+numbers; `check=1` runs `git fetch` and lists what an update would bring (`pending`). `run_cmd` decodes output as UTF-8. `--no-supervisor` runs the server directly. When testing a restart, kill only
 the test server's processes, never the user's.
 
 The user runs it on saxonnuc (Windows, Bitdefender) with the python.org Python and no virtual environment:
@@ -115,13 +116,18 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Copies of an item (`metadata.copies_sql`): same norm title and year, or for a series every season with the same
   norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
+- Scans run in the background: the page posts `/api/scan` with `background: true` and polls
+  `/api/scan/job/<id>` (`DELETE` stops it) for phase (`read` folders, `subs` subtitle check, `compare`), done/total,
+  current name and percent (`SCAN_PHASES`); `run_scan` does the work, `scanner.scan(path, progress)` reports per
+  top-level entry. Without `background` it answers directly as before. Finished jobs are forgotten after an hour.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (first by recorded `scan_path` = the entry's path, whatever the title or year now says, since matching may
   have renamed it; then title or IMDb title similarity >= 0.9, same season, compatible year; the seasons of one
   series (same IMDb id) answer to each other's titles, and series titles drop "Seasons 01-09"), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. Rescanning a folder inside the disk (`scanned`, compared without the
   drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
-  come back as `unknown_place` (kept unless ticked). `/api/scan/import` updates entries with `match_id` in place (file
+  come back as `unknown_place` (kept unless ticked). Each import with a `path` stores it in `drives.last_scan_path`; the rescan page
+  offers it on the drive's current letter (`/api/drives/<label>/last_scan`, via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
 
 - Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):

@@ -83,9 +83,24 @@ function usageClass(used, cap) {
   return p > 1 ? "over" : p > 0.92 ? "warn" : "";
 }
 
+// Drive usage bar: the fill is a slice of one green → yellow → red gradient spanning the whole bar, so a nearly
+// empty drive shows only green and a nearly full one runs into red. Over capacity: solid red.
 function usageBar(used, cap, cls = "") {
   const pct = cap ? Math.min(100, (used / cap) * 100) : 0;
-  return `<div class="bar ${usageClass(used, cap)} ${cls}"><i style="width:${pct.toFixed(1)}%"></i></div>`;
+  const spread = pct > 0 ? `background-size:${(10000 / pct).toFixed(1)}% 100%` : "";
+  return `<div class="bar heat ${usageClass(used, cap)} ${cls}"><i style="width:${pct.toFixed(1)}%;${spread}"></i></div>`;
+}
+
+// Whole percent used; 100 only when the drive is really full (99.85 % with 6 GB free shows 99).
+function usagePct(used, cap) {
+  const p = Math.round(used / cap * 100);
+  return used < cap ? Math.min(p, 99) : p;
+}
+
+// The colour of a usage share on the same scale (0 → green, 0.5 → yellow, 1 → red), for the percentage text.
+function usageColor(used, cap) {
+  const p = Math.max(0, Math.min(1, used / cap));
+  return `hsl(${Math.round(130 * (1 - p))} 62% 56%)`;
 }
 
 function parseHash() {
@@ -274,6 +289,8 @@ function driveCard(d) {
       <div class="drive-icon"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="17" cy="12" r="1.3"/><path d="M6 12h6"/></svg></div>
       <div style="flex:1;min-width:0"><div class="label">${esc(d.label)} ${statusChip(d.status)}</div>
         <div class="faint">${fmtInt(d.items)} titles${d.location ? ` · ${esc(d.location)}` : ""}</div></div>
+      ${d.capacity_bytes ? `<div class="usage-pct" style="color:${usageColor(d.used_bytes, d.capacity_bytes)}"
+        title="${fmtBytes(d.used_bytes)} of ${fmtBytes(d.capacity_bytes, 1)} used">${usagePct(d.used_bytes, d.capacity_bytes)}%<span>used</span></div>` : ""}
     </div>
     ${usageBar(d.used_bytes, d.capacity_bytes)}
     <div class="meta"><span>${fmtBytes(d.used_bytes)} used</span>
@@ -1910,6 +1927,10 @@ async function renderScan(params) {
   if (lastScan && !p.get("new") && !(rescan && lastScan.rescan_drive !== rescan)) return renderScanConfirm(lastScan, drives, facets);
   const recent = JSON.parse(localStorage.getItem("cv.scanPaths") || "[]");
   const byDrive = JSON.parse(localStorage.getItem("cv.scanPathByDrive") || "{}");
+  // A rescan starts from the folder the drive's last scan read, on the letter or share the drive has now.
+  let last = null;
+  if (rescan) { try { last = await api(`/api/drives/${encodeURIComponent(rescan)}/last_scan`); } catch (e) { /* none */ } }
+  const startPath = p.get("path") || (rescan && (last?.path || byDrive[rescan])) || recent[0] || "";
   view.innerHTML = `
     ${rescan ? `<a class="back-link" href="#/drive/${encodeURIComponent(rescan)}"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>${esc(rescan)}</a>` : ""}
     <div class="page-head"><div><h1>${rescan ? `Rescan ${esc(rescan)}` : "Scan folder"}</h1>
@@ -1918,14 +1939,18 @@ async function renderScan(params) {
         : "Read a folder or a whole disk and record what is in it on one of your drives. Nothing is recorded until you confirm."}</div></div></div>
     <div class="card-panel scan-panel">
       <div class="field"><label>Folder to scan${rescan ? ` <span class="faint">(the root of ${esc(rescan)}, or the folder that holds everything on it)</span>` : ""}</label>
-        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(p.get("path") || (rescan && byDrive[rescan]) || recent[0] || "")}">
-          <button class="btn" id="browse">Browse…</button></div></div>
+        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(startPath)}">
+          <button class="btn" id="browse">Browse…</button></div>
+        ${rescan && last?.path && !p.get("path") ? `<div class="faint" style="margin-top:4px">The folder the last scan of ${esc(rescan)} read${
+          last.mounted ? (last.path !== last.recorded ? ` (it was <code>${esc(last.recorded)}</code>; the drive is now at another letter)` : "")
+            : ` · <span style="color:#ff8b8b">${esc(rescan)} does not seem to be connected</span>`}.</div>` : ""}</div>
       ${rescan ? `<input type="hidden" id="scanDrive" value="${esc(rescan)}">` : `<div class="field"><label>Record on drive <span class="faint">(you can change it on the next page)</span></label>
         <input type="text" id="scanDrive" list="scanDrives" placeholder="Drive label, e.g. 4TB-G" style="width:220px" value="${esc(p.get("drive") || "")}">
         <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>`}
       <div class="faint" style="margin:-4px 0 14px">Each sub-folder becomes one title, and so does each video file lying directly in the folder.
         A folder named "[PACK] Name" is a collection: the titles inside it get that collection.</div>
       <button class="btn primary" id="scanGo">Scan</button>
+      <div id="scanProg" class="srv-progress scan-prog" hidden></div>
       ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
     </div>`;
   $$("[data-path]", view).forEach(a => a.onclick = e => { e.preventDefault(); $("#scanPath").value = a.dataset.path; });
@@ -1936,9 +1961,10 @@ async function renderScan(params) {
     if (!path) return toast("Type or browse to a folder first", "err");
     const btn = $("#scanGo");
     btn.disabled = true;
-    btn.textContent = "Scanning… (large disks can take a minute)";
+    btn.textContent = "Scanning…";
     try {
-      const r = await api("/api/scan", { method: "POST", body: { path, rescan_drive: rescan || undefined } });
+      const r = await scanWithProgress({ path, rescan_drive: rescan || undefined }, $("#scanProg"));
+      if (!r) { btn.disabled = false; btn.textContent = "Scan"; return; }     // stopped
       localStorage.setItem("cv.scanPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
       r.drive = $("#scanDrive").value.trim() || r.suggested_drive || "";
       r.entries.forEach((e, i) => {
@@ -1961,13 +1987,47 @@ async function renderScan(params) {
         toast(rescan ? "Nothing found there. Check the folder: nothing was changed." : "No folders or video files found there", "err");
         btn.disabled = false; btn.textContent = "Scan"; return;
       }
-      if (location.hash === "#/scan") route(); else go("scan");
+      if (location.hash.startsWith("#/scan")) { if (location.hash === "#/scan") route(); else go("scan"); }
+      else toast(`Scan finished: ${r.entries.length} titles found. Open “Scan folder” to check and record them.`, "ok");
     } catch (e) {
       toast(e.message, "err");
-      btn.disabled = false;
-      btn.textContent = "Scan";
+      if (btn.isConnected) { btn.disabled = false; btn.textContent = "Scan"; }
     }
   };
+}
+
+// Run a scan in the background and show what CineVault is doing in `box`: the step, a progress bar, the folder
+// or file it is at, how many of how many, and the time taken, with a Stop button. Resolves to the scan result,
+// or null when stopped.
+async function scanWithProgress(body, box) {
+  const { job } = await api("/api/scan", { method: "POST", body: { ...body, background: true } });
+  const secs = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  const draw = j => {
+    if (!box.isConnected) return;
+    box.hidden = false;
+    const count = j.total ? `${Math.min(j.done + (j.phase === "read" && j.done < j.total ? 1 : 0), j.total)} of ${j.total}` : "";
+    const what = { read: "Reading folder sizes and names", subs: "Checking subtitles inside the videos and next to them",
+                   compare: "Comparing with the catalogue" }[j.phase] || j.label;
+    box.innerHTML = `<div class="srv-step"><span>${esc(what)}${count ? ` · <b>${count}</b>` : ""}</span><b>${Math.round(j.percent || 0)}%</b></div>
+      <div class="bar progress"><i style="width:${Math.max(2, j.percent || 0).toFixed(1)}%"></i></div>
+      <div class="scan-now"><span class="faint" title="${esc(j.current || "")}">${j.current ? esc(j.current) : "&nbsp;"}</span>
+        <span class="faint">${secs(j.elapsed || 0)}</span>
+        <button class="btn small ghost" data-stop ${j.cancel ? "disabled" : ""}>${j.cancel ? "Stopping…" : "Stop"}</button></div>`;
+    $("[data-stop]", box).onclick = ev => { ev.target.disabled = true; ev.target.textContent = "Stopping…";
+      api(`/api/scan/job/${job}`, { method: "DELETE" }).catch(() => {}); };
+  };
+  for (;;) {
+    let j;
+    try { j = await api(`/api/scan/job/${job}`); }
+    catch (e) { if (/not known/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1000)); continue; }
+    draw(j);
+    if (!j.running) {
+      if (j.cancelled) { box.hidden = true; toast("Scan stopped. Nothing was changed.", "ok"); return null; }
+      if (j.error) { box.hidden = true; throw new Error(j.error); }
+      return j.result;
+    }
+    await new Promise(r => setTimeout(r, 400));
+  }
 }
 
 function renderScanConfirm(scan, drives, facets) {
@@ -2243,6 +2303,38 @@ function friendlyDate(iso) {
   return date;
 }
 
+/* Change log: the running version's changes by day, plus (after a git fetch) what an update would bring. */
+function showChangelog(sys) {
+  const m = modal(`<div class="modal-body">
+      <h2>Change log</h2>
+      <p class="faint">Running build ${esc(sys.build ?? sys.commit ?? "?")}. Newest changes first.</p>
+      <div id="clPending" class="cl-pending"><span class="faint">Checking GitHub for changes not installed yet…</span></div>
+      <div id="clList" class="cl-list"><div class="loading">Loading…</div></div>
+    </div>
+    <div class="modal-foot"><button class="btn primary" data-act="close">Close</button></div>`);
+  m.on("close", m.close);
+  const day = iso => new Date(iso).toLocaleDateString([], { weekday: "short", day: "numeric", month: "long", year: "numeric" });
+  const list = commits => {
+    let html = "", last = "";
+    for (const c of commits) {
+      const d = day(c.date);
+      if (d !== last) { if (last) html += "</ul>"; html += `<div class="cl-day">${esc(d)}</div><ul>`; last = d; }
+      html += `<li><span>${esc(c.subject)}</span> <span class="faint" title="git commit ${esc(c.commit)}">${c.build ? `build ${c.build}` : esc(c.commit)}</span></li>`;
+    }
+    return html + (last ? "</ul>" : "");
+  };
+  api("/api/system/changelog").then(r => { $("#clList").innerHTML = list(r.commits); })
+    .catch(e => { $("#clList").innerHTML = `<p style="color:#ff8b8b">${esc(e.message)}</p>`; });
+  api("/api/system/changelog?check=1").then(r => {
+    const box = $("#clPending");
+    if (!box) return;
+    if (r.fetch_error) box.innerHTML = `<span class="faint">Could not check GitHub: ${esc(r.fetch_error)}</span>`;
+    else if (!r.pending.length) box.innerHTML = `<span class="faint">✓ This is the latest version: there is nothing new on GitHub.</span>`;
+    else box.innerHTML = `<div class="cl-new"><b>${r.pending.length} ${r.pending.length === 1 ? "change" : "changes"} not installed yet</b>
+        <span class="faint">· “Update and restart server” brings ${r.pending.length === 1 ? "it" : "them"}</span>${list(r.pending)}</div>`;
+  }).catch(e => { const box = $("#clPending"); if (box) box.innerHTML = `<span class="faint">Could not check GitHub: ${esc(e.message)}</span>`; });
+}
+
 async function setupServerPanel() {
   const info = $("#serverInfo"), out = $("#srvOutput"), prog = $("#srvProgress");
   const btns = [$("#srvUpdate"), $("#srvRestart")];
@@ -2328,6 +2420,9 @@ async function setupServerPanel() {
     catch (e) { setProgress(100, e.message, "err"); toast(e.message, "err"); enable(); }
   };
 
+  $("#srvLog").disabled = !sys.git;
+  $("#srvLog").onclick = () => showChangelog(sys);
+
   // An update already running (page reloaded mid-way): keep following it.
   try { const r = await api("/api/system/update"); if (r.running) { btns.forEach(b => b.disabled = true); followUpdate(); } } catch (e) { /* ignore */ }
 }
@@ -2408,6 +2503,7 @@ async function renderSettings() {
       <div class="inline" style="margin-top:12px">
         <button class="btn primary" id="srvUpdate">Update and restart server</button>
         <button class="btn" id="srvRestart">Restart server</button>
+        <button class="btn ghost" id="srvLog" title="What changed in each version, and what an update would bring">Change log</button>
       </div>
       <p class="faint" style="margin-top:8px">Update downloads the latest version from GitHub, installs any new libraries, and restarts CineVault if anything changed.
         A running movie-info fetch stops on restart; start it again afterwards. Your catalogue is not touched.</p>

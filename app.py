@@ -230,6 +230,24 @@ def mounted_drives():
     return jsonify(drivetag.mounted_drives(drives))
 
 
+@app.get("/api/drives/<path:label>/last_scan")
+def drive_last_scan(label):
+    """The folder the last scan of this drive read, on the letter or share the drive has now: {path, recorded,
+    mounted}. path is the recorded one when the drive is not connected (or was never scanned: null)."""
+    with db.connect() as conn:
+        d = conn.execute("SELECT label, disk_id, last_root, last_scan_path FROM drives WHERE label = ?",
+                         (label,)).fetchone()
+    if not d:
+        abort(404, f"Unknown drive {label}")
+    recorded = d["last_scan_path"]
+    if not recorded:
+        return jsonify({"path": None, "recorded": None, "mounted": False})
+    root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], recorded)
+    if not root:
+        return jsonify({"path": recorded, "recorded": recorded, "mounted": False})
+    return jsonify({"path": os.path.join(root, drivetag.rel_to_root(recorded)), "recorded": recorded, "mounted": True})
+
+
 @app.post("/api/drives")
 def create_drive():
     data = request.get_json(force=True)
@@ -936,20 +954,35 @@ def fs_list():
         abort(400, str(e))
 
 
-@app.post("/api/scan")
-def scan_folder():
-    """Detect titles in a folder. Nothing is recorded until /api/scan/import."""
-    local_only()
-    data = request.get_json(force=True) or {}
-    path = data.get("path", "")
-    rescan = (data.get("rescan_drive") or "").strip()   # rescanning a drive: compare with what it holds now
-    if not path.strip():
-        abort(400, "Choose a folder to scan")
-    try:
-        path, entries = scanner.scan(path)
-    except ValueError as e:
-        abort(400, str(e))
-    add_language_and_subs(entries)
+class ScanCancelled(Exception):
+    pass
+
+
+# Scans run in a background thread; the page polls GET /api/scan/job/<id> for what is happening.
+SCAN_JOBS = {}
+SCAN_LOCK = threading.Lock()
+# (from %, to %) of the bar for each phase
+SCAN_PHASES = {"read": (2, 35, "Reading folders"), "subs": (35, 97, "Checking subtitles"),
+               "compare": (97, 100, "Comparing with the catalogue")}
+
+
+def _scan_progress(job, phase, done, total, current=None):
+    if job.get("cancel"):
+        raise ScanCancelled()
+    lo, hi, label = SCAN_PHASES[phase]
+    with SCAN_LOCK:
+        job.update(phase=phase, label=label, done=done, total=total, current=current,
+                   percent=round(lo + (hi - lo) * (done / total if total else 1), 1))
+
+
+def run_scan(path, rescan, job=None):
+    """Detect titles in a folder and compare them with the catalogue. Returns the scan result; raises
+    ValueError (bad folder), LookupError (unknown drive) or ScanCancelled."""
+    report = (lambda phase: (lambda d, t, c=None: _scan_progress(job, phase, d, t, c))) if job else (lambda phase: None)
+    path, entries = scanner.scan(path, report("read"))
+    add_language_and_subs(entries, report("subs"))
+    if job:
+        _scan_progress(job, "compare", 0, 1, None)
     label = scanner.volume_label(path)
     root = drivetag.disk_root(path)
     tag = drivetag.read_tag(root)
@@ -963,23 +996,86 @@ def scan_folder():
             tagged = r["label"] if r else None
         if rescan:
             if rescan.lower() not in drives:
-                abort(404, f"Drive {rescan} not found")
+                raise LookupError(f"Drive {rescan} not found")
             rescan = drives[rescan.lower()]
             missing = scanner.match_drive(conn, rescan, entries, scanned=path)
     system = os.environ.get("SystemDrive", "C:").rstrip("\\/").lower() + "\\"
-    return jsonify({"path": path, "volume_label": label, "disk_root": root,
-                    "disk_is_system": root.lower() == system,   # the Windows disk: not a movie drive, do not mark it
-                    # the disk's CineVault-drive.json: which drive it belongs to (None: no file, or an unknown id)
-                    "disk_tag": {"drive": tagged, "label": tag.get("label")} if tag else None,
-                    "suggested_drive": rescan or tagged or drives.get((label or "").lower()),
-                    "rescan_drive": rescan or None, "missing": missing,
-                    "entries": entries, "total_bytes": sum(e["size_bytes"] for e in entries)})
+    return {"path": path, "volume_label": label, "disk_root": root,
+            "disk_is_system": root.lower() == system,   # the Windows disk: not a movie drive, do not mark it
+            # the disk's CineVault-drive.json: which drive it belongs to (None: no file, or an unknown id)
+            "disk_tag": {"drive": tagged, "label": tag.get("label")} if tag else None,
+            "suggested_drive": rescan or tagged or drives.get((label or "").lower()),
+            "rescan_drive": rescan or None, "missing": missing,
+            "entries": entries, "total_bytes": sum(e["size_bytes"] for e in entries)}
 
 
-def add_language_and_subs(entries):
+@app.post("/api/scan")
+def scan_folder():
+    """Detect titles in a folder. Nothing is recorded until /api/scan/import. With background=true the scan runs
+    in a thread and this returns {job}: follow it with GET /api/scan/job/<job>."""
+    local_only()
+    data = request.get_json(force=True) or {}
+    path = data.get("path", "")
+    rescan = (data.get("rescan_drive") or "").strip()   # rescanning a drive: compare with what it holds now
+    if not path.strip():
+        abort(400, "Choose a folder to scan")
+    if not data.get("background"):
+        try:
+            return jsonify(run_scan(path, rescan))
+        except ValueError as e:
+            abort(400, str(e))
+        except LookupError as e:
+            abort(404, str(e))
+    import time
+    import uuid
+    job_id = uuid.uuid4().hex[:12]
+    job = {"id": job_id, "running": True, "done": 0, "total": 0, "percent": 0, "phase": "read",
+           "label": "Starting", "current": None, "path": path, "started": time.time()}
+    with SCAN_LOCK:
+        for k in [k for k, j in SCAN_JOBS.items() if not j["running"] and time.time() - j["started"] > 3600]:
+            SCAN_JOBS.pop(k)                      # forget finished scans after an hour
+        SCAN_JOBS[job_id] = job
+
+    def work():
+        try:
+            result = run_scan(path, rescan, job)
+            with SCAN_LOCK:
+                job.update(running=False, percent=100, label="Done", result=result)
+        except ScanCancelled:
+            with SCAN_LOCK:
+                job.update(running=False, cancelled=True, label="Stopped", error="The scan was stopped.")
+        except (ValueError, LookupError) as e:
+            with SCAN_LOCK:
+                job.update(running=False, error=str(e))
+        except Exception as e:                    # never leave the page waiting on a dead thread
+            with SCAN_LOCK:
+                job.update(running=False, error=f"The scan stopped with an error: {e}")
+    threading.Thread(target=work, daemon=True).start()
+    return jsonify({"job": job_id})
+
+
+@app.route("/api/scan/job/<job_id>", methods=["GET", "DELETE"])
+def scan_job(job_id):
+    """What a background scan is doing: {running, phase, label, done, total, current, percent, elapsed} and,
+    when it has finished, result (as POST /api/scan returns it) or error. DELETE stops it."""
+    import time
+    with SCAN_LOCK:
+        job = SCAN_JOBS.get(job_id)
+        if not job:
+            abort(404, "This scan is not known (the server restarted?). Scan again.")
+        if request.method == "DELETE":
+            job["cancel"] = True
+        out = {k: v for k, v in job.items() if k != "result"}
+        out["elapsed"] = round(time.time() - job["started"], 1)
+        if not job["running"] and "result" in job:
+            out["result"] = job["result"]
+    return jsonify(out)
+
+
+def add_language_and_subs(entries, progress=None):
     """Language and subtitles for each scanned title: the language code and NoSub written after the year in the
     folder name, and English subtitles found inside the video or next to it (subtitles.check_entry)."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def one(e):
         try:
@@ -987,8 +1083,19 @@ def add_language_and_subs(entries):
         except Exception:          # an unreadable file never stops a scan
             return None
 
+    checks = [None] * len(entries)
     with ThreadPoolExecutor(8) as pool:
-        checks = list(pool.map(one, entries))
+        futures = {pool.submit(one, e): i for i, e in enumerate(entries)}
+        try:
+            for n, f in enumerate(as_completed(futures)):
+                i = futures[f]
+                checks[i] = f.result()
+                if progress:
+                    progress(n + 1, len(entries), entries[i]["name"])
+        except ScanCancelled:
+            for f in futures:
+                f.cancel()
+            raise
     for e, chk in zip(entries, checks):
         lang, nosub = scanner.name_flags(e["name"].split(" / ")[0])
         e["audio"] = lang
@@ -1057,6 +1164,8 @@ def scan_import():
         if stale:
             removed = delete_items(conn, stale)
         tag = mark_disk(conn, drive, data.get("path")) if data.get("mark_disk") and data.get("path") else None
+        if data.get("path"):        # offered again when this drive is rescanned
+            conn.execute("UPDATE drives SET last_scan_path = ? WHERE label = ?", (str(data["path"])[:1000], drive))
     return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag})
 
 
@@ -1440,8 +1549,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def run_cmd(args, timeout=120):
     """Run a command in the app folder. Returns (exit code, combined output)."""
     try:
-        r = subprocess.run(args, cwd=APP_DIR, capture_output=True, text=True, timeout=timeout,
-                           creationflags=NO_WINDOW)
+        r = subprocess.run(args, cwd=APP_DIR, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, creationflags=NO_WINDOW)     # git writes UTF-8 ("→" in a subject)
     except FileNotFoundError:
         return 127, f"{args[0]} was not found. Is it installed and on the PATH?"
     except subprocess.TimeoutExpired:
@@ -1472,6 +1581,39 @@ def schedule_restart():
 @app.get("/api/system")
 def system_info():
     return jsonify(version_info())
+
+
+def _git_log(rev_range, limit=100):
+    code, out = run_cmd(["git", "log", f"-{limit}", "--format=%h%x09%cI%x09%s", rev_range], timeout=20)
+    if code:
+        return None
+    return [dict(zip(("commit", "date", "subject"), (line.split("\t") + ["", ""])[:3]))
+            for line in out.splitlines() if line.strip()]
+
+
+@app.get("/api/system/changelog")
+def system_changelog():
+    """What changed in CineVault: {commits: [{commit, date, subject, build}]} for the running version, newest
+    first. With check=1 it also downloads what is new on GitHub (git fetch, nothing is applied) and lists it
+    as pending: the changes "Update and restart server" would bring."""
+    commits = _git_log("HEAD")
+    if commits is None:
+        abort(400, "This copy of CineVault is not a git checkout, so there is no change log.")
+    code, count = run_cmd(["git", "rev-list", "--count", "HEAD"], timeout=15)
+    top = int(count) if code == 0 and count.isdigit() else None
+    for i, c in enumerate(commits):
+        c["build"] = top - i if top else None
+    out = {"commits": commits, "pending": None}
+    if request.args.get("check") == "1":
+        code, msg = run_cmd(["git", "fetch", "--quiet"], timeout=60)
+        if code:
+            out["fetch_error"] = msg or f"git fetch failed (exit code {code})"
+        else:
+            pending = _git_log("HEAD..@{u}") or []
+            for i, c in enumerate(pending):
+                c["build"] = top + len(pending) - i if top else None
+            out["pending"] = pending
+    return jsonify(out)
 
 
 # The update runs in a background thread; the page polls GET /api/system/update for its progress.
