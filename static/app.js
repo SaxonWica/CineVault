@@ -1061,13 +1061,171 @@ const TOOLS = [
     text: "Bring franchises and series spread over several drives together: Hunger Games, Star Wars, all seasons of a series. Shows recommended moves that fit the free space; nothing is moved until you choose." },
   { id: "renamer", name: "Renamer", icon: "✎",
     text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
+  { id: "foldernames", name: "IMDb folder names", icon: "🏷",
+    text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
     text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
 ];
 
+/* IMDb folder names: rename matched films' folders on a connected drive to IMDb's "Title [Year]". */
+async function renderFolderNames(params) {
+  await loadMounted();
+  const drives = Object.keys(state.mounted || {}).filter(l => (state.drives || []).every(d => d.label !== l || d.media !== "disc")).sort();
+  const drive = params.get("drive") || "";
+  if (drive && !drives.includes(drive)) drives.unshift(drive);
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>IMDb folder names</h1>
+      <div class="sub">Renames the folders of matched films to IMDb's title and year, as "Title [Year]", keeping what the name has after
+        the year ("KR NoSub", "TrueHD", "WebR"). Only films whose folder name differs are listed. Spelling fixes are ticked for you;
+        a really different name (an English IMDb title for a film you named by its original title) is not. Series are left out.
+        Nothing is renamed until you confirm, and you can undo it afterwards.</div></div>
+      <div class="inline"><select id="fnDrive"><option value="">Choose a connected drive…</option>
+        ${drives.map(l => `<option value="${esc(l)}" ${l === drive ? "selected" : ""}>${esc(l)}${state.mounted[l] ? ` (${esc(state.mounted[l])})` : ""}</option>`).join("")}
+      </select></div></div>
+    <div id="fnBody">${drives.length ? (drive ? `<div class="loading">Reading folder names on ${esc(drive)}…</div>` : "")
+      : `<div class="empty"><h2>No drive connected</h2><p>Connect a drive that has been scanned (and marked) to rename its folders.</p></div>`}</div>`;
+  $("#fnDrive").onchange = e => go("tools/foldernames", new URLSearchParams(e.target.value ? { drive: e.target.value } : {}));
+  if (!drive) return;
+  let plan;
+  try { plan = await api(`/api/tools/foldernames?drive=${encodeURIComponent(drive)}`); }
+  catch (e) { $("#fnBody").innerHTML = `<div class="empty"><h2>Could not read the drive</h2><p>${esc(e.message)}</p></div>`; return; }
+  const list = plan.entries;
+  list.forEach(d => { d.to = d.suggested; });
+  const ticked = new Set(list.filter(d => d.likely).map(d => d.id));
+  let filter = "", onlyOdd = false;
+  const body = $("#fnBody");
+  if (!list.length) {
+    body.innerHTML = `<div class="empty"><h2>Every folder already has IMDb's name</h2>
+      <p>${plan.checked} matched films checked on ${esc(drive)}${plan.not_found ? `; ${plan.not_found} were not found where the last scan saw them (rescan the drive)` : ""}.</p></div>`;
+    return;
+  }
+  body.innerHTML = `
+    <div class="toolbar rv-tools">
+      <span class="faint">${list.length} of ${plan.checked} matched films on ${esc(drive)} at <code>${esc(plan.root)}</code> differ from IMDb${plan.not_found ? ` · ${plan.not_found} not found where the last scan saw them` : ""}</span>
+      <span class="spacer" style="flex:1"></span>
+      <input type="text" id="fnFilter" placeholder="Filter by name" style="width:200px">
+      <button class="btn small" data-fn="all">Tick all</button>
+      <button class="btn small" data-fn="none">Untick all</button>
+      <button class="btn small" data-fn="likely" title="Tick the spelling fixes">Tick spelling fixes</button>
+      <label class="inline"><input type="checkbox" id="fnOdd"> Only really different names</label>
+    </div>
+    <div class="rv-grid" id="fnGrid"></div>
+    <div class="bulkbar scan-foot"><b id="fnCount"></b><span class="spacer" style="flex:1"></span>
+      <button class="btn primary" id="fnGo"></button></div>`;
+  const grid = $("#fnGrid");
+  const shown = () => list.filter(d => (!onlyOdd || !d.likely) &&
+    (!filter || db_norm(`${d.name} ${d.imdb_title}`).includes(db_norm(filter))));
+  const todo = () => list.filter(d => ticked.has(d.id) && d.to !== d.name && !renameProblem(d.to));
+  const count = () => {
+    const n = todo().length;
+    $("#fnCount").textContent = `${n} of ${list.length} ticked`;
+    $("#fnGo").textContent = `Rename ${n} ${n === 1 ? "folder" : "folders"}…`;
+    $("#fnGo").disabled = !n;
+  };
+  const draw = () => {
+    grid.innerHTML = shown().map(d => {
+      const p = d.to !== d.name ? renameProblem(d.to) : "The name did not change.";
+      return `
+      <div class="rv-card ${ticked.has(d.id) ? "on" : ""} ${d.likely ? "" : "odd"}" data-id="${d.id}">
+        <label class="rv-tick"><input type="checkbox" ${ticked.has(d.id) ? "checked" : ""}></label>
+        <div class="rv-poster" data-open>${posterHtml({ ...d, quality: null, drive: null }, { tags: false })}</div>
+        <div class="rv-text">
+          <div class="faint">${d.is_dir ? "Folder now" : "File now"}</div>
+          <div class="fn-old" title="${esc(d.path)}">${esc(d.name)}</div>
+          <div class="faint" style="margin-top:6px">IMDb</div>
+          <div class="rv-imdb"><a href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">${esc(d.imdb_title)}</a>
+            <span class="muted">${esc(d.imdb_year)}</span></div>
+          <div class="faint" style="margin-top:6px">New name</div>
+          <input class="cell-in fn-new ${p && ticked.has(d.id) ? "bad" : ""}" data-new value="${esc(d.to)}" spellcheck="false">
+          ${p && ticked.has(d.id) ? `<div class="ren-err">${esc(p)}</div>` : ""}
+          <div class="inline" style="margin-top:8px;gap:6px">
+            <button class="btn small ghost" data-open>Open · Wrong movie?</button>
+            ${d.to !== d.suggested ? `<button class="btn small ghost" data-reset>Back to IMDb's name</button>` : ""}
+          </div>
+        </div>
+      </div>`;
+    }).join("") || `<div class="muted">Nothing matches the filter.</div>`;
+    count();
+  };
+  grid.addEventListener("change", e => {
+    const card = e.target.closest(".rv-card");
+    if (!card || !e.target.matches(".rv-tick input")) return;
+    const id = Number(card.dataset.id);
+    if (e.target.checked) ticked.add(id); else ticked.delete(id);
+    draw();
+  });
+  grid.addEventListener("input", e => {
+    if (!e.target.matches("[data-new]")) return;
+    const d = list.find(x => x.id === Number(e.target.closest(".rv-card").dataset.id));
+    d.to = e.target.value;
+    ticked.add(d.id);
+    count();
+  });
+  grid.addEventListener("focusout", e => { if (e.target.matches("[data-new]")) draw(); });
+  grid.addEventListener("keydown", e => { if (e.target.matches("[data-new]") && e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
+  grid.addEventListener("click", e => {
+    const card = e.target.closest(".rv-card");
+    if (!card) return;
+    const d = list.find(x => x.id === Number(card.dataset.id));
+    if (e.target.closest("[data-open]")) return openItem(d.id);
+    if (e.target.closest("[data-reset]")) { d.to = d.suggested; draw(); }
+  });
+  $("#fnFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $("#fnOdd").onchange = e => { onlyOdd = e.target.checked; draw(); };
+  $$("[data-fn]", body).forEach(b => b.onclick = () => {
+    for (const d of shown()) {
+      if (b.dataset.fn === "all" || (b.dataset.fn === "likely" && d.likely)) ticked.add(d.id); else ticked.delete(d.id);
+    }
+    draw();
+  });
+  const showResult = (res, undone) => {
+    const ok = res.results.filter(x => x.ok).length, bad = res.results.length - ok;
+    const m = modal(`<div class="modal-body">
+        <h2>${undone ? "Undone" : "Renamed"} ${ok} of ${res.results.length}</h2>
+        ${bad ? `<p style="color:#ff8b8b">${bad} could not be ${undone ? "changed back" : "renamed"}; see below.</p>` : ""}
+        ${!undone && ok ? `<p class="faint">The catalogue now records the new folder names, so a rescan pairs them as before.</p>` : ""}
+        <div class="ren-confirm"><table>${res.results.map(x => `<tr>
+          <td>${x.ok ? "✓" : `<span style="color:#ff8b8b">✗</span>`}</td>
+          <td>${esc(x.from || "")}</td><td class="faint">→</td><td><b>${esc(x.to)}</b>${x.error ? `<div class="ren-err">${esc(x.error)}</div>` : ""}</td></tr>`).join("")}</table></div>
+      </div>
+      <div class="modal-foot">${res.undo ? `<button class="btn ghost" data-act="undo">Undo these renames</button>` : ""}
+        <button class="btn primary" data-act="done">Done</button></div>`, { onClose: () => { refreshAfterChange(); renderFolderNames(params); } });
+    m.on("done", m.close);
+    m.on("undo", async b => {
+      b.disabled = true; b.textContent = "Undoing…";
+      try {
+        const r = await api("/api/tools/foldernames/undo", { method: "POST", body: { token: res.undo } });
+        m.close();
+        showResult(r, true);
+      } catch (err) { toast(err.message, "err"); b.disabled = false; b.textContent = "Undo these renames"; }
+    });
+  };
+  $("#fnGo").onclick = () => {
+    const items = todo();
+    const m = modal(`<div class="modal-body">
+        <h2>Rename ${items.length} ${items.length === 1 ? "folder" : "folders"} on ${esc(drive)}?</h2>
+        <p class="faint">Only the names change; nothing inside the folders is touched. You can undo it afterwards.</p>
+        <div class="ren-confirm"><table>${items.map(d => `<tr><td>${esc(d.name)}</td><td class="faint">→</td><td><b>${esc(d.to)}</b></td></tr>`).join("")}</table></div>
+      </div>
+      <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Rename</button></div>`);
+    m.on("cancel", m.close);
+    m.on("go", async b => {
+      b.disabled = true; b.textContent = "Renaming…";
+      try {
+        const res = await api("/api/tools/foldernames/apply", { method: "POST", body: { drive, renames: items.map(d => ({ id: d.id, to: d.to })) } });
+        m.close();
+        showResult(res, false);
+      } catch (err) { toast(err.message, "err"); b.disabled = false; b.textContent = "Rename"; }
+    });
+  };
+  draw();
+}
+
 async function renderTools(parts, params) {
   if (parts[1] === "renamer") return renderRenamer(params);
   if (parts[1] === "subtitles") return renderSubtitleCheck(params);
+  if (parts[1] === "foldernames") return renderFolderNames(params);
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
@@ -2877,7 +3035,7 @@ async function route() {
   $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || ((name === "organize" || name === "duplicates") && a.dataset.route === "tools")));
   renderSideDrives();
   // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
-  document.body.classList.toggle("sensitive", name === "tools" && parts[1] === "renamer");
+  document.body.classList.toggle("sensitive", name === "tools" && ["renamer", "foldernames"].includes(parts[1]));
   try {
     if (name === "home") await renderHome();
     else if (name === "library") await renderLibrary(view, params);

@@ -181,8 +181,188 @@ def apply(path, renames):
     return results, token
 
 
+# ---------------------------------------------------------------- IMDb folder names
+
+
+def _imdb_year(year):
+    m = re.match(r"\s*((?:18|19|20)\d\d)", str(year or ""))
+    return int(m.group(1)) if m else None
+
+
+def catalogue_tag(item):
+    """Tags for a name that is not "Title [Year] ..." yet, from the catalogue: language (not EN), NoSub,
+    then the edition: "KR NoSub TrueHD"."""
+    tags = []
+    if item.get("audio") and item["audio"] != "EN":
+        tags.append(item["audio"])
+    if item.get("subtitle") == "NoSub":
+        tags.append("NoSub")
+    ed = edition_tag({"remark": item.get("remark"), "quality": item.get("quality")})
+    return " ".join(tags + ([ed] if ed else [])) or None
+
+
+def imdb_name(item, current):
+    """IMDb's "Title [Year]" for a title, keeping what the current name has after the year ("KR NoSub",
+    "TrueHD", "WebR"), or the catalogue's tags when the current name is not in that form."""
+    ext = ""
+    if not item["is_dir"]:
+        ext = os.path.splitext(current)[1]
+        current = current[: len(current) - len(ext)]
+    m = FORMAT_RX.match(current)
+    tag = m["tag"] if m else catalogue_tag(item)
+    return f"{clean_title(item['imdb_title'])} [{item['imdb_year']}]{f' {tag}' if tag else ''}{ext}"
+
+
+def imdb_plan(conn, drive):
+    """The matched films on a connected drive whose folder (or loose video file) name is not IMDb's
+    "Title [Year]". Series are left out: their folders hold seasons. Nothing is renamed."""
+    import drivetag
+    d = conn.execute("SELECT label, disk_id, last_root FROM drives WHERE label = ?", (drive,)).fetchone()
+    if not d:
+        raise ValueError(f"Unknown drive {drive}")
+    rows = [dict(r) for r in conn.execute(
+        "SELECT i.id, i.title, i.year, i.kind, i.quality, i.remark, i.audio, i.subtitle, i.scan_path, i.imdb_id, "
+        "i.drive, i.poster_file, t.title AS imdb_title, t.year AS imdb_year_text, t.poster_local, t.poster_url "
+        "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
+        "WHERE i.drive = ? AND i.meta_status = 'matched' AND i.kind != 'series' AND i.scan_path IS NOT NULL "
+        "ORDER BY t.title COLLATE NOCASE", (drive,))]
+    sample = rows[0]["scan_path"] if rows else None
+    root, _ = drivetag.root_now(drive, d["disk_id"], d["last_root"], sample)
+    if not root:
+        raise ValueError(f"Drive {drive} is not connected.")
+    shared = {}
+    for r in rows:
+        shared[_rel_key(r["scan_path"])] = shared.get(_rel_key(r["scan_path"]), 0) + 1
+    out, gone = [], 0
+    for r in rows:
+        r["imdb_year"] = _imdb_year(r["imdb_year_text"])
+        if not r["imdb_title"] or not r["imdb_year"] or shared[_rel_key(r["scan_path"])] > 1:
+            continue                     # no IMDb year, or several titles recorded in one folder
+        path = os.path.join(root, drivetag.rel_to_root(r["scan_path"]))
+        if not os.path.exists(path):
+            gone += 1
+            continue
+        r["is_dir"] = os.path.isdir(path)
+        r["path"] = path
+        r["name"] = os.path.basename(path)
+        r["suggested"] = imdb_name(r, r["name"])
+        if r["suggested"] == r["name"]:
+            continue
+        cur = FORMAT_RX.match(os.path.splitext(r["name"])[0] if not r["is_dir"] else r["name"])
+        cur_title = cur["title"] if cur else scanner.parse_name(r["name"])["title"]
+        cur_year = int(cur["year"]) if cur else scanner.parse_name(r["name"])["year"]
+        # spelling fixes (case, punctuation, a year one off) start ticked; a really different name does not
+        r["likely"] = _similar(cur_title, clean_title(r["imdb_title"])) >= 0.8 and (
+            not cur_year or abs(cur_year - r["imdb_year"]) <= 1)
+        r["only_year"] = db.norm(cur_title) == db.norm(clean_title(r["imdb_title"]))
+        out.append(r)
+    return {"drive": drive, "root": root, "checked": len(rows), "not_found": gone, "entries": out}
+
+
+def _rel_key(path):
+    import drivetag
+    return drivetag.rel_to_root(path or "").lower()
+
+
+def imdb_apply(conn, drive, renames):
+    """Rename title folders to the names given: renames = [{id, to}]. Updates the recorded folder of each title
+    (and of titles recorded inside it). Returns (results, undo token)."""
+    import drivetag
+    d = conn.execute("SELECT label, disk_id, last_root FROM drives WHERE label = ?", (drive,)).fetchone()
+    if not d:
+        raise ValueError(f"Unknown drive {drive}")
+    results, done = [], []
+    root = None
+    for rn in renames:
+        res = {"id": rn.get("id"), "to": rn.get("to") or "", "ok": False}
+        results.append(res)
+        it = conn.execute("SELECT id, scan_path, scan_name FROM items WHERE id = ? AND drive = ?",
+                          (rn.get("id"), drive)).fetchone()
+        if not it or not it["scan_path"]:
+            res["error"] = "This title has no recorded folder on this drive."
+            continue
+        if root is None:
+            root, _ = drivetag.root_now(drive, d["disk_id"], d["last_root"], it["scan_path"])
+            if not root:
+                raise ValueError(f"Drive {drive} is not connected.")
+        old_full = os.path.join(root, drivetag.rel_to_root(it["scan_path"]))
+        res["from"] = os.path.basename(old_full)
+        new = res["to"]
+        problem = name_problem(new)
+        if problem:
+            res["error"] = problem
+            continue
+        if not os.path.exists(old_full):
+            res["error"] = "Not found on the drive any more (renamed or moved meanwhile? rescan the drive)."
+            continue
+        new_full = os.path.join(os.path.dirname(old_full), new)
+        if new == res["from"]:
+            res["error"] = "The name did not change."
+            continue
+        if os.path.exists(new_full) and new.lower() != res["from"].lower():
+            res["error"] = f"{new} already exists next to it."
+            continue
+        try:
+            os.rename(old_full, new_full)
+        except OSError as e:
+            res["error"] = f"Windows refused: {e.strerror or e}"
+            continue
+        old_rec = it["scan_path"]
+        new_rec = os.path.join(os.path.dirname(old_rec), new)
+        _move_records(conn, old_rec, new_rec, it["id"], new)
+        res["ok"] = True
+        done.append({"id": it["id"], "old_full": old_full, "new_full": new_full, "old_rec": old_rec,
+                     "new_rec": new_rec, "old_name": it["scan_name"]})
+    conn.commit()
+    token = None
+    if done:
+        token = uuid.uuid4().hex
+        with _undo_lock:
+            _undo[token] = {"imdb": done, "drive": drive, "at": time.time()}
+            for t in sorted(_undo, key=lambda t: _undo[t]["at"])[:-20]:
+                _undo.pop(t, None)
+    return results, token
+
+
+def _move_records(conn, old_rec, new_rec, item_id, scan_name):
+    """The title's recorded folder becomes new_rec; titles recorded inside the old folder follow."""
+    conn.execute("UPDATE items SET scan_path = ?, scan_name = ?, updated_at = datetime('now') WHERE id = ?",
+                 (new_rec, scan_name, item_id))
+    prefix = old_rec.rstrip("\\/") + os.sep
+    for r in conn.execute("SELECT id, scan_path FROM items WHERE id != ? AND scan_path LIKE ? ESCAPE '!'",
+                          (item_id, prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")).fetchall():
+        conn.execute("UPDATE items SET scan_path = ? WHERE id = ?", (new_rec + r["scan_path"][len(old_rec):], r["id"]))
+
+
+def imdb_undo(conn, token):
+    with _undo_lock:
+        batch = _undo.get(token)
+        if not batch or "imdb" not in batch:
+            raise ValueError("This rename can no longer be undone (the server restarted, or it was undone already).")
+        _undo.pop(token, None)
+    results = []
+    for x in reversed(batch["imdb"]):
+        res = {"id": x["id"], "from": os.path.basename(x["new_full"]), "to": os.path.basename(x["old_full"]), "ok": False}
+        if not os.path.exists(x["new_full"]):
+            res["error"] = "Not found any more."
+        elif os.path.exists(x["old_full"]) and x["old_full"].lower() != x["new_full"].lower():
+            res["error"] = f"{res['to']} exists again."
+        else:
+            try:
+                os.rename(x["new_full"], x["old_full"])
+                _move_records(conn, x["new_rec"], x["old_rec"], x["id"], x["old_name"])
+                res["ok"] = True
+            except OSError as e:
+                res["error"] = f"Windows refused: {e.strerror or e}"
+        results.append(res)
+    conn.commit()
+    return results
+
+
 def undo(token):
     with _undo_lock:
+        if "imdb" in (_undo.get(token) or {}):
+            raise ValueError("Undo this rename from the IMDb folder names page.")
         batch = _undo.pop(token, None)
     if not batch:
         raise ValueError("This rename can no longer be undone (the server restarted, or it was undone already).")

@@ -564,3 +564,10 @@ body.sensitive::after {
 .side-drives a.mounted:hover, .side-drives a.mounted.active { background: rgba(79, 192, 141, .18); }
 tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .tmdb-note { margin: -4px 0 12px; font-size: 12px; }
+
+/* IMDb folder names */
+.fn-old { font-size: 13px; word-break: break-word; color: var(--muted, #aab); }
+.fn-new { width: 100%; margin-top: 2px; padding: 5px 7px; font: inherit; font-size: 13px; color: var(--text);
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
+.fn-new:focus { border-color: var(--accent); outline: none; }
+.fn-new.bad { border-color: #ff8b8b; }

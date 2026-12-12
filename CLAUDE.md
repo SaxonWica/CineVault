@@ -141,6 +141,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`request_from_this_computer`, also its own LAN addresses); the item JSON has `can_open`.
   `/api/drives/mounted` (`drivetag.mounted_drives`, cached 10 s; shares that do not answer are skipped for 2 min)
   lists connected drives; the sidebar, Drives cards and Manage rows get a green `mounted` look (checked every 30 s).
+- Extra tools → IMDb folder names (`#/tools/foldernames?drive=<label>`, `/api/tools/foldernames`, `/apply`, `/undo`,
+  all `local_only`; `renamer.imdb_plan` / `imdb_apply` / `imdb_undo`): for matched non-series items with a
+  `scan_path` on a connected drive (`drivetag.root_now`, once per drive), suggests `clean_title(IMDb title) [IMDb
+  year]` plus what the current name has after the year, or for names not in that form the catalogue's tags
+  (`catalogue_tag`: language, NoSub, edition). Lists only names that differ; spelling fixes (`likely`) start
+  ticked. Folders recording several items are skipped. Renaming updates `scan_path` / `scan_name` (and paths
+  recorded inside the folder); undo restores files and records. Same pulsing red frame as the Renamer.
 - Extra tools → Subtitle check (`#/tools/subtitles`, `/api/tools/subtitles/check`, `local_only`, read-only): runs
   `scanner.scan` on a folder and, per title, reads the subtitle tracks of MKV files (a small EBML reader: SeekHead
   -> Tracks; a missing Language means `eng`, as the Matroska spec says) and MP4/MOV files (moov -> trak -> mdhd/hdlr;

@@ -146,22 +146,29 @@ def mounted_drives(drives, max_age=10):
     return out
 
 
+def root_now(drive_label, disk_id=None, last_root=None, sample_path=None):
+    """(root, how) where a catalogue drive is mounted now: by its tag, else its volume name, else (not marked)
+    the root of a recorded path that still exists. (None, None) when it is not connected."""
+    old_root = disk_root(sample_path) if sample_path else None
+    if disk_id:
+        root = find_root(disk_id, [last_root, old_root])
+        if root:
+            return root, "tag"
+    root = root_by_label(drive_label)
+    if root:
+        return root, "label"
+    if not disk_id and sample_path and os.path.exists(sample_path):
+        return old_root, "path"
+    return None, None
+
+
 def locate(scan_path, drive_label, disk_id=None, last_root=None):
     """Where a scanned title is now: {path, exists, root, how} or {error}."""
     if not scan_path:
         return {"error": "This title has not been found by a folder scan yet, so its folder is not known. "
                          "Rescan its drive to record where it is."}
     rel = rel_to_root(scan_path)
-    old_root = disk_root(scan_path)
-    root, how = None, None
-    if disk_id:
-        root = find_root(disk_id, [last_root, old_root])
-        how = "tag" if root else None
-    if not root:
-        root = root_by_label(drive_label)
-        how = "label" if root else None
-    if not root and not disk_id and os.path.exists(scan_path):
-        root, how = old_root, "path"
+    root, how = root_now(drive_label, disk_id, last_root, scan_path)
     if not root:
         return {"error": f"Drive {drive_label or '?'} is not connected (or was not found by its CineVault-drive.json "
                          f"or its disk name).", "path": scan_path, "not_mounted": True}

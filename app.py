@@ -845,6 +845,49 @@ def rename_apply():
     return jsonify({"results": results, "undo": token})
 
 
+@app.get("/api/tools/foldernames")
+def foldernames_plan():
+    """The matched films on a connected drive whose folder name is not IMDb's "Title [Year]". Nothing is renamed."""
+    local_only("Renaming")
+    drive = request.args.get("drive", "")
+    with db.connect() as conn:
+        try:
+            plan = renamer.imdb_plan(conn, drive)
+        except ValueError as e:
+            abort(400, str(e))
+    for e in plan["entries"]:
+        e["poster"] = poster_src(e)
+        for k in ("poster_file", "poster_local", "poster_url", "imdb_year_text"):
+            e.pop(k, None)
+    return jsonify(plan)
+
+
+@app.post("/api/tools/foldernames/apply")
+def foldernames_apply():
+    """Rename title folders: {drive, renames: [{id, to}]}; the catalogue's recorded folders follow."""
+    local_only("Renaming")
+    data = request.get_json(force=True) or {}
+    if not data.get("renames"):
+        abort(400, "Nothing selected")
+    with db.connect() as conn:
+        try:
+            results, token = renamer.imdb_apply(conn, data.get("drive", ""), data["renames"])
+        except ValueError as e:
+            abort(400, str(e))
+    return jsonify({"results": results, "undo": token})
+
+
+@app.post("/api/tools/foldernames/undo")
+def foldernames_undo():
+    local_only("Renaming")
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        try:
+            return jsonify({"results": renamer.imdb_undo(conn, data.get("token"))})
+        except ValueError as e:
+            abort(400, str(e))
+
+
 @app.post("/api/tools/subtitles/check")
 def subtitles_check():
     """Which titles in a folder have English subtitles, inside the video (MKV / MP4) or as a file next to it.
