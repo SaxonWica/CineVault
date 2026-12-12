@@ -225,6 +225,8 @@ def imdb_plan(conn, drive):
         "i.drive, i.poster_file, t.title AS imdb_title, t.year AS imdb_year_text, t.poster_local, t.poster_url "
         "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
         "WHERE i.drive = ? AND i.meta_status = 'matched' AND i.kind != 'series' AND i.scan_path IS NOT NULL "
+        # a "movie" matched to an IMDb series is a series folder or a clip of one: IMDb's name does not fit it
+        "AND COALESCE(t.type, 'movie') NOT IN ('series', 'episode') "
         "ORDER BY t.title COLLATE NOCASE", (drive,))]
     sample = rows[0]["scan_path"] if rows else None
     root, _ = drivetag.root_now(drive, d["disk_id"], d["last_root"], sample)
@@ -326,8 +328,10 @@ def imdb_apply(conn, drive, renames):
 
 def _move_records(conn, old_rec, new_rec, item_id, scan_name):
     """The title's recorded folder becomes new_rec; titles recorded inside the old folder follow."""
-    conn.execute("UPDATE items SET scan_path = ?, scan_name = ?, updated_at = datetime('now') WHERE id = ?",
-                 (new_rec, scan_name, item_id))
+    # a loose video file: its recorded file name (scan_file) is the renamed entry too
+    conn.execute("UPDATE items SET scan_path = ?, scan_name = ?, scan_file = CASE WHEN scan_file = ? THEN ? "
+                 "ELSE scan_file END, updated_at = datetime('now') WHERE id = ?",
+                 (new_rec, scan_name, os.path.basename(old_rec), os.path.basename(new_rec), item_id))
     prefix = old_rec.rstrip("\\/") + os.sep
     for r in conn.execute("SELECT id, scan_path FROM items WHERE id != ? AND scan_path LIKE ? ESCAPE '!'",
                           (item_id, prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")).fetchall():

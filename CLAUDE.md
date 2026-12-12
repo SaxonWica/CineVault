@@ -142,7 +142,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `/api/drives/mounted` (`drivetag.mounted_drives`, cached 10 s; shares that do not answer are skipped for 2 min)
   lists connected drives; the sidebar, Drives cards and Manage rows get a green `mounted` look (checked every 30 s).
 - Extra tools → IMDb folder names (`#/tools/foldernames?drive=<label>`, `/api/tools/foldernames`, `/apply`, `/undo`,
-  all `local_only`; `renamer.imdb_plan` / `imdb_apply` / `imdb_undo`): for matched non-series items with a
+  all `local_only`; `renamer.imdb_plan` / `imdb_apply` / `imdb_undo`): for matched non-series items (also not
+  matched to an IMDb series or episode: those are series folders or clips) with a
   `scan_path` on a connected drive (`drivetag.root_now`, once per drive), suggests `clean_title(IMDb title) [IMDb
   year]` plus what the current name has after the year, or for names not in that form the catalogue's tags
   (`catalogue_tag`: language, NoSub, edition). Lists only names that differ; spelling fixes (`likely`) start
