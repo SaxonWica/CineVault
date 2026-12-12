@@ -14,7 +14,7 @@ py app.py --host 0.0.0.0 --allow-remote               # on the home server (saxo
 ```
 
 Environment variables: `CINEVAULT_DATA` (data folder, default `data/`), `CINEVAULT_HOST`, `CINEVAULT_PORT`,
-`OMDB_API_KEY`, `TMDB_API_KEY` (keys can also be saved in Settings, stored in the `settings` table),
+`OMDB_API_KEY`, `TMDB_API_KEY`, `OPENSUBTITLES_API_KEY` (keys can also be saved in Settings, stored in the `settings` table),
 `CINEVAULT_ALLOW_REMOTE_SCAN=1` (allow folder scanning and server update/restart from other machines).
 
 Command-line options `--host`, `--port` and `--allow-remote` (alias `--allow-remote-scan`) override those variables.
@@ -44,6 +44,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
 | `drivetag.py` | CineVault-drive.json at each disk root: recognise a disk on any letter, find a title's folder now |
 | `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
+| `stream.py` | Phone page: codecs from file headers, what plays where (phone, Chromecast, VLC), SRT -> WebVTT, home addresses |
+| `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
+| `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
 | `static/style.css` | Dark theme, accent `#f0b44c` |
@@ -163,6 +166,37 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   words. Forced tracks/files (`forced`, `FRC`) do not count as English. Status per title: `english`, `partly`
   (some episodes), `other`, `none`, `unknown` (disc images, unreadable files, untagged image subtitles), `no_video`
   (e.g. still in RAR files). AVI and other formats without readable tracks count as having none.
+
+- Find subtitles (title window, `/api/items/<id>/subtitles/search?lang=&video=` and `/download`, `local_only`;
+  `subsearch.py`): searches OpenSubtitles.com's official API by IMDb id (series: `parent_imdb_id` + season + episode
+  from the file name; no match: by title) and OpenSubtitles' file hash (`moviehash_match` = "Fits this file", listed
+  first). Saves as `<video name>.srt` for English, `<video name>.<lang>.srt` otherwise, never overwriting without
+  `overwrite`, and adds the language to `items.subtitle` (replacing NoSub). Settings → Subtitles holds the API key
+  and an optional account (`opensubtitles_user` / `_password`, token kept in memory for 20 h) for a larger daily
+  download quota. Does it fit the video? A hash match is the only certainty. Results also get `name_match`
+  (`release_facts`: source BluRay/WEB/DVD/TV, cut words, release group from the folder or video name: `same` group,
+  `source`, or `differs`) and `fps_differs` (OpenSubtitles' fps vs the video's), and sort by them. After saving,
+  `length_check` compares the subtitle's last line with the video's running time (`video_info`: MKV Info/Tracks,
+  MP4 mvhd + stts average, AVI avih/dmlh; no ffprobe): more than 60 s past the end = `bad`, ending more than
+  max(15 min, 15%) early = `doubt` (credits carry no dialogue, so the last line is never at the end). The window
+  offers Remove (`/subtitles/remove`: deletes, or puts back the file it replaced, kept in memory; drops the language
+  from `items.subtitle` when `subtitles.check_entry` finds none left, back to NoSub if it was), and Check length /
+  Remove for subtitles already next to the video (`/subtitles/check`). Only subtitle files starting with the video's
+  name can be removed. A season offers "Keep, next episode".
+
+- Phone page (`/m/`, `static/m/`, Android only; all `/api/m/*` are `local_only("Streaming")`):
+  `/api/m/titles` lists titles on mounted drives with a `scan_path` (one entry per film with its `copies`, one per
+  series with its seasons); `/api/m/item/<id>` lists the copy's videos (`subsearch.item_videos`) with
+  `stream.probe` codecs (MKV Tracks, MP4 stsd; cached per file version), `cast` / `cast_hevc` verdicts for the
+  default Chromecast receiver (H.264 [+HEVC], AAC/MP3/Opus/Vorbis/FLAC default audio track, MP4/MKV/WebM, 1080p
+  unless HEVC) and SRT/VTT subtitles. The phone decides its own Play from `MediaSource.isTypeSupported`.
+  `/api/m/stream/<id>/<n>/<name>` is the file with Range (`send_file(conditional=True)`, CORS for the Chromecast),
+  `/api/m/subs/.../<file>.vtt` converts SRT, `/api/m/subfile/...` is the raw file for VLC, `/api/m/playlist/<id>.m3u`
+  a season for VLC. VLC opens through an Android `intent://` with `S.title` / `S.subtitles_location`. Casting uses
+  the Cast Web Sender SDK (only on https pages: Tailscale `tailscale serve` in front of the server); the Chromecast
+  gets `http://<home address>:<port>` (`/api/m/config`, `stream.lan_addresses`, overridable in the page's settings).
+  Playback positions live in the phone's localStorage. Nothing is converted: what neither the phone nor the
+  Chromecast plays goes to VLC.
 
 ## Conventions
 

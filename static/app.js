@@ -2469,6 +2469,40 @@ async function renderSettings() {
     </div>
 
     <div class="card-panel">
+      <h2>Subtitles</h2>
+      <p><b>Find subtitles</b> in a title's window searches <a href="https://www.opensubtitles.com/en/consumers" target="_blank" rel="noopener" style="color:var(--accent)">OpenSubtitles.com</a>
+      and saves the one you pick next to the video, with the video's name and <code>.srt</code>. It needs a free API key: create an “API consumer” on that page.
+      Searching is free. Downloads have a daily limit: a few without an account, more with a free OpenSubtitles account (user name and password below).</p>
+      ${settings.opensubtitles_from_env ? `<p><span class="chip accent">Using the key from the OPENSUBTITLES_API_KEY environment variable</span></p>` : `
+      <div class="inline" style="margin-bottom:10px">
+        <input type="password" id="osKey" placeholder="${settings.opensubtitles_key_set ? `Saved key ${esc(settings.opensubtitles_key_hint)}. Paste a new one to replace it.` : "OpenSubtitles API key"}" style="width:340px">
+        <button class="btn" id="saveOsKey">Save and test</button>
+        ${settings.opensubtitles_key_set ? `<span class="chip accent">Key saved</span>` : ""}
+      </div>`}
+      <div class="inline">
+        <input id="osUser" placeholder="OpenSubtitles user name (optional)" value="${esc(settings.opensubtitles_user || "")}" style="width:220px" autocomplete="off">
+        <input type="password" id="osPass" placeholder="${settings.opensubtitles_user ? "Password saved. Type to change it." : "Password"}" style="width:200px" autocomplete="new-password">
+        <button class="btn" id="saveOsUser">Save and log in</button>
+        ${settings.opensubtitles_user ? `<span class="chip accent">Logged in as ${esc(settings.opensubtitles_user)}</span>` : ""}
+      </div>
+    </div>
+
+    <div class="card-panel">
+      <h2>Phone app</h2>
+      <p>A simple page for Android phones lists the titles on drives connected now. It plays them in the phone, hands them to VLC (which plays every format),
+      or casts them to a Chromecast. Open <a href="/m/" style="color:var(--accent)">${esc(location.origin)}/m/</a> on the phone at home.</p>
+      <p>To install it as an app, cast, and use it while travelling, it needs a secure address. Tailscale gives one, free:</p>
+      <ol class="muted" style="margin:0 0 8px 18px;padding:0;line-height:1.7">
+        <li>Install Tailscale on the server and on the phone, signed in to the same account.</li>
+        <li>In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS certificates.</li>
+        <li>On the server, run <code>tailscale serve --bg ${esc(location.port || "80")}</code> once.</li>
+        <li>On the phone, open <code>https://&lt;server name&gt;.&lt;your tailnet&gt;.ts.net/m/</code> in Chrome and tap Install.</li>
+      </ol>
+      <p class="faint">Away from home, videos come over your home internet upload: fine for 720p and 1080p rips, too much for remuxes and 4K.
+      The Chromecast gets videos from the server's home address, so CineVault must run with <code>--host 0.0.0.0 --allow-remote</code>.</p>
+    </div>
+
+    <div class="card-panel">
       <h2>Fetch movie information</h2>
       <p>Matches each title in the catalogue with IMDb by name and year, then saves the details and poster locally.
       Copies of the same title share one lookup. Music, demo and other non-film items are skipped. You can match those by hand from the title's page.
@@ -2538,6 +2572,25 @@ async function renderSettings() {
     try { await api("/api/settings", { method: "PUT", body: { tmdb_api_key: key } }); toast("TMDB key saved and working", "ok"); renderSettings(); }
     catch (e) { toast(e.message, "err"); }
     finally { saveTmdb.disabled = false; }
+  };
+  const saveOsKey = $("#saveOsKey");
+  if (saveOsKey) saveOsKey.onclick = async () => {
+    const key = $("#osKey").value.trim();
+    if (!key) return toast("Paste a key first", "err");
+    saveOsKey.disabled = true;
+    try { await api("/api/settings", { method: "PUT", body: { opensubtitles_api_key: key } }); toast("OpenSubtitles key saved and working", "ok"); renderSettings(); }
+    catch (e) { toast(e.message, "err"); }
+    finally { saveOsKey.disabled = false; }
+  };
+  $("#saveOsUser").onclick = async e => {
+    const user = $("#osUser").value.trim(), pass = $("#osPass").value;
+    if (user && !pass && user !== settings.opensubtitles_user) return toast("Type the password too", "err");
+    e.target.disabled = true;
+    try {
+      await api("/api/settings", { method: "PUT", body: { opensubtitles_user: user, opensubtitles_password: pass } });
+      toast(user ? `Logged in to OpenSubtitles as ${user}` : "OpenSubtitles account removed", "ok"); renderSettings();
+    } catch (err) { toast(err.message, "err"); }
+    finally { e.target.disabled = false; }
   };
   const recheck = $("#recheck");
   if (recheck) recheck.onclick = async e => {
@@ -2657,6 +2710,154 @@ async function openItem(id) {
   renderItem(m, item);
 }
 
+// Find subtitles: search OpenSubtitles for one of the title's videos and save the chosen one next to it, then
+// compare its length with the video's and offer to remove it when it does not fit.
+async function openSubtitleSearch(it, onChange) {
+  const m = modal(`<div class="modal-body"><h2>Subtitles for ${esc(it.title)}</h2><p class="muted">Looking for the video files…</p></div>`);
+  let langs = { en: "English" };
+  try { langs = (await api("/api/settings")).subtitle_langs || langs; } catch { /* keep English */ }
+  const st = { lang: "en", video: null, data: null, saved: {}, after: null, checks: {}, previous: it.subtitle };
+  const clock = s => { s = Math.round(s); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+  const verdictChip = c => ({ ok: `<span class="chip ok">Length fits</span>`, doubt: `<span class="chip">Check it</span>`,
+    bad: `<span class="chip warn">Does not fit</span>`, unknown: `<span class="chip">Not checked</span>` })[c.verdict] || "";
+  const draw = body => m.set(`<div class="modal-body subs-find">
+      <h2>Subtitles for ${esc(it.title)}${it.season ? ` <span class="muted">season ${esc(it.season)}</span>` : ""}</h2>
+      ${body}</div>`);
+  const changed = item => { if (item) { st.previous = st.previous ?? item.subtitle; onChange && onChange(item); } };
+  const search = async () => {
+    st.after = null;
+    draw(`${controls()}<p class="muted">Searching OpenSubtitles…</p>`);
+    try {
+      const q = new URLSearchParams({ lang: st.lang });
+      if (st.video) q.set("video", st.video);
+      st.data = await api(`/api/items/${it.id}/subtitles/search?${q}`);
+      st.video = st.data.video;
+      show();
+    } catch (e) {
+      draw(`${st.data ? controls() : ""}<p class="err-text">${esc(e.message)}</p>
+        ${/API key/.test(e.message) ? `<p><a href="#/settings" data-act="close" style="color:var(--accent)">Open Settings</a></p>` : ""}`);
+      wire();
+    }
+  };
+  const controls = () => {
+    const vids = st.data?.videos || [];
+    return `<div class="inline subs-ctl">
+      <select id="subLang">${Object.entries(langs).map(([k, v]) => `<option value="${k}" ${k === st.lang ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>
+      ${vids.length > 1 ? `<select id="subVideo" style="max-width:460px">${vids.map(v => `<option value="${esc(v.file)}" ${v.file === st.video ? "selected" : ""}>${
+        (st.saved[v.file] || v.subs.length) ? "✓ " : ""}${esc(v.file)}</option>`).join("")}</select>` : ""}
+    </div>`;
+  };
+  const afterHtml = () => {
+    const a = st.after;
+    if (!a) return "";
+    const next = nextVideo();
+    return `<div class="subs-after ${a.check.verdict}">
+      <div><b>Saved ${esc(a.file)}.</b> ${verdictChip(a.check)} ${esc(a.check.text)}
+        ${a.remaining != null ? `<span class="faint">${a.remaining} downloads left today.</span>` : ""}</div>
+      <div class="inline" style="margin-top:8px">
+        <button class="btn small ${a.check.verdict === "ok" ? "" : "primary"}" data-act="remove-saved">Remove it${a.replaced ? " (put the old file back)" : ""}</button>
+        ${next ? `<button class="btn small ${a.check.verdict === "ok" ? "primary" : ""}" data-act="next-video">Keep, next episode</button>` : ""}
+        <span class="faint">${a.check.verdict === "ok" ? "" : "Removing it lets you pick another one from the list."}</span>
+      </div></div>`;
+  };
+  const nextVideo = () => {
+    const vids = st.data.videos, at = vids.findIndex(x => x.file === st.data.video);
+    const n = vids.slice(at + 1).find(x => !x.subs.length && !st.saved[x.file]);
+    return n && n.episode != null ? n : null;
+  };
+  const show = () => {
+    const d = st.data, v = d.videos.find(x => x.file === d.video) || {}, vi = d.video_info || {};
+    const rows = d.results.map((r, i) => `<tr>
+        <td><div class="subs-rel">${esc(r.release)}</div>
+          <div class="faint">${[r.uploader && `by ${esc(r.uploader)}`, r.uploaded, r.fps && `${esc(r.fps)} fps`, r.parts > 1 && `${r.parts} parts (saves part 1)`].filter(Boolean).join(" · ")}</div></td>
+        <td>${r.hash_match ? `<span class="chip ok" title="Made for this exact file, so the timing fits">Fits this file</span>` : ""}
+          ${r.name_match === "same" ? `<span class="chip ok" title="Same release name as your copy: very likely the same timing">${esc(r.name_note)}</span>` : ""}
+          ${r.name_match === "source" ? `<span class="chip" title="Same kind of source as your copy: usually the same timing">${esc(r.name_note)}</span>` : ""}
+          ${r.name_match === "differs" ? `<span class="chip warn" title="Another source or cut than your copy: the timing often differs">${esc(r.name_note)}</span>` : ""}
+          ${r.fps_differs ? `<span class="chip warn" title="Made for another frame rate: it will drift out of sync">${esc(r.fps)} fps, video ${esc(vi.fps)}</span>` : ""}
+          ${r.trusted ? `<span class="chip" title="Uploaded by a trusted OpenSubtitles member">Trusted</span>` : ""}
+          ${r.hearing_impaired ? `<span class="chip" title="Includes sound descriptions for the hard of hearing">HI</span>` : ""}
+          ${r.machine ? `<span class="chip warn" title="Machine or AI translated">Machine</span>` : ""}</td>
+        <td class="num">${fmtInt(r.downloads)}</td>
+        <td><button class="btn small primary" data-act="save" data-i="${i}">Save</button></td></tr>`).join("");
+    const rel = d.release || {};
+    const relText = [rel.source, ...(rel.cuts || []), rel.group && `group ${rel.group}`].filter(Boolean).join(", ");
+    const existing = (v.subs || []).map(f => {
+      const c = st.checks[f];
+      return `<div class="subs-have"><span class="subs-rel">${esc(f)}</span>
+        ${c ? `${verdictChip(c)} <span class="faint">${esc(c.text)}</span>` : `<button class="btn small ghost" data-act="check-file" data-f="${esc(f)}">Check length</button>`}
+        <button class="btn small ghost danger-text" data-act="remove-file" data-f="${esc(f)}">Remove</button></div>`;
+    }).join("");
+    draw(`${controls()}
+      ${afterHtml()}
+      <p class="muted" style="margin:8px 0">Video: <b style="color:var(--text)">${esc(d.video)}</b>${v.size ? ` (${fmtBytes(v.size)}` : ""}${
+        vi.duration ? `, ${clock(vi.duration)}` : ""}${vi.fps ? `, ${vi.fps} fps` : ""}${v.size ? ")" : ""}${relText ? `. Release: ${esc(relText)}` : ""}.
+        Saves as <b style="color:var(--text)">${esc(d.target)}</b> next to it.</p>
+      ${existing ? `<div class="subs-existing"><div class="k">Already next to this video</div>${existing}</div>` : ""}
+      ${d.results.length ? `<div class="subs-table"><table class="sheet"><thead><tr><th>Release</th><th></th><th class="num">Downloads</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+        <p class="faint">Best first: made for this exact file, then the same release name as your copy, then the same source.
+          Red marks mean the timing probably differs. After saving, CineVault compares the subtitle's length with the video's.</p>`
+      : `<p class="muted">OpenSubtitles has no ${esc(langs[st.lang] || st.lang)} subtitles for this ${it.kind === "series" ? "episode" : "title"}${
+          it.imdb_id ? "" : ". The title has no IMDb match, so the search went by name; matching it first gives better results"}.</p>`}`);
+    wire();
+  };
+  const wire = () => {
+    const l = $("#subLang", m.el), vs = $("#subVideo", m.el);
+    if (l) l.onchange = () => { st.lang = l.value; search(); };
+    if (vs) vs.onchange = () => { st.video = vs.value; search(); };
+  };
+  const save = async (b, overwrite = false) => {
+    const r = st.data.results[Number(b.dataset.i)];
+    b.disabled = true; b.textContent = "Saving…";
+    try {
+      const res = await api(`/api/items/${it.id}/subtitles/download`, { method: "POST",
+        body: { file_id: r.file_id, video: st.data.video, lang: st.lang, overwrite } });
+      st.saved[st.data.video] = res.file;
+      if (st.previous === undefined) st.previous = res.previous_subtitle;
+      const v = st.data.videos.find(x => x.file === st.data.video);
+      if (v && !v.subs.includes(res.file)) v.subs.push(res.file);
+      st.checks[res.file] = res.check;
+      st.after = { ...res, video: st.data.video, lang: st.lang };
+      changed(res.item);
+      show();
+    } catch (e) {
+      if (e.status === 409 && confirm(`${e.message}. Replace it?`)) return save(b, true);
+      toast(e.message, "err"); b.disabled = false; b.textContent = "Save";
+    }
+  };
+  const removeFile = async (file, video, lang, b) => {
+    if (b) b.disabled = true;
+    try {
+      const res = await api(`/api/items/${it.id}/subtitles/remove`, { method: "POST",
+        body: { file, video, lang, previous: st.previous } });
+      toast(res.restored ? `Removed; the earlier ${file} is back` : `Removed ${file}`, "ok");
+      const v = st.data.videos.find(x => x.file === video);
+      if (v && !res.restored) v.subs = v.subs.filter(f => f !== file);
+      delete st.checks[file];
+      if (!res.restored) delete st.saved[video];
+      st.after = null;
+      changed(res.item);
+      show();
+    } catch (e) { toast(e.message, "err"); if (b) b.disabled = false; }
+  };
+  const langOf = f => { const m2 = f.match(/\.([a-z]{2}(?:-[a-z]{2})?)\.[a-z]+$/i); return m2 && langs[m2[1].toLowerCase()] ? m2[1].toLowerCase() : "en"; };
+  m.on("save", b => save(b));
+  m.on("remove-saved", b => removeFile(st.after.file, st.after.video, st.after.lang, b));
+  m.on("next-video", () => { st.video = nextVideo().file; search(); });
+  m.on("check-file", async b => {
+    b.disabled = true; b.textContent = "Checking…";
+    try { st.checks[b.dataset.f] = await api(`/api/items/${it.id}/subtitles/check`, { method: "POST", body: { video: st.data.video, file: b.dataset.f } }); show(); }
+    catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Check length"; }
+  });
+  m.on("remove-file", b => {
+    if (!confirm(`Delete ${b.dataset.f} from the disk?`)) return;
+    removeFile(b.dataset.f, st.data.video, langOf(b.dataset.f), b);
+  });
+  m.on("close", m.close);
+  search();
+}
+
 function renderItem(m, it) {
   if (m.shown) m.changed = it;
   m.shown = true;
@@ -2690,6 +2891,7 @@ function renderItem(m, it) {
         <div class="inline">
           ${it.drive ? `<a class="btn small ghost" href="#/drive/${encodeURIComponent(it.drive)}" data-act="close">Open drive</a>` : ""}
           <button class="btn small" data-act="move" title="Plan a move to another drive, or record one you have made">Move to another drive…</button>
+          ${it.scan_path && it.kind !== "other" ? `<button class="btn small" data-act="find-subs" title="Search OpenSubtitles.com and save a subtitle next to the video">Find subtitles</button>` : ""}
           ${it.scan_path && it.can_open ? `<button class="btn small" data-act="open-folder" title="Open the folder in Explorer, on whichever letter the drive is connected now">Open folder</button>` : ""}
         </div></div>
       <div class="specs">
@@ -2790,6 +2992,7 @@ function renderItem(m, it) {
   }));
   m.on("ignore", b => busy(b, async () => renderItem(m, await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored" } }))));
   m.on("match", () => openMatch(it, fresh => renderItem(m, fresh)));
+  m.on("find-subs", () => openSubtitleSearch(it, fresh => renderItem(m, fresh)));
   m.on("open-folder", b => busy(b, async () => {
     try {
       const r = await api(`/api/items/${it.id}/open`, { method: "POST" });

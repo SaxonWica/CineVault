@@ -19,6 +19,8 @@ import metadata
 import organize
 import renamer
 import subtitles
+import subsearch
+import stream
 import scanner
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
@@ -662,6 +664,103 @@ def open_item_folder(item_id):
     except OSError as e:
         abort(500, f"Could not open {loc['path']}: {e}")
     return jsonify(loc)
+
+
+# ---------------------------------------------------------------- subtitle download (OpenSubtitles.com)
+
+
+def _subs_context(item_id, need_key=True):
+    """(item, cfg, folder or file of the item now) for the subtitle endpoints."""
+    local_only("Saving subtitles")
+    with db.connect() as conn:
+        item = load_item(conn, item_id)
+        cfg = subsearch.settings(conn)
+        loc = item_location(conn, item_id)
+    if need_key and not cfg.get("key"):
+        abort(400, "Add your OpenSubtitles API key in Settings → Subtitles first.")
+    if not loc.get("exists"):
+        abort(404, loc.get("error") or "The title's folder was not found")
+    return item, cfg, loc["path"]
+
+
+def _subs_call(fn):
+    try:
+        return fn()
+    except subsearch.SubtitleError as e:
+        return jsonify({"error": str(e)}), e.status
+
+
+@app.get("/api/items/<int:item_id>/subtitles/search")
+def subtitle_search(item_id):
+    """The item's videos, and OpenSubtitles' subtitles for one of them (?video=<file>, default the first)."""
+    item, cfg, path = _subs_context(item_id)
+    videos = subsearch.item_videos(item, path)
+    if not videos:
+        abort(404, f"No video files found in {path}")
+    lang = (request.args.get("lang") or "en").lower()
+    rel = request.args.get("video")
+    info = next((v for v in videos if v["file"] == rel), None) or videos[0]
+
+    def run():
+        video = subsearch.video_path(path, info["file"])
+        res = subsearch.search(cfg, item, video, lang, (item.get("meta") or {}).get("type"), info)
+        return jsonify({"path": path, "videos": videos, "video": info["file"], "lang": lang,
+                        "target": os.path.basename(subsearch.target_name(video, lang)), **res})
+    return _subs_call(run)
+
+
+@app.post("/api/items/<int:item_id>/subtitles/download")
+def subtitle_download(item_id):
+    """Save one subtitle next to the video ({file_id, video, lang, overwrite}) and add the language to the
+    item's Subtitle field."""
+    item, cfg, path = _subs_context(item_id)
+    data = request.get_json(force=True)
+    lang = (data.get("lang") or "en").lower()
+    if not data.get("file_id"):
+        abort(400, "file_id is required")
+
+    def run():
+        video = subsearch.video_path(path, data.get("video") or subsearch.item_videos(item, path)[0]["file"])
+        res = subsearch.download(cfg, data["file_id"], video, lang, bool(data.get("overwrite")))
+        with db.connect() as conn:
+            new = subsearch.add_subtitle_code(item.get("subtitle"), lang)
+            conn.execute("UPDATE items SET subtitle = ? WHERE id = ?", (new, item_id))
+            res["item"] = load_item(conn, item_id)
+        res["previous_subtitle"] = item.get("subtitle")
+        return jsonify(res)
+    return _subs_call(run)
+
+
+@app.post("/api/items/<int:item_id>/subtitles/check")
+def subtitle_check(item_id):
+    """Compare a subtitle file next to the video with the video's running time ({video, file})."""
+    item, cfg, path = _subs_context(item_id, need_key=False)
+    data = request.get_json(force=True)
+    return _subs_call(lambda: jsonify(subsearch.check_file(subsearch.video_path(path, data.get("video") or ""),
+                                                           data.get("file") or "")))
+
+
+@app.post("/api/items/<int:item_id>/subtitles/remove")
+def subtitle_remove(item_id):
+    """Delete a subtitle file next to the video ({video, file, lang, previous}). A file saved over an older one
+    brings the older one back. The language leaves the item's Subtitle field when no subtitle in it is left."""
+    item, cfg, path = _subs_context(item_id, need_key=False)
+    data = request.get_json(force=True)
+
+    def run():
+        video = subsearch.video_path(path, data.get("video") or "")
+        res = subsearch.remove(video, data.get("file") or "")
+        lang = (data.get("lang") or "").lower()
+        if lang and not res["restored"] and not subsearch.still_has(item, path, lang):
+            new = subsearch.drop_subtitle_code(item.get("subtitle"), lang)
+            if new is None and (data.get("previous") or "").lower() == "nosub":
+                new = "NoSub"
+            with db.connect() as conn:
+                conn.execute("UPDATE items SET subtitle = ? WHERE id = ?", (new, item_id))
+        with db.connect() as conn:
+            res["item"] = load_item(conn, item_id)
+        return jsonify(res)
+    return _subs_call(run)
 
 
 def clean_payload(data):
@@ -1451,6 +1550,7 @@ def get_settings():
     with db.connect() as conn:
         key = db.get_setting(conn, "omdb_api_key") or ""
         tkey = db.get_setting(conn, "tmdb_api_key") or ""
+        subs = subsearch.settings(conn)
     return jsonify({
         "tmdb_api_key_set": bool(tkey or os.environ.get("TMDB_API_KEY")),
         "tmdb_api_key_hint": (tkey[:2] + "…" + tkey[-2:]) if len(tkey) > 4 else "",
@@ -1458,6 +1558,11 @@ def get_settings():
         "omdb_api_key_set": bool(key or os.environ.get("OMDB_API_KEY")),
         "omdb_api_key_hint": (key[:2] + "…" + key[-2:]) if len(key) > 4 else "",
         "omdb_from_env": bool(os.environ.get("OMDB_API_KEY")),
+        "opensubtitles_key_set": bool(subs["key"]),
+        "opensubtitles_key_hint": (subs["key"][:2] + "…" + subs["key"][-2:]) if len(subs["key"] or "") > 4 else "",
+        "opensubtitles_from_env": bool(os.environ.get("OPENSUBTITLES_API_KEY")),
+        "opensubtitles_user": subs["user"] or "",
+        "subtitle_langs": subsearch.LANGS,
     })
 
 
@@ -1477,6 +1582,25 @@ def put_settings():
             return jsonify({"error": "TMDB did not accept that key"}), 400
         with db.connect() as conn:
             db.set_setting(conn, "tmdb_api_key", key or None)
+    if any(k in data for k in ("opensubtitles_api_key", "opensubtitles_user", "opensubtitles_password")):
+        with db.connect() as conn:
+            cfg = subsearch.settings(conn)
+        if "opensubtitles_api_key" in data:
+            cfg["key"] = (data.get("opensubtitles_api_key") or "").strip() or cfg["key"]
+        if "opensubtitles_user" in data:
+            cfg["user"] = (data.get("opensubtitles_user") or "").strip() or None
+            cfg["password"] = data.get("opensubtitles_password") or (cfg["password"] if cfg["user"] else None)
+        if cfg["key"]:
+            try:
+                subsearch.test(cfg)
+            except subsearch.SubtitleError as e:
+                return jsonify({"error": str(e)}), 400
+        with db.connect() as conn:
+            if "opensubtitles_api_key" in data and not os.environ.get("OPENSUBTITLES_API_KEY"):
+                db.set_setting(conn, "opensubtitles_api_key", cfg["key"])
+            if "opensubtitles_user" in data:
+                db.set_setting(conn, "opensubtitles_user", cfg["user"])
+                db.set_setting(conn, "opensubtitles_password", cfg["password"] if cfg["user"] else None)
     return get_settings()
 
 
@@ -1519,6 +1643,220 @@ def no_api_cache(resp):
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# ---------------------------------------------------------------- mobile page (/m/): play titles on connected drives
+
+M_KINDS = ("movie", "series", "short", "documentary")
+
+
+@app.route("/m")
+def mobile_redirect():
+    from flask import redirect
+    return redirect("/m/")
+
+
+@app.route("/m/")
+def mobile_page():
+    return send_from_directory(os.path.join(app.static_folder, "m"), "index.html", max_age=0)
+
+
+@app.route("/m/<path:name>")
+def mobile_file(name):
+    resp = send_from_directory(os.path.join(app.static_folder, "m"), name, max_age=0)
+    if name == "sw.js":
+        resp.headers["Service-Worker-Allowed"] = "/m/"
+    return resp
+
+
+def _mounted_labels():
+    with db.connect() as conn:
+        drives = [dict(r) for r in conn.execute("SELECT label, disk_id, last_root FROM drives WHERE media = 'hdd'")]
+    return drivetag.mounted_drives(drives)
+
+
+@app.get("/api/m/titles")
+def mobile_titles():
+    """Titles on drives connected now (found by a folder scan), one entry per film (all its copies) or series (all
+    its seasons): {titles: [...], drives: [labels]}."""
+    local_only("Streaming")
+    mounted = _mounted_labels()
+    if not mounted:
+        return jsonify({"titles": [], "drives": []})
+    marks = ",".join("?" * len(mounted))
+    with db.connect() as conn:
+        rs = conn.execute(
+            SERIES_WITH + f"SELECT i.id, i.title, i.year, i.kind, i.season, i.episodes, i.quality, i.remark, i.drive, "
+            "i.audio, i.subtitle, i.imdb_id, i.created_at, norm(i.title) AS n, " + SERIES_KEY + " AS skey, "
+            "t.title AS imdb_title, t.year AS imdb_year, t.imdb_rating, t.genre, t.runtime, "
+            "t.poster_local, t.poster_url, i.poster_file "
+            "FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id" + SERIES_JOIN +
+            f" WHERE i.drive IN ({marks}) AND i.scan_path IS NOT NULL AND i.kind IN ({','.join('?' * len(M_KINDS))})",
+            list(mounted) + list(M_KINDS)).fetchall()
+    groups = {}
+    for r in rs:
+        d = dict(r)
+        key = ("s:" + d["skey"]) if d["kind"] == "series" else \
+            ("f:" + (d["imdb_id"] or f"{d['n']}|{d['year']}"))
+        g = groups.get(key)
+        if not g:
+            g = groups[key] = {"key": key, "kind": d["kind"], "title": d["imdb_title"] or d["title"],
+                               "year": d["imdb_year"] or d["year"], "rating": d["imdb_rating"], "genre": d["genre"],
+                               "runtime": d["runtime"], "poster": None, "added": d["created_at"], "copies": [],
+                               "langs": set(), "subs": False}
+        g["poster"] = g["poster"] or poster_src(d)
+        g["added"] = max(g["added"] or "", d["created_at"] or "")
+        if d["audio"]:
+            g["langs"].add(d["audio"])
+        if d["subtitle"] and "EN" in d["subtitle"].upper().replace("NOSUB", ""):
+            g["subs"] = True
+        g["copies"].append({"id": d["id"], "season": d["season"], "episodes": d["episodes"], "quality": d["quality"],
+                            "remark": d["remark"], "drive": d["drive"]})
+    out = []
+    for g in groups.values():
+        g["langs"] = sorted(g["langs"])
+        g["copies"].sort(key=lambda c: (int(c["season"]) if str(c["season"] or "").isdigit() else 999,
+                                        c["episodes"] or "", c["quality"] or ""))
+        out.append(g)
+    out.sort(key=lambda g: (db.norm(re.sub(r"^(the|a|an) ", "", (g["title"] or "").lower())), str(g["year"] or "")))
+    return jsonify({"titles": out, "drives": sorted(mounted)})
+
+
+def _m_item(item_id):
+    with db.connect() as conn:
+        item = load_item(conn, item_id)
+        loc = item_location(conn, item_id)
+    if not loc.get("exists"):
+        abort(404, loc.get("error") or "The title's folder was not found")
+    return item, loc["path"]
+
+
+def _m_video(item, path, n):
+    videos = subsearch.item_videos(item, path)
+    if not 0 <= n < len(videos):
+        abort(404, "No such video")
+    return videos[n], subsearch.video_path(path, videos[n]["file"])
+
+
+@app.get("/api/m/item/<int:item_id>")
+def mobile_item(item_id):
+    """One copy (film) or season: details and its videos, each with what can play it."""
+    local_only("Streaming")
+    item, path = _m_item(item_id)
+    videos = subsearch.item_videos(item, path)
+    from concurrent.futures import ThreadPoolExecutor
+    fulls = [subsearch.video_path(path, v["file"]) for v in videos]
+    with ThreadPoolExecutor(6) as pool:
+        infos = list(pool.map(stream.probe, fulls))
+    out = []
+    for n, (v, full, info) in enumerate(zip(videos, fulls, infos)):
+        from urllib.parse import quote
+        name = os.path.basename(full)
+        a = stream.main_audio(info)
+        out.append({"n": n, "file": v["file"], "name": name, "size": v["size"], "season": v["season"],
+                    "episode": v["episode"], "format": stream.describe(info), "container": info["container"],
+                    "video": info["video"], "height": info["height"], "audio": a and a["codec"],
+                    "video_name": stream.NAMES.get(info["video"], info["video"]),
+                    "audio_name": a and stream.NAMES.get(a["codec"], a["codec"]),
+                    "audio_tracks": len(info["audio"]),
+                    "cast": stream.cast_verdict(info), "cast_hevc": stream.cast_verdict(info, hevc=True),
+                    "stream": f"/api/m/stream/{item_id}/{n}/{quote(name)}",
+                    "subs": [{**s, "url": f"/api/m/subs/{item_id}/{n}/{quote(s['file'])}.vtt",
+                              "raw": f"/api/m/subfile/{item_id}/{n}/{quote(s['file'])}"}
+                             for s in stream.text_subs(full, v["subs"])]})
+    meta = item.get("meta") or {}
+    return jsonify({"id": item["id"], "title": meta.get("title") or item["title"], "year": meta.get("year") or item["year"],
+                    "kind": item["kind"], "season": item["season"], "episodes": item["episodes"],
+                    "quality": item["quality"], "remark": item["remark"], "drive": item["drive"],
+                    "poster": item.get("poster"), "plot": meta.get("plot"), "rating": meta.get("imdb_rating"),
+                    "runtime": meta.get("runtime"), "genre": meta.get("genre"), "actors": meta.get("actors"),
+                    "director": meta.get("director"), "imdb_id": item.get("imdb_id"), "videos": out})
+
+
+def _cors(resp):
+    resp.headers["Access-Control-Allow-Origin"] = "*"          # the Chromecast fetches from Google's receiver page
+    resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
+    return resp
+
+
+@app.route("/api/m/stream/<int:item_id>/<int:n>", methods=["GET", "HEAD"])
+@app.route("/api/m/stream/<int:item_id>/<int:n>/<path:name>", methods=["GET", "HEAD"])
+def mobile_stream(item_id, n, name=None):
+    """The video file itself, with Range support for seeking. Nothing is converted."""
+    local_only("Streaming")
+    item, path = _m_item(item_id)
+    v, full = _m_video(item, path, n)
+    ext = os.path.splitext(full)[1].lower()
+    resp = send_file(full, mimetype=stream.MIME.get(ext, "application/octet-stream"), conditional=True,
+                     download_name=os.path.basename(full), max_age=0)
+    resp.headers["Content-Disposition"] = "inline"
+    return _cors(resp)
+
+
+def _m_sub(item_id, n, name):
+    item, path = _m_item(item_id)
+    v, full = _m_video(item, path, n)
+    if name not in v["subs"]:
+        abort(404, "No such subtitle")
+    return os.path.join(os.path.dirname(full), name)
+
+
+@app.get("/api/m/subs/<int:item_id>/<int:n>/<path:name>.vtt")
+def mobile_subs(item_id, n, name):
+    """A subtitle next to the video as WebVTT, for the browser player and the Chromecast."""
+    local_only("Streaming")
+    sub = _m_sub(item_id, n, name)
+    from flask import Response
+    try:
+        text = stream.to_vtt(sub)
+    except OSError as e:
+        abort(404, str(e))
+    return _cors(Response(text, mimetype="text/vtt"))
+
+
+@app.get("/api/m/subfile/<int:item_id>/<int:n>/<path:name>")
+def mobile_subfile(item_id, n, name):
+    """A subtitle file as it is (for VLC)."""
+    local_only("Streaming")
+    return _cors(send_file(_m_sub(item_id, n, name), mimetype="application/x-subrip", max_age=0))
+
+
+@app.get("/api/m/playlist/<int:item_id>.m3u")
+def mobile_playlist(item_id):
+    """A season (or a title with several videos) as an M3U playlist for VLC, with each episode's subtitle.
+    ?base= is the address the phone uses (Tailscale's https name or the home address)."""
+    local_only("Streaming")
+    from urllib.parse import quote
+    from flask import Response
+    base = (request.args.get("base") or request.host_url).rstrip("/")
+    if not re.fullmatch(r"https?://[\w.\-:\[\]]+", base):
+        abort(400, "Bad base address")
+    item, path = _m_item(item_id)
+    videos = subsearch.item_videos(item, path)
+    lines = ["#EXTM3U"]
+    for n, v in enumerate(videos):
+        if v["episode"] is None and len(videos) > 1 and any(x["episode"] is not None for x in videos):
+            continue                                   # extras of a season
+        full = subsearch.video_path(path, v["file"])
+        name = os.path.basename(full)
+        label = f"{item['title']} S{int(v['season'] or item.get('season') or 0):02d}E{v['episode']:02d}" \
+            if v["episode"] is not None and str(v["season"] or item.get("season") or "0").isdigit() else name
+        lines.append(f"#EXTINF:-1,{label}")
+        subs = stream.text_subs(full, v["subs"])
+        if subs:
+            lines.append(f"#EXTVLCOPT:input-slave={base}/api/m/subfile/{item_id}/{n}/{quote(subs[0]['file'])}")
+        lines.append(f"{base}/api/m/stream/{item_id}/{n}/{quote(name)}")
+    return _cors(Response("\n".join(lines) + "\n", mimetype="audio/x-mpegurl"))
+
+
+@app.get("/api/m/config")
+def mobile_config():
+    """Where a Chromecast on the home network reaches this server: http://<home address>:<port>."""
+    local_only("Streaming")
+    port = request.environ.get("SERVER_PORT") or os.environ.get("CINEVAULT_PORT") or "5000"
+    lan = stream.lan_addresses()
+    return jsonify({"lan": [f"http://{a}:{port}" for a in lan], "cast_base": f"http://{lan[0]}:{port}" if lan else None,
+                    "secure": request.is_secure or request.headers.get("X-Forwarded-Proto") == "https"})
 
 
 @app.errorhandler(400)

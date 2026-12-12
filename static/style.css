@@ -589,3 +589,21 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .scan-prog { margin-top: 14px; }
 .scan-now { display: flex; align-items: center; gap: 12px; margin-top: 6px; font-size: 12px; }
 .scan-now span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Find subtitles */
+.subs-find .subs-ctl { margin: 6px 0 4px; }
+.subs-find .subs-table { max-height: 52vh; overflow: auto; margin-bottom: 8px; }
+.subs-find .subs-rel { word-break: break-all; }
+.subs-find td { vertical-align: top; }
+.subs-find .chip { margin: 0 4px 4px 0; }
+.err-text { color: #ff8b8b; }
+.chip.ok { background: rgba(76, 192, 122, .16); color: #7ddc9f; }
+.danger-text { color: #ff8b8b; }
+.subs-after { border: 1px solid var(--line, #2a2f3a); border-left: 3px solid #7ddc9f; border-radius: 8px; padding: 10px 12px; margin: 8px 0; background: rgba(255,255,255,.02); }
+.subs-after.bad { border-left-color: #e5484d; }
+.subs-after.doubt, .subs-after.unknown { border-left-color: #f0b44c; }
+.subs-after .chip { margin: 0 4px; }
+.subs-existing { margin: 6px 0 10px; }
+.subs-existing .k { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #8a93a6); margin-bottom: 4px; }
+.subs-have { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 3px 0; }
+.subs-have .subs-rel { flex: 0 1 auto; }

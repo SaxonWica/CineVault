@@ -176,6 +176,47 @@ def _text(f, size):
     return f.read(size).split(b"\0")[0].decode("utf-8", "replace").strip()
 
 
+def mkv_sections(r, wanted):
+    """{element id: (data start, size)} of the wanted top-level elements of a Matroska file (Info, Tracks...),
+    found before the first Cluster or through the SeekHead."""
+    f = r.f
+    f.seek(0)
+    eid, size, data = r.element()
+    if eid != EBML_ID:
+        raise ValueError("not a Matroska file")
+    f.seek(data + size)
+    eid, seg_size, seg = r.element()
+    if eid != SEGMENT:
+        raise ValueError("no Matroska segment")
+    found, seeks = {}, {}
+    for eid, esize, data in _children(r, seg, seg_size):
+        if eid in wanted:
+            found[eid] = (data, esize)
+        elif eid == SEEKHEAD and esize:
+            for sid, ssize, sdata in list(_children(r, data, esize)):
+                if sid != SEEK:
+                    continue
+                target = pos = None
+                for kid, ksize, kdata in list(_children(r, sdata, ssize)):
+                    f.seek(kdata)
+                    if kid == SEEK_ID:
+                        target = _uint(f, ksize)
+                    elif kid == SEEK_POS:
+                        pos = _uint(f, ksize)
+                if target in wanted and pos is not None:
+                    seeks.setdefault(target, pos)
+            f.seek(data + esize)
+        if eid == CLUSTER or len(found) == len(wanted):
+            break
+    for target, pos in seeks.items():
+        if target not in found:
+            f.seek(seg + pos)
+            tid, tsize, tdata = r.element()
+            if tid == target:
+                found[tid] = (tdata, tsize)
+    return found
+
+
 def mkv_subtitle_tracks(path):
     """Subtitle tracks of an MKV file: [{lang, name, codec, forced, default}]. Reads only the header."""
     with open(path, "rb") as f:
@@ -277,8 +318,8 @@ def _mp4_lang(packed):
     return "".join(chr(((packed >> s) & 0x1F) + 0x60) for s in (10, 5, 0))
 
 
-def mp4_subtitle_tracks(path):
-    """Subtitle tracks of an MP4 / MOV file: [{lang, name, codec, forced}]. Reads only the moov box."""
+def read_moov(path):
+    """The moov box (the track list) of an MP4 / MOV file, as bytes."""
     with open(path, "rb") as f:
         f.seek(0, 2)
         file_end = f.tell()
@@ -303,6 +344,12 @@ def mp4_subtitle_tracks(path):
             pos += size
         if moov is None:
             raise ValueError("no track list found")
+    return moov
+
+
+def mp4_subtitle_tracks(path):
+    """Subtitle tracks of an MP4 / MOV file: [{lang, name, codec, forced}]. Reads only the moov box."""
+    moov = read_moov(path)
     out = []
     for kind, a, b in _boxes(moov):
         if kind != b"trak":
