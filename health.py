@@ -185,7 +185,7 @@ def smart(exe, number):
            "temperature": (j.get("temperature") or {}).get("current"),
            "power_on_hours": (j.get("power_on_time") or {}).get("hours"),
            "power_cycles": j.get("power_cycle_count"),
-           "model": j.get("model_name"), "serial": j.get("serial_number"),
+           "model": j.get("model_name"), "serial": j.get("serial_number"), "family": j.get("model_family"),
            "firmware": j.get("firmware_version"), "device_type": (j.get("device") or {}).get("type"),
            "counts": {}, "info": {}}
     for a in (j.get("ata_smart_attributes") or {}).get("table", []):
@@ -273,3 +273,39 @@ def check(root, smartctl_path=None, previous=None):
     out["smart"] = smart(exe, win["number"]) if exe else None
     out["level"], out["reasons"] = verdict(win, out["smart"], previous)
     return out
+
+
+# Brand from the disk's model family or model name ("WDC WD40EZRZ-00GXCB0", "ST4000DM004-2CV104", "WD My Book").
+BRANDS = [("western digital", "WD"), ("wdc", "WD"), ("wd", "WD"), ("seagate", "Seagate"), ("st", "Seagate"),
+          ("toshiba", "Toshiba"), ("hgst", "HGST"), ("hitachi", "Hitachi"), ("samsung", "Samsung"),
+          ("crucial", "Crucial"), ("kingston", "Kingston"), ("sandisk", "SanDisk"), ("intel", "Intel"),
+          ("lacie", "LaCie"), ("maxtor", "Maxtor"), ("micron", "Micron"), ("sk hynix", "SK hynix")]
+
+
+def brand_of(*names):
+    import re
+    for name in names:
+        n = (name or "").strip().lower()
+        for key, brand in BRANDS:
+            if key == "st":
+                if re.match(r"st\d", n):
+                    return brand
+            elif re.match(rf"{re.escape(key)}(?![a-z])", n) or (key == "wd" and re.match(r"wd\d", n)):
+                return brand
+    return None
+
+
+def disk_facts(result):
+    """{brand, model, serial, purchased} the check learned about the disk, for filling a drive's empty fields.
+    SMART's model and serial are the disk's own; Windows' may be the USB enclosure's. purchased counts the
+    power-on hours back from today, so it is the latest the disk can have been bought (it was not always on)."""
+    from datetime import date, timedelta
+    w = result.get("windows") or {}
+    sm = result.get("smart") if result.get("smart") and "error" not in result["smart"] else {}
+    model = (sm.get("model") or w.get("model") or "").strip()
+    out = {"brand": brand_of(sm.get("family"), model, w.get("model")), "model": model or None,
+           "serial": (sm.get("serial") or w.get("serial") or "").strip().rstrip(".") or None}
+    hours = sm.get("power_on_hours") or w.get("power_on_hours")
+    if hours:
+        out["purchased"] = (date.today() - timedelta(hours=int(hours))).isoformat()
+    return {k: v for k, v in out.items() if v}

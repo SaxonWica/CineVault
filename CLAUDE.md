@@ -30,6 +30,10 @@ The user runs it on saxonnuc (Windows, Bitdefender) with the python.org Python a
 Bitdefender quarantined pip's generated `.exe` launchers and other files, so use `py -m pip`, never `pip.exe`
 or `flask.exe`, and pass settings as command-line options rather than environment variables.
 
+On saxonnuc a scheduled task (`CineVault`, at log-on, highest privileges, so smartctl can read SMART) starts
+`pyw C:\CineVault\app.py --host 0.0.0.0 --allow-remote` without a window. Started windowless, `app.py` writes its
+messages (not request lines) to `data/cinevault.log` (`log_to_file_without_console`; over 5 MB -> `.log.old`).
+
 There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests; plain JS front end.
 
 ## Layout
@@ -162,6 +166,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   bridges; needs admin). Verdict `ok` / `watch` (reallocated, pending, uncorrectable sectors > 0, hot, Windows
   warning) / `failing` (SMART failed, Unhealthy) / `unknown`; counts that rose since the last check say so. The last
   check is kept in `drives.health` (JSON) / `health_at` and shown when the drive is not connected.
+  A check also fills the drive's empty brand, model, serial and purchased (`health.disk_facts`: SMART's model and
+  serial before Windows' (which may be the USB enclosure's), brand from model family/name, purchased = today minus
+  power-on hours); typed values are never replaced, and the open Edit window shows the filled values so Save keeps them.
 - Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):
   renames folders (and optionally loose video files) in one folder to `Title [Year]`, plus a tag for 3D,
   TrueHD, 2160p and `WebR`. Every web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is one thing:

@@ -605,6 +605,10 @@ function editDrive(d) {
       out.innerHTML = `<span class="faint">Asking the disk… this can take a few seconds while a sleeping disk spins up.</span>`;
       try {
         const r = await api(`/api/drives/${encodeURIComponent(d.label)}/health`, { method: "POST" });
+        // Show what the check filled in, so Save keeps it (it sends every field of the form).
+        const filled = Object.entries(r.filled || {});
+        for (const [k, v] of filled) { const inp = $(`[name=${k}]`, m.el); if (inp && !inp.value.trim()) { inp.value = v; inp.classList.add("just-filled"); } }
+        if (filled.length) toast(`Filled in from the disk: ${filled.map(([k]) => ({ purchased: "purchase date" })[k] || k).join(", ")}`, "ok");
         out.innerHTML = r.connected ? healthHtml(r.result)
           : `<div class="danger-text">${esc(d.label)} is not connected now.</div>${r.last ? `<div class="faint" style="margin:6px 0 4px">Last check:</div>${healthHtml(r.last)}` : ""}`;
       } catch (e) { out.innerHTML = `<div class="danger-text">${esc(e.message)}</div>`; }

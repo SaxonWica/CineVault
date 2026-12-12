@@ -277,11 +277,18 @@ def check_drive_health(label):
     if not root:
         return jsonify({"connected": False, "last": previous})
     result = health.check(root, smartctl_path, previous)
+    filled = {}
     if result.get("windows") or result.get("smart"):      # keep checks that reached the disk
         with db.connect() as conn:
             conn.execute("UPDATE drives SET health = ?, health_at = ? WHERE label = ?",
                          (json.dumps(result), result["checked_at"], label))
-    return jsonify({"connected": True, "result": result, "last": previous})
+            # Brand, model, serial and purchase date from the disk, only where the drive has none yet.
+            have = conn.execute("SELECT brand, model, serial, purchased FROM drives WHERE label = ?", (label,)).fetchone()
+            for field, value in health.disk_facts(result).items():
+                if not (have[field] or "").strip():
+                    conn.execute(f"UPDATE drives SET {field} = ? WHERE label = ?", (value, label))
+                    filled[field] = value
+    return jsonify({"connected": True, "result": result, "last": previous, "filled": filled})
 
 
 @app.post("/api/drives")
@@ -2208,8 +2215,30 @@ def repair_years_once():
         print(f"Year repair skipped: {e}")
 
 
+def log_to_file_without_console():
+    """Started windowless (pyw / pythonw, e.g. by a scheduled task): there is no console, so send messages to
+    data/cinevault.log instead (the previous log is kept as cinevault.log.old once it passes 5 MB)."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    path = os.path.join(db.DATA_DIR, "cinevault.log")
+    try:
+        os.makedirs(db.DATA_DIR, exist_ok=True)
+        if not SUPERVISED and os.path.exists(path) and os.path.getsize(path) > 5_000_000:
+            os.replace(path, path + ".old")
+        f = open(path, "a", encoding="utf-8", buffering=1, errors="replace")
+    except OSError:
+        return
+    sys.stdout = sys.stdout or f
+    sys.stderr = sys.stderr or f
+    import logging
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)      # not every request, only problems
+    print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {'server' if SUPERVISED else 'supervisor'} started (pid {os.getpid()})")
+
+
 if __name__ == "__main__":
     import argparse
+
+    log_to_file_without_console()
 
     ap = argparse.ArgumentParser(description="Run the CineVault server.")
     ap.add_argument("--host", default=os.environ.get("CINEVAULT_HOST", "127.0.0.1"),
