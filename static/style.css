@@ -203,13 +203,6 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .sentinel { height: 40px; }
 
 /* ---------- collections ---------- */
-.coll-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
-.coll-card { display: flex; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; cursor: pointer; }
-.coll-card:hover { border-color: var(--accent); }
-.coll-card .mini { width: 52px; aspect-ratio: 2/3; border-radius: 5px; overflow: hidden; flex: none; position: relative; background: var(--panel-2); }
-.coll-card .mini img { width: 100%; height: 100%; object-fit: cover; }
-.coll-card .name { font-weight: 600; line-height: 1.25; }
-.coll-card .info { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
 /* ---------- duplicates ---------- */
 .dup { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; }
@@ -586,7 +579,34 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .cl-new { padding: 10px 12px; border: 1px solid rgba(240, 180, 76, .45); border-radius: 10px; background: rgba(240, 180, 76, .06); }
 
 /* scan progress */
-.scan-prog { margin-top: 14px; }
+.scan-prog { margin-top: 14px; max-width: 660px; display: flex; align-items: center; gap: 16px; }
+.scan-prog[hidden] { display: none; }
+.scan-body { flex: 1; min-width: 0; }
+.scan-anim { width: 106px; height: 60px; flex: none; overflow: visible; }
+.scan-anim .sa-f { fill: var(--panel-2); stroke: var(--line); stroke-width: 1.2; stroke-linejoin: round;
+  animation: 4s ease-in-out infinite alternate; }
+.scan-anim .sa-f1 { animation-name: sa-f1; }
+.scan-anim .sa-f2 { animation-name: sa-f2; }
+.scan-anim .sa-f3 { animation-name: sa-f3; }
+.scan-anim .sa-glass { animation: sa-move 4s ease-in-out infinite alternate; }
+.scan-anim .sa-glass circle:first-child { fill: rgba(240, 180, 76, .12); stroke: var(--accent); stroke-width: 2.4; }
+.scan-anim .sa-glass .sa-shine { fill: none; stroke: rgba(255, 255, 255, .35); stroke-width: 1.2;
+  stroke-dasharray: 5 40; stroke-dashoffset: -21; }
+.scan-anim .sa-glass path { stroke: var(--accent); stroke-width: 3.4; stroke-linecap: round; }
+.scan-prog.stopping .scan-anim * { animation-play-state: paused; }
+.scan-prog.stopping .scan-anim { opacity: .45; }
+@keyframes sa-move {
+  0%, 18% { transform: translate(17px, 30px) rotate(0deg); }
+  32% { transform: translate(30px, 20px) rotate(-8deg); }
+  46%, 54% { transform: translate(43px, 30px) rotate(0deg); }
+  68% { transform: translate(56px, 20px) rotate(8deg); }
+  82%, 100% { transform: translate(69px, 30px) rotate(0deg); }
+}
+@keyframes sa-f1 { 0%, 20% { fill: rgba(240, 180, 76, .55); stroke: var(--accent); } 30%, 100% { fill: var(--panel-2); stroke: var(--line); } }
+@keyframes sa-f2 { 0%, 36% { fill: var(--panel-2); stroke: var(--line); } 46%, 54% { fill: rgba(240, 180, 76, .55); stroke: var(--accent); }
+  64%, 100% { fill: var(--panel-2); stroke: var(--line); } }
+@keyframes sa-f3 { 0%, 70% { fill: var(--panel-2); stroke: var(--line); } 80%, 100% { fill: rgba(240, 180, 76, .55); stroke: var(--accent); } }
+@media (prefers-reduced-motion: reduce) { .scan-anim * { animation: none !important; } }
 .scan-now { display: flex; align-items: center; gap: 12px; margin-top: 6px; font-size: 12px; }
 .scan-now span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -607,3 +627,16 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .subs-existing .k { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #8a93a6); margin-bottom: 4px; }
 .subs-have { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 3px 0; }
 .subs-have .subs-rel { flex: 0 1 auto; }
+
+/* disk health (Edit drive) */
+.health-box { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.health-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.health-head h3 { margin: 0; font-size: 14px; }
+.health-verdict { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.hbadge { padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 700; background: var(--panel-2); color: var(--muted); }
+.hbadge.ok { background: rgba(79, 192, 141, .16); color: var(--ok); }
+.hbadge.watch { background: rgba(240, 180, 76, .16); color: var(--accent); }
+.hbadge.failing { background: rgba(239, 91, 91, .18); color: var(--danger); }
+.health-reasons { margin: 6px 0; padding-left: 18px; }
+.health-facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin: 8px 0; font-size: 13px; }
+.health-facts span { color: var(--muted); }

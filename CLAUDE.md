@@ -43,6 +43,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
 | `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
 | `drivetag.py` | CineVault-drive.json at each disk root: recognise a disk on any letter, find a title's folder now |
+| `health.py` | Disk health for Edit drive: share -> local folder -> volume -> physical disk; Windows storage API plus smartctl when installed |
 | `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
 | `stream.py` | Phone page: codecs from file headers, what plays where (phone, Chromecast, VLC), SRT -> WebVTT, home addresses |
 | `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
@@ -153,6 +154,14 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   offers it on the drive's current letter (`/api/drives/<label>/last_scan`, via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
 
+- Disk health (Edit drive window, `GET`/`POST /api/drives/<label>/health`, `health.py`): finds where the drive is
+  mounted (`drivetag.root_now`), follows a share of this computer to its local folder (registry `LanmanServer\Shares`;
+  other computers' shares cannot be checked), then volume GUID -> `Get-Partition` -> disk number. Reads Windows'
+  `Get-PhysicalDisk` health (plus reliability counters with admin rights) and, when smartmontools' `smartctl` is
+  found (PATH, Program Files, or the `smartctl_path` setting), `smartctl -j -a /dev/pdN` (again with `-d sat` for USB
+  bridges; needs admin). Verdict `ok` / `watch` (reallocated, pending, uncorrectable sectors > 0, hot, Windows
+  warning) / `failing` (SMART failed, Unhealthy) / `unknown`; counts that rose since the last check say so. The last
+  check is kept in `drives.health` (JSON) / `health_at` and shown when the drive is not connected.
 - Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):
   renames folders (and optionally loose video files) in one folder to `Title [Year]`, plus a tag for 3D,
   TrueHD, 2160p and `WebR`. Every web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is one thing:

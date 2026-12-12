@@ -537,6 +537,30 @@ async function renderDrive(label) {
   renderLibrary($("#driveLib"), params, { fixed: { drive: d.label }, basePath: `drive/${encodeURIComponent(d.label)}` });
 }
 
+// One disk health check (health.py) as a small report: verdict, what the disk is, the numbers that matter.
+const HEALTH_LABEL = { ok: "Healthy", watch: "Watch", failing: "Failing", unknown: "Unknown" };
+function healthHtml(h) {
+  const w = h.windows || {}, sm = h.smart && !h.smart.error ? h.smart : null;
+  const temp = sm?.temperature ?? w.temperature, hours = sm?.power_on_hours ?? w.power_on_hours;
+  const facts = [];
+  if (temp != null) facts.push(["Temperature", `${temp} °C`]);
+  if (hours != null) facts.push(["Powered on", `${fmtInt(hours)} h (${(hours / 8766).toFixed(1)} years)`]);
+  if (sm?.power_cycles != null) facts.push(["Power cycles", fmtInt(sm.power_cycles)]);
+  if (sm) for (const [k, v] of Object.entries({ ...sm.counts, ...sm.info })) facts.push([k, typeof v === "number" ? fmtInt(v) : v]);
+  if (w.health) facts.push(["Windows says", w.health + (w.operational && w.operational !== "OK" ? ` (${w.operational})` : "")]);
+  const notes = [];
+  if (h.problem) notes.push(h.problem);
+  if (h.smart?.error) notes.push(h.smart.error);
+  else if (!h.smartctl && !h.problem) notes.push(`Only Windows' own status, which stays "Healthy" until a disk is nearly dead. Install smartmontools on the computer running CineVault for SMART details (reallocated and pending sectors)${h.admin ? "" : "; reading them needs CineVault to run as administrator"}.`);
+  return `<div class="health-verdict"><span class="hbadge ${h.level}">${HEALTH_LABEL[h.level] || h.level}</span>
+      <span>${esc([sm?.model || w.model, w.bus, w.media && w.media !== "Unspecified" ? w.media : "", w.size ? fmtBytes(w.size) : ""].filter(Boolean).join(" · "))}</span></div>
+    ${(sm?.serial || w.serial) ? `<div class="faint">Serial ${esc(sm?.serial || w.serial)}</div>` : ""}
+    ${h.reasons?.length ? `<ul class="health-reasons">${h.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+    ${facts.length ? `<div class="health-facts">${facts.map(([k, v]) => `<span>${esc(k)}</span><b>${esc(String(v))}</b>`).join("")}</div>` : ""}
+    ${notes.map(n => `<div class="hint">${esc(n)}</div>`).join("")}
+    <div class="faint" style="margin-top:6px">Checked ${esc(h.checked_at || "")}${h.root ? ` on ${esc(h.root)}` : ""}</div>`;
+}
+
 function editDrive(d) {
   const isNew = !d;
   d = d || { status: "active" };
@@ -559,6 +583,8 @@ function editDrive(d) {
         <div class="field"><label>Purchased</label><input type="date" name="purchased" value="${esc(d.purchased ?? "")}"></div>
         ${f("notes", "Notes", "", "full")}
       </div>
+      ${!isNew && d.media !== "disc" ? `<div class="health-box"><div class="health-head"><h3>Disk health</h3>
+        <button class="btn small" data-act="health">Check health now</button></div><div id="healthOut" class="faint">Loading…</div></div>` : ""}
       ${!isNew && d.label ? `<div class="hint" style="margin-top:12px">Renaming the label also updates its ${fmtInt(d.items)} titles and any "Move to ${esc(d.label)}" action plans.</div>` : ""}
     </div>
     <div class="modal-foot">
@@ -569,6 +595,22 @@ function editDrive(d) {
   $("[name=label]", m.el).focus();
   m.on("cancel", m.close);
   m.on("del", () => { m.close(); deleteDrive(d); });
+  if (!isNew && d.media !== "disc") {
+    const out = $("#healthOut", m.el);
+    api(`/api/drives/${encodeURIComponent(d.label)}/health`)
+      .then(h => out.innerHTML = h ? healthHtml(h) : "Not checked yet. The drive must be connected to the computer running CineVault.")
+      .catch(e => out.textContent = e.message);
+    m.on("health", async b => {
+      b.disabled = true; b.textContent = "Checking…";
+      out.innerHTML = `<span class="faint">Asking the disk… this can take a few seconds while a sleeping disk spins up.</span>`;
+      try {
+        const r = await api(`/api/drives/${encodeURIComponent(d.label)}/health`, { method: "POST" });
+        out.innerHTML = r.connected ? healthHtml(r.result)
+          : `<div class="danger-text">${esc(d.label)} is not connected now.</div>${r.last ? `<div class="faint" style="margin:6px 0 4px">Last check:</div>${healthHtml(r.last)}` : ""}`;
+      } catch (e) { out.innerHTML = `<div class="danger-text">${esc(e.message)}</div>`; }
+      b.disabled = false; b.textContent = "Check health now";
+    });
+  }
   m.on("save", async b => {
     const label = val("label");
     if (!label) return toast("A label is required", "err");
@@ -1036,29 +1078,6 @@ async function renderReview() {
     } catch (e) { toast(e.message, "err"); }
   };
   draw();
-}
-
-/* ---------------------------------------------------------------- collections */
-
-async function renderCollections() {
-  view.innerHTML = `<div class="loading">Loading…</div>`;
-  const cols = await api("/api/collections");
-  view.innerHTML = `
-    <div class="page-head"><div><h1>Collections</h1><div class="sub">${cols.length} packs from your catalogue</div></div>
-      <input type="search" class="plain" id="collFilter" placeholder="Filter collections" style="width:240px"></div>
-    <div class="coll-grid">${cols.map(c => `
-      <div class="coll-card" data-name="${esc(c.collection)}">
-        <div class="mini">${c.poster ? `<img loading="lazy" src="${esc(c.poster)}" alt="">` :
-          `<div style="position:absolute;inset:0;background:linear-gradient(160deg,hsl(${hue(c.collection)} 35% 30%),hsl(${(hue(c.collection) + 40) % 360} 40% 12%))"></div>`}</div>
-        <div><div class="name">${esc(c.collection)}</div>
-          <div class="info">${c.n} titles · ${fmtBytes(c.bytes)}</div>
-          <div class="info" style="color:var(--accent)">${c.drives.map(esc).join(", ")}</div></div>
-      </div>`).join("")}</div>`;
-  $$(".coll-card", view).forEach(el => el.onclick = () => go("library", new URLSearchParams({ collection: el.dataset.name })));
-  $("#collFilter").oninput = e => {
-    const q = e.target.value.toLowerCase();
-    $$(".coll-card", view).forEach(el => el.style.display = el.dataset.name.toLowerCase().includes(q) ? "" : "none");
-  };
 }
 
 /* ---------------------------------------------------------------- duplicates */
@@ -2005,24 +2024,33 @@ async function renderScan(params) {
   };
 }
 
+// A magnifying glass going over three folders, lighting each as it passes (CSS animation, see .scan-anim).
+const SCAN_GLASS = `<svg class="scan-anim" viewBox="0 0 88 50" aria-hidden="true">
+  ${[6, 32, 58].map((x, i) => `<path class="sa-f sa-f${i + 1}" d="M${x} 24h8l2.5 3h11.5v15h-22z"/>`).join("")}
+  <g class="sa-glass"><circle r="8.5"/><circle class="sa-shine" r="5" /><path d="M6 6l7 7"/></g></svg>`;
+
 // Run a scan in the background and show what CineVault is doing in `box`: the step, a progress bar, the folder
 // or file it is at, how many of how many, and the time taken, with a Stop button. Resolves to the scan result,
 // or null when stopped.
 async function scanWithProgress(body, box) {
   const { job } = await api("/api/scan", { method: "POST", body: { ...body, background: true } });
   const secs = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  // The magnifying glass is drawn once, so its animation runs on while the text beside it is redrawn.
+  box.innerHTML = `${SCAN_GLASS}<div class="scan-body"></div>`;
+  const body_ = $(".scan-body", box);
   const draw = j => {
     if (!box.isConnected) return;
     box.hidden = false;
+    box.classList.toggle("stopping", !!j.cancel);
     const count = j.total ? `${Math.min(j.done + (j.phase === "read" && j.done < j.total ? 1 : 0), j.total)} of ${j.total}` : "";
     const what = { read: "Reading folder sizes and names", subs: "Checking subtitles inside the videos and next to them",
                    compare: "Comparing with the catalogue" }[j.phase] || j.label;
-    box.innerHTML = `<div class="srv-step"><span>${esc(what)}${count ? ` · <b>${count}</b>` : ""}</span><b>${Math.round(j.percent || 0)}%</b></div>
+    body_.innerHTML = `<div class="srv-step"><span>${esc(what)}${count ? ` · <b>${count}</b>` : ""}</span><b>${Math.round(j.percent || 0)}%</b></div>
       <div class="bar progress"><i style="width:${Math.max(2, j.percent || 0).toFixed(1)}%"></i></div>
       <div class="scan-now"><span class="faint" title="${esc(j.current || "")}">${j.current ? esc(j.current) : "&nbsp;"}</span>
         <span class="faint">${secs(j.elapsed || 0)}</span>
         <button class="btn small ghost" data-stop ${j.cancel ? "disabled" : ""}>${j.cancel ? "Stopping…" : "Stop"}</button></div>`;
-    $("[data-stop]", box).onclick = ev => { ev.target.disabled = true; ev.target.textContent = "Stopping…";
+    $("[data-stop]", box).onclick = ev => { ev.target.disabled = true; ev.target.textContent = "Stopping…"; box.classList.add("stopping");
       api(`/api/scan/job/${job}`, { method: "DELETE" }).catch(() => {}); };
   };
   for (;;) {
@@ -3358,7 +3386,6 @@ async function route() {
     else if (name === "drives") await renderDrives();
     else if (name === "discs") await renderDiscs();
     else if (name === "drive") await renderDrive(parts[1]);
-    else if (name === "collections") await renderCollections();
     else if (name === "duplicates") await renderDuplicates(params);
     else if (name === "organize") await renderOrganize();
     else if (name === "tools") await renderTools(parts, params);

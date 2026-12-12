@@ -3,6 +3,7 @@
 Run:  python app.py   then open http://127.0.0.1:5000
 """
 import io
+import json
 import re
 import os
 import subprocess
@@ -15,6 +16,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import db
 import drivetag
+import health
 import metadata
 import organize
 import renamer
@@ -250,6 +252,38 @@ def drive_last_scan(label):
     return jsonify({"path": os.path.join(root, drivetag.rel_to_root(recorded)), "recorded": recorded, "mounted": True})
 
 
+@app.get("/api/drives/<path:label>/health")
+def drive_health(label):
+    """The last disk health check of this drive (health.check), or null if it was never checked."""
+    with db.connect() as conn:
+        d = conn.execute("SELECT health FROM drives WHERE label = ?", (label,)).fetchone()
+    if not d:
+        abort(404, f"Unknown drive {label}")
+    return jsonify(json.loads(d["health"]) if d["health"] else None)
+
+
+@app.post("/api/drives/<path:label>/health")
+def check_drive_health(label):
+    """Read the health of the disk holding this drive now (Windows storage API, plus SMART when smartctl is
+    installed) and keep it. A drive that is not connected answers with its last check and connected: false."""
+    with db.connect() as conn:
+        d = conn.execute("SELECT label, disk_id, last_root, last_scan_path, health, media FROM drives WHERE label = ?",
+                         (label,)).fetchone()
+        if not d:
+            abort(404, f"Unknown drive {label}")
+        smartctl_path = db.get_setting(conn, "smartctl_path")
+    previous = json.loads(d["health"]) if d["health"] else None
+    root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], d["last_scan_path"])
+    if not root:
+        return jsonify({"connected": False, "last": previous})
+    result = health.check(root, smartctl_path, previous)
+    if result.get("windows") or result.get("smart"):      # keep checks that reached the disk
+        with db.connect() as conn:
+            conn.execute("UPDATE drives SET health = ?, health_at = ? WHERE label = ?",
+                         (json.dumps(result), result["checked_at"], label))
+    return jsonify({"connected": True, "result": result, "last": previous})
+
+
 @app.post("/api/drives")
 def create_drive():
     data = request.get_json(force=True)
@@ -367,24 +401,7 @@ def importer_skip_key(sheet):
     return f"import_skip_{sheet}"
 
 
-# ---------------------------------------------------------------- collections & duplicates
-
-
-@app.get("/api/collections")
-def collections():
-    with db.connect() as conn:
-        out = rows(conn.execute(
-            "SELECT i.collection, COUNT(*) AS n, SUM(i.size_bytes) AS bytes, "
-            "GROUP_CONCAT(DISTINCT i.drive) AS drives, "
-            "(SELECT CASE WHEN t.poster_local THEN '/posters/' || t.imdb_id || '.jpg' ELSE t.poster_url END "
-            "   FROM items i2 JOIN titles t ON t.imdb_id = i2.imdb_id "
-            "   WHERE i2.collection = i.collection AND t.poster_url IS NOT NULL "
-            "   ORDER BY i2.year LIMIT 1) AS poster "
-            "FROM items i WHERE i.collection IS NOT NULL "
-            "GROUP BY i.collection ORDER BY i.collection COLLATE NOCASE"))
-        for c in out:
-            c["drives"] = sorted(set((c["drives"] or "").split(","))) if c["drives"] else []
-        return jsonify(out)
+# ---------------------------------------------------------------- duplicates
 
 
 # Copies of a different version are not duplicates: a 3D copy (remark 3D-HALFSBS, 3D-OVERUNDER...),
