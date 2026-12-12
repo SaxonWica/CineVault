@@ -224,7 +224,7 @@ def imdb_plan(conn, drive):
         "SELECT i.id, i.title, i.year, i.kind, i.quality, i.remark, i.audio, i.subtitle, i.scan_path, i.imdb_id, "
         "i.drive, i.poster_file, t.title AS imdb_title, t.year AS imdb_year_text, t.poster_local, t.poster_url "
         "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
-        "WHERE i.drive = ? AND i.meta_status = 'matched' AND i.kind != 'series' AND i.scan_path IS NOT NULL "
+        f"WHERE i.drive = ? AND i.meta_status = 'matched' AND i.kind NOT IN {db.SERIES_SQL} AND i.scan_path IS NOT NULL "
         # a "movie" matched to an IMDb series is a series folder or a clip of one: IMDb's name does not fit it
         "AND COALESCE(t.type, 'movie') NOT IN ('series', 'episode') "
         "ORDER BY t.title COLLATE NOCASE", (drive,))]

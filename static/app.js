@@ -5,7 +5,9 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $("#view");
 
-const KIND_LABEL = { movie: "Movie", series: "Series", short: "Short", documentary: "Documentary", music: "Music", other: "Other" };
+const KIND_LABEL = { movie: "Movie", series: "Series", anime: "Anime", short: "Short", documentary: "Documentary", music: "Music", other: "Other" };
+// Kinds with seasons and episodes; anime behaves as a series (a film or OVA without a season is a one-entry series).
+const isSeriesKind = k => k === "series" || k === "anime";
 // The film's language as the collection writes it ("KR" after the year), same list as scanner.LANG_CODES.
 const LANG_NAMES = { KR: "Korean", CN: "Chinese", HK: "Cantonese", TW: "Taiwanese", JP: "Japanese", ID: "Indonesian",
   TH: "Thai", PH: "Filipino", VN: "Vietnamese", MY: "Malay", IN: "Indian", HI: "Hindi", FR: "French", IT: "Italian",
@@ -281,7 +283,7 @@ async function renderHome() {
 function driveCard(d) {
   const free = (d.capacity_bytes || 0) - d.used_bytes;
   const over = d.capacity_bytes && free < 0;
-  const kinds = [["movies", "movies"], ["documentaries", "docs"], ["series", "series"], ["shorts", "shorts"], ["others", "other"]]
+  const kinds = [["movies", "movies"], ["documentaries", "docs"], ["series", "series"], ["anime", "anime"], ["shorts", "shorts"], ["others", "other"]]
     .filter(([k]) => d[k]).map(([k, l]) => `<span class="chip"><b>${fmtInt(d[k])}</b> ${l}</span>`).join("");
   const at = state.mounted[d.label];
   return `<div class="drive-card ${["retired", "failed"].includes(d.status) ? "inactive" : ""} ${at ? "mounted" : ""}" data-drive="${esc(d.label)}" ${at ? `title="Connected at ${esc(at)}"` : ""}>
@@ -1949,6 +1951,8 @@ async function renderScan(params) {
         <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>`}
       <div class="faint" style="margin:-4px 0 14px">Each sub-folder becomes one title, and so does each video file lying directly in the folder.
         A folder named "[PACK] Name" is a collection: the titles inside it get that collection.</div>
+      ${rescan ? `<label class="inline faint" style="margin:-6px 0 12px" title="A rescan normally checks subtitles only for new and changed titles. Tick this after adding subtitle files next to loose video files, or to re-read everything.">
+        <input type="checkbox" id="allSubs"> Check subtitles of unchanged titles too <span class="faint">(slower)</span></label>` : ""}
       <button class="btn primary" id="scanGo">Scan</button>
       <div id="scanProg" class="srv-progress scan-prog" hidden></div>
       ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
@@ -1963,7 +1967,7 @@ async function renderScan(params) {
     btn.disabled = true;
     btn.textContent = "Scanning…";
     try {
-      const r = await scanWithProgress({ path, rescan_drive: rescan || undefined }, $("#scanProg"));
+      const r = await scanWithProgress({ path, rescan_drive: rescan || undefined, all_subs: $("#allSubs")?.checked || undefined }, $("#scanProg"));
       if (!r) { btn.disabled = false; btn.textContent = "Scan"; return; }     // stopped
       localStorage.setItem("cv.scanPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
       r.drive = $("#scanDrive").value.trim() || r.suggested_drive || "";
@@ -2073,7 +2077,7 @@ function renderScanConfirm(scan, drives, facets) {
           <td><input class="cell-in" data-k="quality" list="dl-q" value="${esc(e.quality ?? "")}" style="width:76px"></td>
           <td><input class="cell-in" data-k="audio" value="${esc(e.audio ?? "")}" style="width:46px" placeholder="—" title="${esc(langName(e.audio))}"></td>
           <td><input class="cell-in" data-k="subtitle" value="${esc(e.subtitle ?? "")}" style="width:64px" placeholder="—"
-            title="${esc(e.sub_status === "english" ? "English subtitles found" : e.sub_status === "partly" ? "English subtitles for some videos" : e.sub_langs?.length ? `Subtitles found: ${e.sub_langs.join(", ")} (no English)` : e.sub_status === "none" ? "No subtitles found" : "")}"></td>
+            title="${esc(e.sub_status === "skipped" ? "Unchanged since the last scan: subtitles not checked again (as recorded)" : e.sub_status === "english" ? "English subtitles found" : e.sub_status === "partly" ? "English subtitles for some videos" : e.sub_langs?.length ? `Subtitles found: ${e.sub_langs.join(", ")} (no English)` : e.sub_status === "none" ? "No subtitles found" : "")}"></td>
           <td><input class="cell-in" data-k="season" value="${esc(e.season ?? "")}" style="width:70px" placeholder="—"></td>
           <td><input class="cell-in" data-k="episodes" value="${esc(e.episodes ?? "")}" style="width:96px" placeholder="—"></td>
           <td class="num">${fmtBytes(e.size_bytes)}</td>
@@ -2104,12 +2108,29 @@ function renderScanConfirm(scan, drives, facets) {
     <datalist id="dl-c">${facets.containers.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
     <datalist id="dl-r">${facets.remarks.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
     <datalist id="dl-col">${facets.collections.map(v => `<option value="${esc(v)}">`).join("")}</datalist>
-    <div class="bulkbar scan-foot"><b id="tickCount"></b><span class="spacer" style="flex:1"></span>
+    <div class="bulkbar scan-foot"><b id="tickCount"></b>
+      <select id="bulkKind" title="Set the kind of every ticked title"><option value="">Set kind of ticked…</option>${facets.kinds.map(k => `<option value="${k}">${KIND_LABEL[k]}</option>`).join("")}</select>
+      <span class="spacer" style="flex:1"></span>
       <button class="btn" id="scanCancel">Discard scan</button>
       <button class="btn primary" id="scanSave"></button></div>`;
 
   const body = $(".scan-table tbody");
   const entry = tr => scan.entries[Number(tr.dataset.i)];
+  $("#bulkKind").onchange = e => {
+    const k = e.target.value;
+    if (!k) return;
+    let n = 0;
+    for (const tr of body.querySelectorAll("tr[data-i]")) {
+      const en = entry(tr);
+      if (!en || !scan.ticked.has(en.i)) continue;
+      en.kind = k;
+      const sel = tr.querySelector("[data-k=kind]");
+      if (sel) sel.value = k;
+      n++;
+    }
+    e.target.value = "";
+    toast(`${n} ${n === 1 ? "title" : "titles"} set to ${KIND_LABEL[k]}${isRescan ? ". Titles already recorded keep their kind: change those in the library" : ""}`, "ok");
+  };
   const refresh = () => {
     const label = scan.drive;
     const d = drives.find(x => x.label.toLowerCase() === label.toLowerCase());
@@ -2490,13 +2511,14 @@ async function renderSettings() {
     <div class="card-panel">
       <h2>Phone app</h2>
       <p>A simple page for Android phones lists the titles on drives connected now. It plays them in the phone, hands them to VLC (which plays every format),
-      or casts them to a Chromecast. Open <a href="/m/" style="color:var(--accent)">${esc(location.origin)}/m/</a> on the phone at home.</p>
-      <p>To install it as an app, cast, and use it while travelling, it needs a secure address. Tailscale gives one, free:</p>
+      or casts them to a Chromecast. On the phone, open <a href="${esc(settings.phone_url)}" style="color:var(--accent)">${esc(settings.phone_url)}</a>
+      in Chrome (Tailscale on) and tap Install. Use that address at home too: casting only works from it.</p>
+      <p>That secure address comes from Tailscale (tailnet <b>${esc(settings.tailnet)}</b>). Set up once:</p>
       <ol class="muted" style="margin:0 0 8px 18px;padding:0;line-height:1.7">
         <li>Install Tailscale on the server and on the phone, signed in to the same account.</li>
         <li>In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS certificates.</li>
-        <li>On the server, run <code>tailscale serve --bg ${esc(location.port || "80")}</code> once.</li>
-        <li>On the phone, open <code>https://&lt;server name&gt;.&lt;your tailnet&gt;.ts.net/m/</code> in Chrome and tap Install.</li>
+        <li>On the server, run <code>tailscale serve --bg ${esc(settings.port)}</code> once.</li>
+        <li>On the phone, open the address above in Chrome and tap Install.</li>
       </ol>
       <p class="faint">Away from home, videos come over your home internet upload: fine for 720p and 1080p rips, too much for remuxes and 4K.
       The Chromecast gets videos from the server's home address, so CineVault must run with <code>--host 0.0.0.0 --allow-remote</code>.</p>
@@ -2543,16 +2565,6 @@ async function renderSettings() {
         A running movie-info fetch stops on restart; start it again afterwards. Your catalogue is not touched.</p>
       <div id="srvProgress" class="srv-progress" hidden></div>
       <div id="srvOutput" hidden></div>
-    </div>
-
-    <div class="card-panel">
-      <h2>Import from Excel</h2>
-      <p>CineVault imports two sheets of your workbook: <b>HDD</b> (titles on hard drives) and <b>Series</b> (series seasons on numbered discs, shown under Drives → Discs).
-      Run the first command to import any sheet not imported yet. After editing the workbook, run the second to import both sheets again:
-      their items are replaced, IMDb matches are kept, and titles added in the app or by folder scan are not touched.</p>
-      <code style="background:var(--bg);padding:8px 12px;border-radius:6px;display:inline-block">py importer.py "DivX Movies.xlsx"</code><br>
-      <code style="background:var(--bg);padding:8px 12px;border-radius:6px;display:inline-block;margin-top:6px">py importer.py "DivX Movies.xlsx" --replace</code>
-      <p class="faint" style="margin-top:8px">Add <code>--only series</code> or <code>--only hdd</code> to work on one sheet.</p>
     </div>`;
 
   const saveKey = $("#saveKey");
@@ -2798,7 +2810,7 @@ async function openSubtitleSearch(it, onChange) {
         <tbody>${rows}</tbody></table></div>
         <p class="faint">Best first: made for this exact file, then the same release name as your copy, then the same source.
           Red marks mean the timing probably differs. After saving, CineVault compares the subtitle's length with the video's.</p>`
-      : `<p class="muted">OpenSubtitles has no ${esc(langs[st.lang] || st.lang)} subtitles for this ${it.kind === "series" ? "episode" : "title"}${
+      : `<p class="muted">OpenSubtitles has no ${esc(langs[st.lang] || st.lang)} subtitles for this ${isSeriesKind(it.kind) ? "episode" : "title"}${
           it.imdb_id ? "" : ". The title has no IMDb match, so the search went by name; matching it first gives better results"}.</p>`}`);
     wire();
   };
@@ -2950,7 +2962,7 @@ function renderItem(m, it) {
         ${meta && db_norm(meta.title) !== db_norm(it.title) ? `<div class="aka">Catalogued as “${esc(it.title)}”</div>` : ""}
         <div class="facts">${facts.map(f => `<span>${f}</span>`).join("")}</div>
         ${it.doubts?.length ? `<div class="doubt-bar">
-          <span><b>Doubtful match:</b> ${esc(it.doubts.join(" · "))}. Check it is the right ${it.kind === "series" ? "series" : "film"}.</span>
+          <span><b>Doubtful match:</b> ${esc(it.doubts.join(" · "))}. Check it is the right ${isSeriesKind(it.kind) ? "series" : "film"}.</span>
           <span class="inline">
             <button class="btn small primary" data-act="confirm">Match is correct</button>
             <button class="btn small" data-act="match">Wrong movie?</button>
@@ -3165,7 +3177,7 @@ function offerImdbNames(it) {
   const imdbTitle = (meta.title || "").trim();
   const imdbYear = /^\d{4}$/.test(String(meta.year || "").trim()) ? Number(meta.year) : null;   // not "2008–2013"
   const titleDiff = imdbTitle && imdbTitle.toLowerCase() !== (it.title || "").trim().toLowerCase();
-  const yearDiff = imdbYear && imdbYear !== it.year && it.kind !== "series";
+  const yearDiff = imdbYear && imdbYear !== it.year && !isSeriesKind(it.kind);
   if (!titleDiff && !yearDiff) return Promise.resolve(it);
   const same = c => c.title === it.title && c.year === it.year;    // copies named like this one
   const copies = (it.copies || []).filter(same);
@@ -3223,7 +3235,7 @@ function openMatch(it, onDone) {
         <select id="mt"><option value="">Any type</option><option value="movie">Movie</option><option value="series">Series</option><option value="episode">Episode</option></select>
         <button class="btn primary" data-act="search">Search</button>
       </div>
-      <label class="inline muted" style="margin-top:10px"><input type="checkbox" id="mcopies" checked> Also apply to the other copies${it.kind === "series" ? " and seasons" : ""} with the same title${it.kind === "series" ? "" : " and year"} that are unmatched or share the current match</label>
+      <label class="inline muted" style="margin-top:10px"><input type="checkbox" id="mcopies" checked> Also apply to the other copies${isSeriesKind(it.kind) ? " and seasons" : ""} with the same title${isSeriesKind(it.kind) ? "" : " and year"} that are unmatched or share the current match</label>
       <div class="match-results" id="mres"></div>
       ${it.imdb_id ? `<div class="match-none">
         <div><b>Not on IMDb at all?</b> Remove the match: the title keeps its name, drive and details, but loses the
@@ -3232,7 +3244,7 @@ function openMatch(it, onDone) {
     </div>`, { narrow: true });
   m.on("unmatch", async b => {
     const name = it.meta?.title || it.imdb_title || "the IMDb entry";
-    if (!confirm(`Remove the match with “${name}”?\n\n“${it.title}”${it.year ? ` (${it.year})` : ""} keeps its catalogue details, and its other copies${it.kind === "series" ? " and seasons" : ""} with this match lose it too. It will not be looked up again; you can still match it by hand later.`)) return;
+    if (!confirm(`Remove the match with “${name}”?\n\n“${it.title}”${it.year ? ` (${it.year})` : ""} keeps its catalogue details, and its other copies${isSeriesKind(it.kind) ? " and seasons" : ""} with this match lose it too. It will not be looked up again; you can still match it by hand later.`)) return;
     b.disabled = true;
     try {
       const fresh = await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored", apply_to_copies: true } });

@@ -27,7 +27,7 @@ app = Flask(__name__, static_folder="static", static_url_path="/static")
 
 ITEM_FIELDS = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "audio",
                "subtitle", "collection", "note", "drive", "action_plan", "season", "episodes"]
-KINDS = ["movie", "series", "short", "documentary", "music", "other"]
+KINDS = ["movie", "series", "anime", "short", "documentary", "music", "other"]
 
 SORTS = {
     "title": "i.title COLLATE NOCASE",
@@ -172,7 +172,7 @@ def drive_rows(conn, label=None):
         "SELECT d.label, d.capacity_bytes, d.notes, d.brand, d.model, d.serial, d.purchased, "
         "d.status, d.location, d.media, COUNT(i.id) AS items, "
         "COALESCE(SUM(i.size_bytes),0) AS used_bytes, "
-        "SUM(i.kind='movie') AS movies, SUM(i.kind='series') AS series, SUM(i.kind='short') AS shorts, "
+        "SUM(i.kind='movie') AS movies, SUM(i.kind='series') AS series, SUM(i.kind='anime') AS anime, SUM(i.kind='short') AS shorts, "
         "SUM(i.kind='documentary') AS documentaries, SUM(i.kind IN ('music','other')) AS others, "
         "SUM(i.action_plan IS NOT NULL) AS action_plans, "
         "COUNT(DISTINCT i.collection) AS collections "
@@ -430,8 +430,8 @@ def duplicates():
 # name (series_ids), else seasons go by name. Queries using SERIES_KEY start with SERIES_WITH and join
 # SERIES_JOIN.
 SERIES_WITH = ("WITH series_ids AS (SELECT norm(title) AS n, MIN(imdb_id) AS id FROM items "
-               "WHERE kind = 'series' AND imdb_id IS NOT NULL GROUP BY 1) ")
-SERIES_JOIN = " LEFT JOIN series_ids sk ON i.kind = 'series' AND i.imdb_id IS NULL AND sk.n = norm(i.title)"
+               f"WHERE kind IN {db.SERIES_SQL} AND imdb_id IS NOT NULL GROUP BY 1) ")
+SERIES_JOIN = f" LEFT JOIN series_ids sk ON i.kind IN {db.SERIES_SQL} AND i.imdb_id IS NULL AND sk.n = norm(i.title)"
 SERIES_KEY = "COALESCE(i.imdb_id, sk.id, norm(i.title))"
 
 
@@ -495,7 +495,7 @@ def build_filters(args):
         where.append("i.year BETWEEN ? AND ?")
         params += [d, d + 9]
     if args.get("series"):
-        where.append(f"i.kind = 'series' AND {SERIES_KEY} = ?")
+        where.append(f"i.kind IN {db.SERIES_SQL} AND {SERIES_KEY} = ?")
         params.append(args["series"])
     if args.get("has_action") == "1":
         where.append("i.action_plan IS NOT NULL")
@@ -526,7 +526,7 @@ def list_items():
             # With group=titles every copy of a film (1080p, 2160p, TrueHD, 3D, on any drive) makes one entry too.
             film_key = (f"'f:' || COALESCE(i.imdb_id, norm(i.title) || '|' || COALESCE(i.year, ''))"
                         if group == "titles" else "'#' || i.id")
-            gkey = f"CASE WHEN i.kind = 'series' THEN {SERIES_KEY} ELSE {film_key} END"
+            gkey = f"CASE WHEN i.kind IN {db.SERIES_SQL} THEN {SERIES_KEY} ELSE {film_key} END"
             total, total_bytes = conn.execute(
                 f"{SERIES_WITH}SELECT COUNT(DISTINCT {gkey}), COALESCE(SUM(i.size_bytes),0) {base}", params).fetchone()
             outer_order = page_order.replace("size_bytes", "group_bytes")
@@ -1069,42 +1069,69 @@ def _scan_progress(job, phase, done, total, current=None):
     if job.get("cancel"):
         raise ScanCancelled()
     lo, hi, label = SCAN_PHASES[phase]
+    if phase == "subs" and job.get("skipped"):
+        label = f"Checking subtitles of new and changed titles ({job['skipped']} unchanged skipped)"
     with SCAN_LOCK:
         job.update(phase=phase, label=label, done=done, total=total, current=current,
                    percent=round(lo + (hi - lo) * (done / total if total else 1), 1))
 
 
-def run_scan(path, rescan, job=None):
+SUBS_CHECKED_SINCE = "2026-12-11"      # scans have checked subtitles since this day (UTC): earlier ones did not
+
+
+def unchanged_since_last_scan(e):
+    """A rescanned folder whose files are as recorded (same total size, which counts subtitle files too, and the
+    same details) and whose subtitles were checked before (a subtitle value, or recorded by a scan that checked
+    them): its subtitle check can be skipped. Loose video files are always checked, because a subtitle file next
+    to one does not change its size."""
+    m = e.get("match")
+    if not (m and e.get("status") == "same" and e.get("is_dir")):
+        return False
+    return bool((m.get("subtitle") or "").strip() or (m.get("scanned_at") or "") >= SUBS_CHECKED_SINCE)
+
+
+def run_scan(path, rescan, job=None, all_subs=False):
     """Detect titles in a folder and compare them with the catalogue. Returns the scan result; raises
-    ValueError (bad folder), LookupError (unknown drive) or ScanCancelled."""
+    ValueError (bad folder), LookupError (unknown drive) or ScanCancelled.
+    A rescan compares first and checks subtitles only for new and changed titles (all_subs: every title)."""
     report = (lambda phase: (lambda d, t, c=None: _scan_progress(job, phase, d, t, c))) if job else (lambda phase: None)
     path, entries = scanner.scan(path, report("read"))
-    add_language_and_subs(entries, report("subs"))
-    if job:
-        _scan_progress(job, "compare", 0, 1, None)
-    label = scanner.volume_label(path)
-    root = drivetag.disk_root(path)
-    tag = drivetag.read_tag(root)
     missing = None
     with db.connect() as conn:
-        scanner.mark_existing(conn, entries)
         drives = {r["label"].lower(): r["label"] for r in conn.execute("SELECT label FROM drives")}
-        tagged = None
-        if tag:
-            r = conn.execute("SELECT label FROM drives WHERE disk_id = ?", (tag["id"],)).fetchone()
-            tagged = r["label"] if r else None
         if rescan:
             if rescan.lower() not in drives:
                 raise LookupError(f"Drive {rescan} not found")
             rescan = drives[rescan.lower()]
             missing = scanner.match_drive(conn, rescan, entries, scanned=path)
+    skip = [e for e in entries if not all_subs and unchanged_since_last_scan(e)]
+    if job and skip:
+        job["skipped"] = len(skip)
+    skip_ids = {id(e) for e in skip}
+    add_language_and_subs([e for e in entries if id(e) not in skip_ids], report("subs"))
+    for e in skip:                     # keep what the catalogue says; the import changes nothing for them
+        e["audio"] = scanner.name_flags(e["name"].split(" / ")[0])[0] or e["match"].get("audio")
+        e["subtitle"] = e["match"]["subtitle"]
+        e["sub_status"] = "skipped"
+        e["sub_langs"] = []
+    if job:
+        _scan_progress(job, "compare", 0, 1, None)
+    label = scanner.volume_label(path)
+    root = drivetag.disk_root(path)
+    tag = drivetag.read_tag(root)
+    with db.connect() as conn:
+        scanner.mark_existing(conn, entries)
+        tagged = None
+        if tag:
+            r = conn.execute("SELECT label FROM drives WHERE disk_id = ?", (tag["id"],)).fetchone()
+            tagged = r["label"] if r else None
     system = os.environ.get("SystemDrive", "C:").rstrip("\\/").lower() + "\\"
     return {"path": path, "volume_label": label, "disk_root": root,
             "disk_is_system": root.lower() == system,   # the Windows disk: not a movie drive, do not mark it
             # the disk's CineVault-drive.json: which drive it belongs to (None: no file, or an unknown id)
             "disk_tag": {"drive": tagged, "label": tag.get("label")} if tag else None,
             "suggested_drive": rescan or tagged or drives.get((label or "").lower()),
-            "rescan_drive": rescan or None, "missing": missing,
+            "rescan_drive": rescan or None, "missing": missing, "subs_skipped": len(skip),
             "entries": entries, "total_bytes": sum(e["size_bytes"] for e in entries)}
 
 
@@ -1116,11 +1143,12 @@ def scan_folder():
     data = request.get_json(force=True) or {}
     path = data.get("path", "")
     rescan = (data.get("rescan_drive") or "").strip()   # rescanning a drive: compare with what it holds now
+    all_subs = bool(data.get("all_subs"))               # rescan: check subtitles of unchanged titles too
     if not path.strip():
         abort(400, "Choose a folder to scan")
     if not data.get("background"):
         try:
-            return jsonify(run_scan(path, rescan))
+            return jsonify(run_scan(path, rescan, all_subs=all_subs))
         except ValueError as e:
             abort(400, str(e))
         except LookupError as e:
@@ -1137,7 +1165,7 @@ def scan_folder():
 
     def work():
         try:
-            result = run_scan(path, rescan, job)
+            result = run_scan(path, rescan, job, all_subs)
             with SCAN_LOCK:
                 job.update(running=False, percent=100, label="Done", result=result)
         except ScanCancelled:
@@ -1551,6 +1579,9 @@ def get_settings():
         key = db.get_setting(conn, "omdb_api_key") or ""
         tkey = db.get_setting(conn, "tmdb_api_key") or ""
         subs = subsearch.settings(conn)
+        tailnet = db.get_setting(conn, "tailnet") or TAILNET
+    import socket
+    port = request.environ.get("SERVER_PORT") or os.environ.get("CINEVAULT_PORT") or "5000"
     return jsonify({
         "tmdb_api_key_set": bool(tkey or os.environ.get("TMDB_API_KEY")),
         "tmdb_api_key_hint": (tkey[:2] + "…" + tkey[-2:]) if len(tkey) > 4 else "",
@@ -1563,6 +1594,9 @@ def get_settings():
         "opensubtitles_from_env": bool(os.environ.get("OPENSUBTITLES_API_KEY")),
         "opensubtitles_user": subs["user"] or "",
         "subtitle_langs": subsearch.LANGS,
+        "tailnet": tailnet,
+        "port": port,
+        "phone_url": f"https://{socket.gethostname().lower()}.{tailnet}.ts.net/m/",
     })
 
 
@@ -1647,7 +1681,8 @@ def no_api_cache(resp):
 
 # ---------------------------------------------------------------- mobile page (/m/): play titles on connected drives
 
-M_KINDS = ("movie", "series", "short", "documentary")
+M_KINDS = ("movie", "series", "anime", "short", "documentary")
+TAILNET = "halfbeak-clownfish"          # the Tailscale network name: https://<server>.<tailnet>.ts.net (setting "tailnet")
 
 
 @app.route("/m")
@@ -1696,7 +1731,7 @@ def mobile_titles():
     groups = {}
     for r in rs:
         d = dict(r)
-        key = ("s:" + d["skey"]) if d["kind"] == "series" else \
+        key = ("s:" + d["skey"]) if db.is_series(d["kind"]) else \
             ("f:" + (d["imdb_id"] or f"{d['n']}|{d['year']}"))
         g = groups.get(key)
         if not g:

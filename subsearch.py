@@ -187,7 +187,7 @@ def search(cfg, item, video, lang, imdb_type=None, episode=None):
         params["moviehash"] = h
     num = _imdb_num(item.get("imdb_id"))
     info = episode or {}
-    is_series = item.get("kind") == "series" or imdb_type == "series"
+    is_series = db.is_series(item.get("kind")) or imdb_type == "series"
     season = info.get("season") or (int(item["season"]) if str(item.get("season") or "").isdigit() else None)
     if is_series and num:
         params["parent_imdb_id"] = num

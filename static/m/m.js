@@ -25,6 +25,7 @@ const store = {
 };
 const S = {
   titles: null, drives: [], config: null, filter: store.get("filter", "all"), sort: store.get("sort", "title"), q: "",
+  genre: store.get("genre", ""), minRating: store.get("minRating", 0),
   details: {}, castReady: false, castHevc: store.get("castHevc", false),
 };
 
@@ -83,16 +84,28 @@ async function loadTitles(force) {
 
 function filtered() {
   const words = S.q.toLowerCase().replace(/['’]/g, "").split(/\s+/).filter(Boolean);
-  let list = S.titles.filter(t => (S.filter === "all" || (S.filter === "series" ? t.kind === "series" : t.kind !== "series"))
-    && words.every(w => (t.title || "").toLowerCase().replace(/['’]/g, "").includes(w) || String(t.year) === w));
+  let list = S.titles.filter(t => (S.filter === "all" || (S.filter === "film" ? !isSeriesKind(t.kind) : t.kind === S.filter))
+    && words.every(w => (t.title || "").toLowerCase().replace(/['’]/g, "").includes(w) || String(t.year) === w)
+    && (!S.genre || genresOf(t).includes(S.genre))
+    && (!S.minRating || (t.rating ?? 0) >= S.minRating));
   if (S.sort === "rating") list = [...list].sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1));
   else if (S.sort === "added") list = [...list].sort((a, b) => (b.added || "").localeCompare(a.added || ""));
   else if (S.sort === "year") list = [...list].sort((a, b) => (parseInt(b.year) || 0) - (parseInt(a.year) || 0));
   return list;
 }
 
+const isSeriesKind = k => k === "series" || k === "anime";
+const genresOf = t => (t.genre || "").split(",").map(g => g.trim()).filter(Boolean);
+function genreOptions() {
+  const count = {};
+  for (const t of S.titles || []) for (const g of genresOf(t)) count[g] = (count[g] || 0) + 1;
+  if (S.genre && !count[S.genre]) count[S.genre] = 0;
+  return `<option value="">All genres</option>` + Object.keys(count).sort()
+    .map(g => `<option value="${esc(g)}" ${g === S.genre ? "selected" : ""}>${esc(g)} (${count[g]})</option>`).join("");
+}
+
 function tileHtml(t) {
-  const seasons = t.kind === "series" ? t.copies.length : 0;
+  const seasons = isSeriesKind(t.kind) ? t.copies.filter(c => c.season).length : 0;
   return `<a class="tile" href="#/t/${encodeURIComponent(t.key)}">
     <div class="p"><img loading="lazy" src="${esc(t.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
       ${seasons ? `<span class="badge">${seasons} season${seasons > 1 ? "s" : ""}</span>` : t.copies.length > 1 ? `<span class="badge">${t.copies.length} copies</span>` : ""}
@@ -113,8 +126,14 @@ async function renderList() {
         </div>
         <input class="search" id="q" type="search" placeholder="Search titles" autocomplete="off" value="${esc(S.q)}">
         <div class="chips">
-          ${[["all", "All"], ["film", "Films"], ["series", "Series"]].map(([k, l]) => `<button class="chip ${S.filter === k ? "on" : ""}" data-f="${k}">${l}</button>`).join("")}
+          ${[["all", "All"], ["film", "Films"], ["series", "Series"], ["anime", "Anime"]].map(([k, l]) => `<button class="chip ${S.filter === k ? "on" : ""}" data-f="${k}">${l}</button>`).join("")}
           <select id="sort">${[["title", "A–Z"], ["added", "Recently added"], ["rating", "Rating"], ["year", "Newest"]].map(([k, l]) => `<option value="${k}" ${S.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+        </div>
+        <div class="chips filters">
+          <select id="genre" class="${S.genre ? "on" : ""}"></select>
+          <select id="rating" class="${S.minRating ? "on" : ""}">${[[0, "Any rating"], [5, "★ 5+"], [6, "★ 6+"], [6.5, "★ 6.5+"], [7, "★ 7+"], [7.5, "★ 7.5+"], [8, "★ 8+"]]
+            .map(([k, l]) => `<option value="${k}" ${S.minRating === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <button class="chip" id="clearF" ${S.genre || S.minRating ? "" : "hidden"}>Clear</button>
         </div>
       </div>
       <div class="summary" id="summary">Looking for connected drives…</div>
@@ -125,6 +144,15 @@ async function renderList() {
       $$(".chip[data-f]").forEach(x => x.classList.toggle("on", x === b)); drawGrid();
     });
     $("#sort").onchange = e => { S.sort = e.target.value; store.set("sort", S.sort); drawGrid(); };
+    const setF = () => {
+      store.set("genre", S.genre); store.set("minRating", S.minRating);
+      $("#genre").classList.toggle("on", !!S.genre); $("#rating").classList.toggle("on", !!S.minRating);
+      $("#clearF").hidden = !S.genre && !S.minRating;
+      drawGrid();
+    };
+    $("#genre").onchange = e => { S.genre = e.target.value; setF(); };
+    $("#rating").onchange = e => { S.minRating = Number(e.target.value); setF(); };
+    $("#clearF").onclick = () => { S.genre = ""; S.minRating = 0; $("#genre").value = ""; $("#rating").value = "0"; setF(); };
     $("#reload").onclick = async () => { S.titles = null; $("#summary").textContent = "Looking for connected drives…"; await refreshList(true); };
     $("#settings").onclick = openSettings;
     showInstall();
@@ -146,12 +174,14 @@ function drawGrid() {
   const list = filtered();
   const sum = $("#summary"), grid = $("#grid");
   if (!sum) return;
+  const gs = $("#genre");
+  if (gs && S.titles && gs.dataset.n !== String(S.titles.length)) { gs.innerHTML = genreOptions(); gs.dataset.n = S.titles.length; }
   sum.textContent = S.drives.length
     ? `${list.length} of ${S.titles.length} titles · on ${S.drives.join(", ")}`
     : "";
   grid.innerHTML = !S.drives.length
     ? `<div class="empty">No catalogue drive is connected to CineVault right now.<br><br>Connect a drive to the server and tap refresh.</div>`
-    : list.length ? list.map(tileHtml).join("") : `<div class="empty">Nothing matches.</div>`;
+    : list.length ? list.map(tileHtml).join("") : `<div class="empty">Nothing matches${S.genre || S.minRating ? " these filters" : ""}.</div>`;
 }
 
 /* ------------------------------------------------------------------ title */
@@ -162,8 +192,8 @@ async function renderTitle(key, itemId) {
   if (!t) { app.innerHTML = `<div class="empty">This title is not on a connected drive any more. <a href="#/">Back</a></div>`; return; }
   document.title = t.title;
   const copy = t.copies.find(c => String(c.id) === String(itemId)) || t.copies[0];
-  const copyLabel = c => t.kind === "series"
-    ? `Season ${c.season || "?"}${c.episodes ? ` (${c.episodes})` : ""}`
+  const copyLabel = c => isSeriesKind(t.kind) && c.season
+    ? `Season ${c.season}${c.episodes ? ` (${c.episodes})` : ""}`
     : [c.quality, c.remark].filter(Boolean).join(" ") + ` · ${c.drive}`;
   app.innerHTML = `
     <div class="hero"><div class="bg" style="background-image:url('${esc(t.poster || "/noposter.jpeg")}')"></div>
@@ -173,7 +203,7 @@ async function renderTitle(key, itemId) {
           <div class="facts">${[t.year, t.runtime, t.genre].filter(Boolean).map(esc).join(" · ")}
             ${t.rating != null ? `<div class="rating">★ ${t.rating.toFixed(1)} IMDb</div>` : ""}</div></div></div></div>
     <div class="section">
-      ${t.copies.length > 1 ? `<div class="label">${t.kind === "series" ? "Seasons" : "Copies"}</div>
+      ${t.copies.length > 1 ? `<div class="label">${isSeriesKind(t.kind) && t.copies.some(c => c.season) ? "Seasons" : "Copies"}</div>
         <div class="chips">${t.copies.map(c => `<a class="chip ${c === copy ? "on" : ""}" href="#/t/${encodeURIComponent(key)}/${c.id}">${esc(copyLabel(c))}</a>`).join("")}</div>`
         : `<div class="facts" style="margin-top:4px">${esc(copyLabel(copy))}</div>`}
       <div id="detail"><p class="facts">Reading the files…</p></div>

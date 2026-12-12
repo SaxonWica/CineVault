@@ -278,7 +278,7 @@ MIN_VOTES = 1000
 MAX_CALLS_PER_TITLE = 12
 
 
-def find_match(key, title, year=None, kind=None, tmdb=None):
+def find_match(key, title, year=None, kind=None, tmdb=None, season=None):
     """Best-effort automatic match. Returns the full OMDb record or None.
 
     1. Exact-title lookup as catalogued.
@@ -287,6 +287,12 @@ def find_match(key, title, year=None, kind=None, tmdb=None):
     3. Exact-title lookups for the other spelling variants, accepted only if plausible.
     4. Otherwise search, take the closest titles, and pick the best-known one.
     """
+    if kind == "anime":         # a show (with a season) or a film / OVA / special: try the likelier one first
+        for k in (("series", "movie") if season else ("movie", "series")):
+            data = find_match(key, title, year, k, tmdb)
+            if data:
+                return data
+        return None
     omdb_type = {"series": "series"}.get(kind)
     variants = _title_variants(title)
     variants += [a for v in variants[:1] for a in spelling_variants(v) if a not in variants]
@@ -686,8 +692,8 @@ def missing_posters(conn):
 def copies_sql(item):
     """WHERE part (with its parameters) for the other copies of an item: the same title and year, or for a series
     every season with the same title, whatever its year ("Andor" 2022 and 2025)."""
-    if item["kind"] == "series":
-        return "id != ? AND kind = 'series' AND norm(title) = ?", [item["id"], db.norm(item["title"])]
+    if db.is_series(item["kind"]):
+        return f"id != ? AND kind IN {db.SERIES_SQL} AND norm(title) = ?", [item["id"], db.norm(item["title"])]
     return "id != ? AND norm(title) = ? AND year IS ?", [item["id"], db.norm(item["title"]), item["year"]]
 
 
@@ -717,7 +723,8 @@ def fetch_for_item(conn, item_id):
     item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
     if not item:
         raise OmdbError("Item not found")
-    data = find_match(api_key(conn), item["title"], item["year"], item["kind"], tmdb=tmdb_key(conn))
+    data = find_match(api_key(conn), item["title"], item["year"], item["kind"], tmdb=tmdb_key(conn),
+                      season=item["season"])
     if not data:
         conn.execute("UPDATE items SET meta_status = 'not_found' WHERE id = ?", (item_id,))
         return None
@@ -737,7 +744,7 @@ def refresh_title(conn, imdb_id):
 class BulkFetcher:
     """Background job that matches pending items, one title group at a time."""
 
-    AUTO_KINDS = ("movie", "series", "short", "documentary")
+    AUTO_KINDS = ("movie", "series", "anime", "short", "documentary")
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -816,7 +823,7 @@ class BulkFetcher:
                     raise OmdbError("No OMDb API key set. Add one in Settings.")
                 statuses = ("pending", "not_found") if retry_not_found else ("pending",)
                 sql = (
-                    f"SELECT MIN(id) AS id, title, year, kind FROM items "
+                    f"SELECT MIN(id) AS id, title, year, kind, MAX(season) AS season FROM items "
                     f"WHERE meta_status IN ({','.join('?' * len(statuses))}) "
                     f"AND kind IN ({','.join('?' * len(self.AUTO_KINDS))})"
                 )
@@ -836,7 +843,7 @@ class BulkFetcher:
                     self._set(message="Stopped.")
                     break
                 self._set(current=g["title"])
-                data = find_match(key, g["title"], g["year"], g["kind"], tmdb=tkey)
+                data = find_match(key, g["title"], g["year"], g["kind"], tmdb=tkey, season=g["season"])
                 with db.connect() as conn:
                     if data:
                         imdb_id = save_title(conn, data)

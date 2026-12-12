@@ -30,6 +30,9 @@ a { color: var(--accent); text-decoration: none; }
 .chip { flex: none; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 5px 12px; font-size: 13px; color: var(--muted); }
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .chips select { flex: none; margin-left: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; font-size: 13px; color: var(--muted); }
+.chips.filters { margin-top: 6px; }
+.chips.filters select { margin-left: 0; max-width: 60%; }
+.chips select.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .summary { color: var(--faint); font-size: 12px; margin: 8px 12px 0; }
 
 /* grid */

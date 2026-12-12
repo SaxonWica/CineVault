@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS items (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     title       TEXT NOT NULL,
     year        INTEGER,
-    kind        TEXT NOT NULL DEFAULT 'movie',  -- movie | series | short | documentary | music | other
+    kind        TEXT NOT NULL DEFAULT 'movie',  -- movie | series | anime | short | documentary | music | other
     quality     TEXT,
     container   TEXT,
     remark      TEXT,
@@ -99,6 +99,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 """
+
+
+# Kinds that have seasons and episodes. Anime is one kind for shows, OVAs, specials and films alike; it behaves
+# as a series everywhere (a film or OVA without a season is a one-entry series, like a Kamen Rider film).
+SERIES_KINDS = ("series", "anime")
+SERIES_SQL = "('series', 'anime')"
+
+
+def is_series(kind):
+    return kind in SERIES_KINDS
 
 
 def norm(text):

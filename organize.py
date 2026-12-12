@@ -103,7 +103,7 @@ def _groups(items):
     uf = _Union()
     series_ids = {}
     for it in items:
-        it["cls"] = "series" if it["kind"] == "series" else "film"
+        it["cls"] = "series" if db.is_series(it["kind"]) else "film"
         if it["cls"] == "series" and it["imdb_id"]:
             series_ids.setdefault(db.norm(it["title"]), it["imdb_id"])
     links = {}           # link key -> first item id; each item joins the groups its link keys name

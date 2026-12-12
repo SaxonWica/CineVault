@@ -71,6 +71,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   of a matched copy with the same norm title and year (`GKEY_WITH`/`GKEY_JOIN`), so a newly scanned drive pairs up. The page (`#/duplicates?drive=<label>`) is a
   card on Extra tools, not in the sidebar; the drive filter keeps titles with a copy on that drive.
 - Deleting an item only removes the catalogue entry, never files on disk.
+- Kind `anime` covers anime shows, OVAs, specials and films alike and behaves as a series everywhere (grouping,
+  `SERIES_KEY`, copies, rescans, Organize, folder-name and subtitle tools, the phone page): use `db.SERIES_KINDS` /
+  `db.SERIES_SQL` / `db.is_series()` (JS `isSeriesKind`) rather than `kind == 'series'`. A film or OVA without a season
+  is a one-entry series, like a Kamen Rider film. Matching (`find_match(kind='anime', season=)`) tries IMDb series
+  first when the item has a season, films first when it has none, then the other. A scan starting in a folder whose
+  path says anime (`scanner.is_anime_path`, also `JK4TBANIME`) makes its movie/series/short entries anime; the scan
+  page's "Set kind of ticked" and the library's "Set kind…" change many at once.
 - The library asks `/api/items` with `group=series`: all seasons of a series (`SERIES_KEY`: IMDb id, else the
   IMDb id of a matched season with the same norm title, else norm title) come back as one row with
   `series_key` and `group_*` fields; `?series=<key>` lists its seasons (sort `season`). The poster view asks
@@ -119,6 +126,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Copies of an item (`metadata.copies_sql`): same norm title and year, or for a series every season with the same
   norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
   item's previous match, so fixing one season of a wrongly matched series fixes them all.
+- A rescan pairs entries with the drive's titles first (`match_drive`) and runs the subtitle check only for new and
+  changed ones: a folder with status `same` whose subtitles were checked before (a subtitle value, or `scanned_at` on
+  or after `SUBS_CHECKED_SINCE`) keeps its recorded subtitle (`sub_status: skipped`). Folder sizes count subtitle
+  files, so an added .srt makes the folder `changed`; loose video files are always checked. `all_subs` (the rescan
+  page's "Check subtitles of unchanged titles too") checks everything.
 - Scans run in the background: the page posts `/api/scan` with `background: true` and polls
   `/api/scan/job/<id>` (`DELETE` stops it) for phase (`read` folders, `subs` subtitle check, `compare`), done/total,
   current name and percent (`SCAN_PHASES`); `run_scan` does the work, `scanner.scan(path, progress)` reports per
@@ -195,8 +207,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   a season for VLC. VLC opens through an Android `intent://` with `S.title` / `S.subtitles_location`. Casting uses
   the Cast Web Sender SDK (only on https pages: Tailscale `tailscale serve` in front of the server); the Chromecast
   gets `http://<home address>:<port>` (`/api/m/config`, `stream.lan_addresses`, overridable in the page's settings).
-  Playback positions live in the phone's localStorage. Nothing is converted: what neither the phone nor the
+  The list filters by kind, genre (from IMDb genres, with counts) and minimum IMDb rating; filters, sort and
+  playback positions live in the phone's localStorage. Nothing is converted: what neither the phone nor the
   Chromecast plays goes to VLC.
+  Settings → Phone app shows `https://<server hostname>.<tailnet>.ts.net/m/` (tailnet `halfbeak-clownfish`,
+  `app.TAILNET`, overridable by the `tailnet` setting). The user no longer uses the Excel workbook: Settings has no
+  import panel (`importer.py` still exists).
 
 ## Conventions
 

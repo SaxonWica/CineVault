@@ -359,7 +359,20 @@ def scan(path, progress=None):
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
     path_out, entries = _scan(path, progress)
-    return path_out, _inherit(entries, *folder_tags(path))
+    entries = _inherit(entries, *folder_tags(path))
+    if is_anime_path(path):
+        for e in entries:
+            if e.get("kind") in ("movie", "series", "short"):
+                e["kind"] = "anime"
+    return path_out, entries
+
+
+ANIME_RX = re.compile(r"anim[eé]s?(?![a-z])", re.I)
+
+
+def is_anime_path(path):
+    """Does a scan start in an anime folder ("D:\\Anime", "\\\\server\\share\\Anime Movies")? The share or drive itself counts too."""
+    return bool(ANIME_RX.search(path))
 
 
 def _scan(path, progress=None):
@@ -399,7 +412,7 @@ def mark_existing(conn, entries):
     for e in entries:
         cands = by_title.get(db.norm(e["title"]), [])
         e["existing"] = [c for c in cands if (not e["year"] or not c["year"] or c["year"] == e["year"])
-                         and (e.get("kind") != "series" or not e.get("season") or c.get("season") == e["season"])]
+                         and (e.get("kind") not in db.SERIES_KINDS or not e.get("season") or c.get("season") == e["season"])]
 
 
 def _rel(path):
@@ -420,7 +433,8 @@ def match_drive(conn, drive, entries, scanned=None):
 
     rows = [dict(r) for r in conn.execute(
         "SELECT i.id, i.title, i.year, i.kind, i.season, i.episodes, i.size_bytes, i.quality, i.container, "
-        "i.remark, i.collection, i.action_plan, i.imdb_id, i.scan_path, t.title AS imdb_title FROM items i "
+        "i.remark, i.collection, i.action_plan, i.imdb_id, i.scan_path, i.subtitle, i.audio, i.scanned_at, "
+        "t.title AS imdb_title FROM items i "
         "LEFT JOIN titles t ON t.imdb_id = i.imdb_id WHERE i.drive = ? ORDER BY i.id", (drive,))]
     scope = _rel(scanned) if scanned else ""
     if scope:
@@ -435,7 +449,7 @@ def match_drive(conn, drive, entries, scanned=None):
     # seasons 2-9 as "The Smurfs Seasons 01-09" are all found by either name.
     series_names = {}
     for r in rows:
-        if r["kind"] == "series" and r["imdb_id"]:
+        if r["kind"] in db.SERIES_KINDS and r["imdb_id"]:
             series_names.setdefault(r["imdb_id"], set()).update(x for x in (r["title"], r["imdb_title"]) if x)
 
     def score(e, r):
@@ -443,7 +457,7 @@ def match_drive(conn, drive, entries, scanned=None):
             return None
         if e.get("year") and r["year"] and abs(int(e["year"]) - int(r["year"])) > 1:
             return None
-        names = series_names.get(r["imdb_id"]) if r["kind"] == "series" else None
+        names = series_names.get(r["imdb_id"]) if r["kind"] in db.SERIES_KINDS else None
         names = names or {x for x in (r["title"], r["imdb_title"]) if x}
         if db.norm(e["title"]) == db.norm(r["title"]):
             s = 10
