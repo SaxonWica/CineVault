@@ -9,7 +9,8 @@ import re
 # A site prefix in front of the code: "hhd800.com@", "4k688.com@", "[javsubs91] "
 SITE_PREFIX_RX = re.compile(r"^(?:[\w.-]+\.(?:com|net|org|cc|tv|me|xyz|top)@|\[[^\]]*\]\s*)", re.I)
 FC2_RX = re.compile(r"^FC2[\s_-]*(?:PPV)?[\s_-]*(\d{5,8})(?!\d)(.*)$", re.I)
-CODE_RX = re.compile(r"^([A-Z]{2,6})[\s_-]?(\d{2,5})(?!\d)(.*)$", re.I)
+# "SONE-639", and amateur labels with a number in front: "200GANA-2995", "107SDHS-046", "250BOINBB-433"
+CODE_RX = re.compile(r"^(\d{2,4})?([A-Z]{2,8})[\s_-]?(\d{2,5})(?!\d)(.*)$", re.I)
 # Letters that start ordinary names, not studio codes: "EP01-03", "CD1", "Part2", "S01", "x264"
 NOT_STUDIO = {"EP", "CD", "DISC", "DISK", "PART", "PT", "VOL", "SEASON", "SE", "EPS", "SP", "OVA", "OAD", "HD",
               "SD", "FHD", "UHD", "MP", "AVI", "MKV", "XVID", "DIVX", "AAC", "AC", "DTS", "HEVC", "AVC", "DVD",
@@ -29,9 +30,9 @@ def parse(name):
         code, rest = f"FC2-PPV-{m.group(1)}", m.group(2)
     else:
         m = CODE_RX.match(base)
-        if not m or m.group(1).upper() in NOT_STUDIO:
+        if not m or m.group(2).upper() in NOT_STUDIO or (not m.group(1) and len(m.group(2)) > 6):
             return None
-        letters, number, rest = m.group(1).upper(), m.group(2), m.group(3)
+        letters, number, rest = (m.group(1) or "") + m.group(2).upper(), m.group(3), m.group(4)
         if len(number) < 3:
             number = number.zfill(3)
         code = f"{letters}-{number}"
@@ -328,15 +329,32 @@ def record(conn, code):
 
 def lookup_item(conn, item_id):
     """Look one item's code up now (the title window's button). Returns True when found."""
-    it = conn.execute("SELECT title, kind FROM items WHERE id = ?", (item_id,)).fetchone()
-    if not it or it["kind"] != "jav":
-        raise JavError("Only JAV titles are looked up on jav.guru.")
-    code = (parse(it["title"]) or {}).get("code") or it["title"].upper()
-    if code != it["title"]:
-        conn.execute("UPDATE items SET title = ? WHERE id = ?", (code, item_id))
+    it = conn.execute("SELECT title, kind, scan_file FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not it:
+        raise JavError("Title not found.")
+    info = parse(it["title"]) or parse(os.path.basename((it["scan_file"] or "").replace("\\", "/")))
+    if not info:
+        if it["kind"] != "jav":
+            raise JavError(f"“{it['title']}” is not a JAV code (like SONE-639 or FC2-PPV-1234567), so it cannot be "
+                           "looked up. Edit the title to its code first.")
+        info = {"code": it["title"].upper()}
+    code = info["code"]
+    if code != it["title"] or it["kind"] != "jav":
+        conn.execute("UPDATE items SET title = ?, kind = 'jav', year = NULL WHERE id = ?", (code, item_id))
     found = save(conn, code, details(code))
     conn.commit()
     return found
+
+
+def adopt_codes(conn):
+    """Entries catalogued as movie or other whose name is a JAV code (scanned before a code form was known):
+    make them kind jav with the code as title, so the look-up includes them."""
+    for r in conn.execute("SELECT id, title, scan_file FROM items WHERE kind IN ('movie', 'other')").fetchall():
+        info = parse(r["title"]) or parse(os.path.basename((r["scan_file"] or "").replace("\\", "/")))
+        if info:
+            conn.execute("UPDATE items SET kind = 'jav', title = ?, year = NULL, meta_status = 'pending' "
+                         "WHERE id = ?", (info["code"], r["id"]))
+    conn.commit()
 
 
 class Fetcher:
@@ -373,6 +391,7 @@ class Fetcher:
         message = None
         try:
             with db.connect() as conn:
+                adopt_codes(conn)
                 sql = ("SELECT DISTINCT upper(title) AS code FROM items WHERE kind = 'jav' AND (meta_status = 'pending'"
                        + (" OR meta_status = 'not_found'" if retry_not_found else "") + ")")
                 args = []

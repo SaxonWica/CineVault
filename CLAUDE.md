@@ -52,6 +52,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `stream.py` | Phone page: codecs from file headers, what plays where (phone, Chromecast, VLC), SRT -> WebVTT, home addresses |
 | `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
 | `jav.py` | CineVaultX: JAV release codes in folder/file names (`parse`, `tag_entries`) and the jav.guru look-up (`details`, `save`, `fetcher`) |
+| `sync.py` | Extra tools → Sync from server: copy another CineVault's database and posters onto this one |
 | `filedelete.py` | Duplicates → Delete files: safety checks, Recycle Bin (SHFileOperation) or permanent delete |
 | `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
@@ -226,6 +227,17 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   years. Ticked at first (`likely`): confirmed (`match_source='manual'`) or a close spelling with a year at most one
   off and no `doubt_reasons`. Optionally the same title (IMDb id, title, year) on other drives too. Catalogue only,
   no files, no `local_only`; undo tokens in memory like the Renamer's.
+- Extra tools → Sync from server (`#/tools/sync`, `local_only` on both sides; `sync.py`): makes this computer's
+  catalogue a copy of a server's (default `http://saxonnuc:5000`, remembered in localStorage `cv.syncSource`). The
+  source answers `/api/sync/manifest` (posters with sizes, database size, a per-process `instance` id so a server
+  never syncs from itself) and `/api/sync/db` (a snapshot made with sqlite's backup API, deleted after sending);
+  posters come from `/posters/<name>`. The receiving job (`sync.start`, background thread, `GET`/`POST`/`DELETE
+  /api/tools/sync`) downloads to a temp file, runs `integrity_check`, saves the local database to
+  `data[/vault]/backups/cinevault-before-sync-*.db` (last 5 kept), copies the snapshot in with the backup API (safe
+  while the server runs), runs `init_db()`, then mirrors the posters folder (fetch new or different-size files,
+  delete the rest). Refused while a movie info or JAV fetch runs. Inside CineVaultX it syncs the server's CineVaultX:
+  the page asks for the phrase and the job unlocks and locks the server's vault with it. Video files are never
+  copied. Settings (API keys) come along with the database.
 - Extra tools → Subtitle check (`#/tools/subtitles`, `/api/tools/subtitles/check`, `local_only`, read-only): runs
   `scanner.scan` on a folder and, per title, reads the subtitle tracks of MKV files (a small EBML reader: SeekHead
   -> Tracks; a missing Language means `eng`, as the Matroska spec says) and MP4/MOV files (moov -> trak -> mdhd/hdlr;

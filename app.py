@@ -28,6 +28,7 @@ import organize
 import renamer
 import subtitles
 import subsearch
+import sync
 import stream
 import scanner
 
@@ -746,7 +747,8 @@ def get_item(item_id):
 
 @app.post("/api/items/<int:item_id>/jav")
 def jav_lookup(item_id):
-    """CineVaultX: look a JAV title up on jav.guru now (every copy of the code gets the result)."""
+    """CineVaultX: look a JAV title up on jav.guru now (every copy of the code gets the result). A movie whose
+    name is a code becomes kind jav."""
     if not db.in_vault():
         abort(404)
     try:
@@ -1262,6 +1264,51 @@ def fs_list():
                 d = conn.execute("SELECT label FROM drives WHERE disk_id = ?", (tag["id"],)).fetchone()
             out["disk_drive"] = d["label"] if d else tag.get("label")
     return jsonify(out)
+
+
+# ---------------------------------------------------------------- extra tools: sync from server
+
+
+@app.get("/api/sync/manifest")
+def sync_manifest():
+    """For a CineVault copying this one's catalogue (this side is the source): poster list and database size."""
+    local_only("Syncing")
+    return jsonify(sync.manifest())
+
+
+@app.get("/api/sync/db")
+def sync_db():
+    """A consistent snapshot of this catalogue's database (CineVaultX's with its token)."""
+    local_only("Syncing")
+    tmp = sync.snapshot()
+    resp = send_file(tmp, mimetype="application/octet-stream", as_attachment=True, download_name="cinevault.db",
+                     conditional=False, max_age=0)
+    resp.call_on_close(lambda: os.path.exists(tmp) and os.remove(tmp))
+    return resp
+
+
+@app.route("/api/tools/sync", methods=["GET", "POST", "DELETE"])
+def tools_sync():
+    """Copy another CineVault's catalogue onto this one (POST {source, phrase}; GET progress; DELETE stops).
+    In CineVaultX it copies the server's CineVaultX (phrase needed to unlock it there)."""
+    local_only("Syncing")
+    if request.method == "POST":
+        data = request.get_json(force=True) or {}
+        source = (data.get("source") or "").strip().rstrip("/")
+        if not re.match(r"^https?://[^/\s]+$", source):
+            abort(400, "Give the server's address, like http://saxonnuc:5000")
+        if metadata.bulk.status().get("running") or jav.fetcher.status().get("running"):
+            abort(409, "A movie info or JAV look-up is running. Stop it or wait for it to finish first.")
+        if db.in_vault() and not (data.get("phrase") or "").strip():
+            abort(400, "Type the phrase: the server unlocks its CineVaultX with it.")
+        if not sync.start(source, data.get("phrase")):
+            abort(409, "A sync is already running.")
+    elif request.method == "DELETE":
+        job = sync.current()
+        if job:
+            job.cancel = True
+    job = sync.current()
+    return jsonify(job.status() if job else {"running": False, "step": None})
 
 
 class ScanCancelled(Exception):
@@ -2492,6 +2539,7 @@ if __name__ == "__main__":
     if SUPERVISED and os.environ.get("CINEVAULT_PARENT_PID"):
         threading.Thread(target=watch_parent, args=(int(os.environ["CINEVAULT_PARENT_PID"]),), daemon=True).start()
     threading.Thread(target=repair_years_once, daemon=True).start()
+    sync.stale_temp_files()
     print(f"CineVault running at http://{args.host}:{args.port}"
           + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))
     app.run(host=args.host, port=args.port, debug=False, threaded=True)

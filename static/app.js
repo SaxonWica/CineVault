@@ -1117,6 +1117,8 @@ const TOOLS = [
     text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
   { id: "imdbtitles", lookup: true, name: "IMDb titles", icon: "🎞",
     text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
+  { id: "sync", name: "Sync from server", icon: "⟳",
+    text: "Copy the home server's catalogue onto this computer: its database (drives, titles, matches) and posters. Replaces what is here (a backup is kept). Video files are not copied." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
     text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
 ];
@@ -1407,12 +1409,76 @@ async function renderTools(parts, params) {
   if (parts[1] === "subtitles") return renderSubtitleCheck(params);
   if (parts[1] === "foldernames") return renderFolderNames(params);
   if (parts[1] === "imdbtitles") return renderImdbTitles(params);
+  if (parts[1] === "sync") return renderSync();
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
     <div class="tool-grid">${TOOLS.filter(t => !(VAULT && t.lookup)).map(t => `
       <a class="tool-card" href="${t.href || `#/tools/${t.id}`}"><div class="tool-icon">${t.icon}</div>
         <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
+}
+
+/* Sync from server: copy another CineVault's catalogue (database and posters) onto this one. */
+let syncTimer = null;
+async function renderSync() {
+  const source = localStorage.getItem("cv.syncSource") || "http://saxonnuc:5000";
+  const what = VAULT ? "CineVaultX catalogue" : "catalogue";
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>Sync from server</h1>
+      <div class="sub">Make this computer's ${what} a copy of the server's: database and posters. Video files stay where they are.</div></div></div>
+    <div class="card-panel">
+      <div class="form-grid" style="max-width:640px">
+        <div class="field"><label>Server address</label><input id="syncSource" value="${esc(source)}" placeholder="http://saxonnuc:5000"></div>
+        ${VAULT ? `<div class="field"><label>CineVaultX phrase on the server</label><input id="syncPhrase" type="password" autocomplete="off"></div>` : ""}
+      </div>
+      <p class="faint" style="margin:10px 0 14px">Everything in this computer's ${what} is replaced by the server's: drives, titles, matches, edits and
+      settings${VAULT ? "" : " (API keys included)"}, and posters the server does not have are deleted. The current database is first saved in
+      <code>data${VAULT ? "/vault" : ""}/backups/</code> (the last five are kept). The server must run with <code>--allow-remote</code> and the same version.
+      ${VAULT ? "" : "CineVaultX is synced separately: open this tool inside it."}</p>
+      <button class="btn primary" id="syncGo">Sync now</button>
+      <div id="syncOut" style="margin-top:16px"></div>
+    </div>`;
+  const out = $("#syncOut");
+  const show = s => {
+    if (!s || !s.step) { out.innerHTML = ""; return; }
+    if (s.running) {
+      const pct = s.total ? Math.min(100, s.done / s.total * 100) : 0;
+      const n = s.step.startsWith("Downloading") ? `${fmtBytes(s.done)}${s.total ? ` of ${fmtBytes(s.total)}` : ""}`
+        : s.total ? `${fmtInt(s.done)} of ${fmtInt(s.total)}` : "";
+      out.innerHTML = `<div><b>${esc(s.step)}</b> <span class="muted">${n}</span> ${s.current ? `<span class="faint">${esc(s.current)}</span>` : ""}</div>
+        <div class="bar" style="margin:8px 0"><i style="width:${Math.max(2, pct).toFixed(1)}%"></i></div>
+        <button class="btn small" id="syncStop">Stop</button>`;
+      $("#syncStop").onclick = () => api("/api/tools/sync", { method: "DELETE" }).catch(e => toast(e.message, "err"));
+      return;
+    }
+    if (s.error) { out.innerHTML = `<div class="chip warn">Not synced</div> <span>${esc(s.error)}</span>`; return; }
+    const r = s.result || {};
+    out.innerHTML = `<div class="chip status-new">Synced</div>
+      <span>${fmtInt(r.drives)} drives, ${fmtInt(r.items)} titles${VAULT ? "" : `, ${fmtInt(r.titles)} IMDb records`};
+      posters: ${fmtInt(r.posters_copied)} copied, ${fmtInt(r.posters_removed)} removed${r.posters_failed ? `, <b>${fmtInt(r.posters_failed)} failed</b>` : ""}
+      (${fmtInt(r.posters_total)} on the server)${r.stopped ? ". Stopped before all posters were copied" : ""}.</span>
+      <p class="faint">The previous database is saved as ${esc(r.backup || "?")}.</p>`;
+  };
+  const poll = async () => {
+    clearTimeout(syncTimer);
+    if (!$("#syncOut")) return;
+    const s = await api("/api/tools/sync").catch(() => null);
+    show(s);
+    $("#syncGo").disabled = !!s?.running;
+    if (s?.running) syncTimer = setTimeout(poll, 800);
+    else if (s?.result) { await loadDrives(); state.facets = null; }
+  };
+  $("#syncGo").onclick = async () => {
+    const src = $("#syncSource").value.trim().replace(/\/+$/, "");
+    if (!confirm(`Replace this computer's ${what} with the one on ${src}?\n\nA backup of the current database is kept.`)) return;
+    localStorage.setItem("cv.syncSource", src);
+    try {
+      await api("/api/tools/sync", { method: "POST", body: { source: src, phrase: $("#syncPhrase")?.value } });
+      poll();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  poll();
 }
 
 const driveTagName = () => VAULT ? ".cvx-drive.json" : "CineVault-drive.json";
@@ -3241,7 +3307,7 @@ function renderItem(m, it) {
         <span class="num muted">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>` : ""}`;
 
   const list = a => (a || []).map(esc).join(", ");
-  const javBlock = it.kind !== "jav" ? "" : jv ? `
+  const javBlock = !(VAULT || it.kind === "jav") ? "" : jv ? `
     ${jv.title ? `<p class="plot">${esc(jv.title)}</p>` : ""}
     <dl class="credits">
       ${jv.actresses?.length ? `<dt>Actress</dt><dd>${list(jv.actresses)}</dd>` : ""}
@@ -3256,7 +3322,7 @@ function renderItem(m, it) {
       <span>${it.meta_status === "not_found" ? "Neither jav.guru nor javmenu has this code." : "Not looked up on jav.guru yet."}</span>
       <span class="inline"><button class="btn small primary" data-act="jav">Look up on jav.guru</button></span>
     </div>`;
-  const metaBlock = it.kind === "jav" ? javBlock : meta ? `
+  const metaBlock = VAULT || it.kind === "jav" ? javBlock : meta ? `
     ${meta.plot ? `<p class="plot">${esc(meta.plot)}</p>` : ""}
     <dl class="credits">
       ${meta.director ? `<dt>Director</dt><dd>${esc(meta.director)}</dd>` : ""}
@@ -3677,7 +3743,7 @@ async function route() {
   $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || ((name === "organize" || name === "duplicates") && a.dataset.route === "tools")));
   renderSideDrives();
   // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
-  document.body.classList.toggle("sensitive", name === "tools" && ["renamer", "foldernames"].includes(parts[1]));
+  document.body.classList.toggle("sensitive", name === "tools" && ["renamer", "foldernames", "sync"].includes(parts[1]));
   try {
     if (name === "home") await renderHome();
     else if (name === "library") await renderLibrary(view, params);
