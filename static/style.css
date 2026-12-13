@@ -211,7 +211,14 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .dup { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; }
 .dup .head { display: flex; justify-content: space-between; gap: 10px; }
 .dup .copies { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
-.dup .copy { display: flex; gap: 12px; align-items: center; font-size: 13px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.dup .copy { display: grid; grid-template-columns: 70px minmax(0, 1fr) 120px 90px 80px 104px; gap: 12px; align-items: center;
+  font-size: 13px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.dup .copy .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup .copy .ed { text-align: right; overflow: hidden; white-space: nowrap; }
+.dup .copy .sz { text-align: right; }
+.dup .copy .act { text-align: right; }
+.dup .copy { min-height: 32px; padding-top: 2px; padding-bottom: 2px; }
+.dup .copy .act .btn { padding-top: 3px; padding-bottom: 3px; }
 .dup .copy:hover { background: var(--panel-2); }
 .dup .copy .d { color: var(--accent); font-weight: 600; width: 70px; }
 

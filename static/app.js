@@ -2068,10 +2068,11 @@ async function renderDuplicates(params) {
         <div class="head"><b>${esc(g.title)} <span class="faint">${esc(g.year ?? "")}</span>${g.edition ? ` <span class="chip ${g.edition === "3D" ? "three-d" : ""}">${esc(g.edition)}</span>` : ""}</b><span class="muted">${g.n} copies · ${fmtBytes(g.bytes)}</span></div>
         <div class="copies">${g.copies.map(c => `
           <div class="copy ${onDrive(c) ? "on-drive" : ""}" data-id="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
-            <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")}</span>
-            ${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}
-            <span class="num muted" style="width:80px;text-align:right">${fmtBytes(c.size_bytes)}</span>
-            ${deletable(g, c) ? `<button class="btn small del-files" data-del="${c.id}" title="Delete this copy's files from ${esc(c.drive)}, keeping another copy${keepOptions(g, c).some(o => o.offline) && !keepOptions(g, c).some(o => !o.offline) ? " (on a drive that is not connected)" : ""}">Delete files…</button>` : ""}</div>`).join("")}</div>
+            <span class="t">${esc(c.title)}</span>
+            <span class="ed">${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}</span>
+            <span class="muted q">${esc(c.quality ?? "")} ${esc(c.container ?? "")}</span>
+            <span class="num muted sz">${fmtBytes(c.size_bytes)}</span>
+            <span class="act">${deletable(g, c) ? `<button class="btn small del-files" data-del="${c.id}" title="Delete this copy's files from ${esc(c.drive)}, keeping another copy${keepOptions(g, c).some(o => o.offline) && !keepOptions(g, c).some(o => !o.offline) ? " (on a drive that is not connected)" : ""}">Delete files…</button>` : ""}</span></div>`).join("")}</div>
       </div>`).join("")}`;
   bindCards($("#dups"));
   $("#dups").addEventListener("click", e => {
