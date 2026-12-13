@@ -1,6 +1,7 @@
 """Delete the files of one catalogued copy (Duplicates page): its recorded folder, or the video file it is.
 
-Safety first: the copy kept must still be on disk, the target must be a title's own folder or file (not a disk
+Safety first: the copy kept must still be on disk (or, only when asked with offline=True, on a drive that is not
+connected now, which cannot be checked; a connected drive missing it still stops the delete), the target must be a title's own folder or file (not a disk
 root, not holding other catalogued titles), and files go to the Recycle Bin when Windows keeps one for that disk.
 A share of this computer (\\\\saxonnuc\\JK4TBB) is followed to its local folder, so the Recycle Bin of the disk
 is used; another computer's share cannot be recycled and is deleted for good, which the page says beforehand.
@@ -51,8 +52,9 @@ def folder_size(path):
     return total, n
 
 
-def plan(conn, item_id, keep_id):
-    """What deleting item_id's files would do, or {'error': ...}. Nothing is deleted."""
+def plan(conn, item_id, keep_id, offline=False):
+    """What deleting item_id's files would do, or {'error': ...}. Nothing is deleted.
+    offline: the kept copy may be on a drive that is not connected (then it is taken on the catalogue's word)."""
     q = ("SELECT i.id, i.title, i.year, i.drive, i.imdb_id, i.scan_path, d.disk_id, d.last_root "
          "FROM items i LEFT JOIN drives d ON d.label = i.drive WHERE i.id = ?")
     it, keep = conn.execute(q, (item_id,)).fetchone(), conn.execute(q, (keep_id,)).fetchone()
@@ -67,14 +69,27 @@ def plan(conn, item_id, keep_id):
     if where.get("error"):
         return {"error": where["error"]}
     kept = drivetag.locate(keep["scan_path"], keep["drive"], keep["disk_id"], keep["last_root"])
-    if kept.get("error") or not kept.get("exists"):
+    keep_offline = False
+    if offline and (kept.get("not_mounted") or not keep["scan_path"]) and keep["drive"] and keep["drive"] != it["drive"] \
+            and drivetag.root_now(keep["drive"], keep["disk_id"], keep["last_root"], keep["scan_path"])[0] is None \
+            and (keep["disk_id"] or not (keep["scan_path"] and os.path.exists(drivetag.disk_root(keep["scan_path"])))):
+        # Not connected (found by its tag nowhere, or for an unmarked drive its recorded disk root is gone too: a
+        # letter that answers might be that drive missing the folder), so it cannot be checked; the user accepted that.
+        keep_offline = True
+        kept = {"path": keep["scan_path"] or ""}
+    elif offline and kept.get("not_mounted") and keep["scan_path"]:
+        root = drivetag.disk_root(keep["scan_path"])
+        return {"error": f"The copy you keep is recorded at {keep['scan_path']}, but it is not there although {root} "
+                         f"is connected. If that is another disk using the letter of {keep['drive']}, rescan "
+                         f"{keep['drive']} once with \"mark the disk\" so CineVault knows it by its tag. Nothing is deleted."}
+    elif kept.get("error") or not kept.get("exists"):
         return {"error": f"The copy you keep on {keep['drive']} was not found on disk "
                          f"({kept.get('error') or kept.get('path')}). Nothing is deleted while it cannot be checked."}
     path = where["path"]
     rel = drivetag.rel_to_root(it["scan_path"]).strip("\\/")
     if not rel:
         return {"error": "This copy is recorded as a whole disk, which is never deleted."}
-    if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(kept["path"])):
+    if not keep_offline and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(kept["path"])):
         return {"error": "Both entries point to the same folder on disk."}
     # Other catalogued titles recorded in (or as) this folder would lose their files too.
     prefix = it["scan_path"].rstrip("\\/")
@@ -89,7 +104,7 @@ def plan(conn, item_id, keep_id):
     size, files = folder_size(local)
     return {"id": it["id"], "title": it["title"], "drive": it["drive"], "path": path, "local_path": local,
             "is_dir": os.path.isdir(local), "size": size, "files": files, "recycle": recyclable(local),
-            "keep": {"id": keep["id"], "drive": keep["drive"], "path": kept["path"]}}
+            "keep": {"id": keep["id"], "drive": keep["drive"], "path": kept["path"], "offline": keep_offline}}
 
 
 def _recycle(path):
@@ -104,9 +119,9 @@ def _recycle(path):
     return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.fAnyOperationsAborted
 
 
-def delete(conn, item_id, keep_id):
+def delete(conn, item_id, keep_id, offline=False):
     """Delete the copy's files (checked again first) and its catalogue entry. Returns the plan plus 'recycled'."""
-    p = plan(conn, item_id, keep_id)
+    p = plan(conn, item_id, keep_id, offline)
     if p.get("error"):
         return p
     local = p["local_path"]

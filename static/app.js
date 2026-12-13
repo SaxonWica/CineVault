@@ -2052,6 +2052,7 @@ async function renderDuplicates(params) {
           <option value="">All drives (${all.length})</option>
           ${driveOrder.map(d => `<option value="${esc(d)}" ${d === drive ? "selected" : ""}>${esc(d)} (${perDrive[d]})</option>`).join("")}
         </select>
+        ${mode === "cards" ? `<label class="inline faint" style="gap:6px" title="Offer Delete files… for a copy on a connected drive when the other copies are on drives that are not connected (they cannot be checked)"><input type="checkbox" id="dupOffline" ${dupOffline() ? "checked" : ""}> Also when the other copy is offline</label>` : ""}
         <input type="search" class="plain" id="dupFilter" placeholder="Filter" style="width:220px">
         <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}" title="Cards">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/></svg></button>
@@ -2060,6 +2061,7 @@ async function renderDuplicates(params) {
       </div></div>
     <div id="dups"></div>`;
   $$("[data-dv]", view).forEach(b => b.onclick = () => { localStorage.setItem("cv.dupview", b.dataset.dv); renderDuplicates(params); });
+  $("#dupOffline")?.addEventListener("change", e => { localStorage.setItem("cv.dupOffline", e.target.checked ? "1" : ""); renderDuplicates(params); });
   $("#dupDrive").onchange = e => go("duplicates", new URLSearchParams(e.target.value ? { drive: e.target.value } : {}));
   if (!groups.length) { $("#dups").innerHTML = `<div class="empty"><h2>No duplicates${drive ? ` on ${esc(drive)}` : ""}</h2></div>`; return; }
   if (mode === "table") return renderDupTable(groups, facets, onDrive);
@@ -2071,7 +2073,7 @@ async function renderDuplicates(params) {
             <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")}</span>
             ${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}
             <span class="num muted" style="width:80px;text-align:right">${fmtBytes(c.size_bytes)}</span>
-            ${deletable(g, c) ? `<button class="btn small del-files" data-del="${c.id}" title="Delete this copy's files from ${esc(c.drive)}, keeping another copy">Delete files…</button>` : ""}</div>`).join("")}</div>
+            ${deletable(g, c) ? `<button class="btn small del-files" data-del="${c.id}" title="Delete this copy's files from ${esc(c.drive)}, keeping another copy${keepOptions(g, c).some(o => o.offline) && !keepOptions(g, c).some(o => !o.offline) ? " (on a drive that is not connected)" : ""}">Delete files…</button>` : ""}</div>`).join("")}</div>
       </div>`).join("")}`;
   bindCards($("#dups"));
   $("#dups").addEventListener("click", e => {
@@ -2087,13 +2089,21 @@ async function renderDuplicates(params) {
 }
 
 // A copy's files can be deleted when it and at least one other copy are on drives connected now (and were
-// found by a folder scan, so their folders are known).
+// found by a folder scan, so their folders are known). With "Also when the other copy is offline" ticked, a copy
+// kept on another drive that is not connected counts too: it cannot be checked, the catalogue's word is taken.
 const onMountedDrive = c => !!(c.scan_path && c.drive && (state.mounted || {})[c.drive]);
-const deletable = (g, c) => onMountedDrive(c) && g.copies.some(o => o.id !== c.id && onMountedDrive(o));
+const dupOffline = () => localStorage.getItem("cv.dupOffline") === "1";
+const keepOptions = (g, c) => {
+  const on = g.copies.filter(o => o.id !== c.id && onMountedDrive(o));
+  const off = dupOffline() ? g.copies.filter(o => o.id !== c.id && o.drive && o.drive !== c.drive && !(state.mounted || {})[o.drive])
+    .map(o => ({ ...o, offline: true })) : [];
+  return on.concat(off);
+};
+const deletable = (g, c) => onMountedDrive(c) && keepOptions(g, c).length > 0;
 
 // Delete one copy's files, keeping another: checked by the server first, confirmed in a pulsing red window.
 async function deleteCopyFiles(g, c, onDone) {
-  const others = g.copies.filter(o => o.id !== c.id && onMountedDrive(o));
+  const others = keepOptions(g, c);
   let keep = others[0];
   const m = modal(`<div class="modal-body"><div class="loading">Checking both copies on disk…</div></div>`, { narrow: true,
     onClose: () => document.body.classList.remove("sensitive") });
@@ -2101,7 +2111,7 @@ async function deleteCopyFiles(g, c, onDone) {
   m.el.classList.add("danger-modal");
   const show = async () => {
     let p;
-    try { p = await api(`/api/items/${c.id}/delete_files?keep=${keep.id}`); } catch (e) { p = { error: e.message }; }
+    try { p = await api(`/api/items/${c.id}/delete_files?keep=${keep.id}${keep.offline ? "&offline=1" : ""}`); } catch (e) { p = { error: e.message }; }
     m.set(`<div class="modal-body">
         <h2 class="danger-text">Delete files from ${esc(c.drive)}?</h2>
         <p style="margin:6px 0 12px"><b>${esc(g.title)}</b>${g.year ? ` <span class="faint">${esc(g.year)}</span>` : ""}</p>
@@ -2110,22 +2120,26 @@ async function deleteCopyFiles(g, c, onDone) {
           <div><code>${esc(p.path)}</code></div>
           <div>${p.is_dir ? `The whole folder: ${fmtInt(p.files)} file${p.files === 1 ? "" : "s"}, ` : "This video file, "}${fmtBytes(p.size)}</div></div>
         <div class="del-what keep"><div class="faint">Kept</div>
-          ${others.length > 1 ? `<select id="keepSel">${others.map(o => `<option value="${o.id}" ${o.id === keep.id ? "selected" : ""}>${esc(o.drive)} · ${esc(o.quality || "")} · ${fmtBytes(o.size_bytes)}</option>`).join("")}</select>` : ""}
-          <div><code>${esc(p.keep.path)}</code></div><div class="faint">Found on disk just now.</div></div>
+          ${others.length > 1 ? `<select id="keepSel">${others.map(o => `<option value="${o.id}" ${o.id === keep.id ? "selected" : ""}>${esc(o.drive)} · ${esc(o.quality || "")} · ${fmtBytes(o.size_bytes)}${o.offline ? " · not connected" : ""}</option>`).join("")}</select>` : ""}
+          ${p.keep.offline ? `<div><b>${esc(p.keep.drive)}</b>${p.keep.path ? ` <code>${esc(p.keep.path)}</code>` : ""}</div>
+            <div class="danger-text">${esc(p.keep.drive)} is not connected, so this copy cannot be checked. Only the catalogue says it is there.</div>
+            <label class="inline" style="margin-top:6px;gap:6px"><input type="checkbox" id="offlineOk"> I know the copy on ${esc(p.keep.drive)} is still there</label>`
+          : `<div><code>${esc(p.keep.path)}</code></div><div class="faint">Found on disk just now.</div>`}</div>
         <p class="${p.recycle ? "" : "danger-text"}" style="margin-top:12px">${p.recycle
           ? "The files go to the Recycle Bin of that disk, so they can be restored from there until it is emptied."
           : "<b>This disk has no Recycle Bin here: the files are deleted for good.</b>"}
           The catalogue entry of this copy is removed too.</p>`}
       </div>
       <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button>
-        ${p.error ? "" : `<button class="btn danger" data-act="go">${p.recycle ? "Move to Recycle Bin" : "Delete for good"}</button>`}</div>`);
+        ${p.error ? "" : `<button class="btn danger" data-act="go" ${p.keep.offline ? "disabled" : ""}>${p.recycle ? "Move to Recycle Bin" : "Delete for good"}</button>`}</div>`);
     $("#keepSel", m.el)?.addEventListener("change", e => { keep = others.find(o => o.id === Number(e.target.value)); show(); });
+    $("#offlineOk", m.el)?.addEventListener("change", e => { $("[data-act=go]", m.el).disabled = !e.target.checked; });
   };
   m.on("cancel", m.close);
   m.on("go", async b => {
     b.disabled = true; b.textContent = "Deleting…";
     try {
-      const r = await api(`/api/items/${c.id}/delete_files`, { method: "POST", body: { keep: keep.id } });
+      const r = await api(`/api/items/${c.id}/delete_files`, { method: "POST", body: { keep: keep.id, offline: !!keep.offline } });
       toast(`${r.recycled ? "Moved to the Recycle Bin" : "Deleted"}: ${g.title} on ${c.drive} (${fmtBytes(r.size)})`, "ok");
       m.close();
       refreshAfterChange();

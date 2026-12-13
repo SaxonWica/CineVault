@@ -1158,10 +1158,12 @@ def foldernames_undo():
 
 @app.get("/api/items/<int:item_id>/delete_files")
 def delete_files_plan(item_id):
-    """What deleting this copy's files would do (Duplicates page), keeping the copy ?keep=<id>. Nothing is deleted."""
+    """What deleting this copy's files would do (Duplicates page), keeping the copy ?keep=<id>. Nothing is deleted.
+    ?offline=1 accepts a kept copy on a drive that is not connected (not checked)."""
     local_only("Deleting files")
     with db.connect() as conn:
-        return jsonify(filedelete.plan(conn, item_id, request.args.get("keep", type=int)))
+        return jsonify(filedelete.plan(conn, item_id, request.args.get("keep", type=int),
+                                       request.args.get("offline") == "1"))
 
 
 @app.post("/api/items/<int:item_id>/delete_files")
@@ -1171,7 +1173,7 @@ def delete_files(item_id):
     data = request.get_json(force=True) or {}
     with db.connect() as conn:
         try:
-            r = filedelete.delete(conn, item_id, int(data.get("keep") or 0))
+            r = filedelete.delete(conn, item_id, int(data.get("keep") or 0), bool(data.get("offline")))
         except OSError as e:
             return jsonify({"error": f"Windows refused: {e.strerror or e}"}), 500
     if r.get("error"):
