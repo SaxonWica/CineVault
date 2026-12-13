@@ -61,7 +61,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 
 - `items` is one physical copy on one drive. `titles` is IMDb data keyed by `imdb_id`; several items can share one.
 - `items.meta_status`: `pending`, `matched`, `not_found`, `ignored`. The bulk fetch also retries `not_found` items
-  whose `meta_tried_at` is empty or older than `BulkFetcher.RETRY_AFTER_DAYS` (30); "Retry ... now" retries them all. `match_source='manual'` marks hand-made
+  whose `meta_tried_at` is empty or older than `BulkFetcher.RETRY_AFTER_DAYS` (30); "Retry ... now" retries them all.
+  A running movie info / poster fetch shows in the top bar on every page (`watchJobs`, `#jobChip`: progress, Stop,
+  then the outcome for 20 s); it is started from Settings or a drive page. `match_source='manual'` marks hand-made
   matches; the re-check of doubtful matches never touches those.
 - `items.source`: `HDD` / `Series` (spreadsheet sheets), `scan` (folder scan) or app-added. `importer.py --replace`
   deletes and re-inserts only that sheet's rows, keeping IMDb matches by (norm title, year).

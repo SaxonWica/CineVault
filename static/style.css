@@ -642,3 +642,18 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .health-facts span { color: var(--muted); }
 .just-filled { border-color: var(--ok) !important; }
 .it-fix { margin: 4px 0; font-size: 13px; }
+
+/* movie info / poster fetch in the top bar */
+.job-chip { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 12px; height: 38px; border-radius: 99px;
+  background: var(--panel); border: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+.job-chip[hidden] { display: none; }
+.job-chip a { display: flex; align-items: center; gap: 9px; color: var(--text); text-decoration: none; }
+.job-chip.running { border-color: rgba(240, 180, 76, .5); }
+.job-chip.done { border-color: rgba(79, 192, 141, .5); }
+.job-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: job-pulse 1.4s ease-in-out infinite; }
+@keyframes job-pulse { 50% { opacity: .3; } }
+.job-bar { width: 80px; height: 5px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.job-bar i { display: block; height: 100%; background: var(--accent); transition: width .4s ease; }
+.job-stop { border: 0; background: none; color: var(--muted); cursor: pointer; width: 28px; height: 28px; border-radius: 50%; }
+.job-stop:hover { background: var(--panel-2); color: var(--text); }
+@media (max-width: 900px) { .job-bar, .job-chip .faint { display: none; } }

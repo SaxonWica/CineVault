@@ -253,6 +253,21 @@ def _best_similarity(candidate, variants):
     return max(similarity(candidate, v) for v in variants)
 
 
+def subtitle_head(title):
+    """The title before its subtitle: "Beverly Hills Chihuahua 3: Viva la Fiesta!" -> "Beverly Hills Chihuahua 3".
+    None when the title has no subtitle."""
+    import re
+    parts = re.split(r"\s*:\s+|\s+-\s+", title or "", maxsplit=1)
+    return parts[0].strip() if len(parts) == 2 and parts[0].strip() else None
+
+
+def head_match(candidate, variants, year, candidate_year):
+    """The catalogued title is the candidate's title without its subtitle, in the same year: sequels and films
+    catalogued by their short name. The year must be exact, since a short name alone is ambiguous."""
+    head = subtitle_head(candidate)
+    return bool(head and year and candidate_year == year and _best_similarity(head, variants) >= 0.97)
+
+
 def _votes(data):
     return _num(data.get("imdbVotes"), int) or 0
 
@@ -266,7 +281,9 @@ def _acceptable(data, variants, year):
         return False
     sim = _best_similarity(data.get("Title", ""), variants)
     if sim < MIN_SIMILARITY:
-        return False
+        if not head_match(data.get("Title", ""), variants, year, ry):
+            return False
+        sim = MIN_SIMILARITY                     # a short name: accepted, but needs IMDb votes like a near match
     # Obscure entries (few votes) are accepted only on an exact title and year match.
     return _votes(data) >= MIN_VOTES or (sim >= 0.97 and (not year or ry == year))
 
@@ -303,7 +320,8 @@ def find_match(key, title, year=None, kind=None, tmdb=None, season=None):
             return None
         data = _call(key, t=variant, y=year, type=omdb_type, plot="full")
         calls += 1
-        if data and all(adds_word(data.get("Title", ""), v) for v in variants):
+        if data and all(adds_word(data.get("Title", ""), v) for v in variants) and not head_match(
+                data.get("Title", ""), variants, year, _first_year(data.get("Year"))):
             data = None                   # "No Man of God" for "Man of God": OMDb's near name, not the film
         if _acceptable(data, variants, year):
             return data
@@ -528,7 +546,9 @@ def _match_via_tmdb(key, tmdb, title, year, kind, variants):
             continue
         # TMDB's search is loose: the catalogued title must match one of the film's names.
         names = [n for n in (cand["title"], cand["original_title"]) if n]
-        if max((_best_similarity(n, variants) for n in names), default=0) < MIN_SIMILARITY:
+        if any(head_match(n, variants, year, cy) for n in names):
+            pass                          # "Beverly Hills Chihuahua 3" for "...: Viva la Fiesta!" (same year)
+        elif max((_best_similarity(n, variants) for n in names), default=0) < MIN_SIMILARITY:
             names = _tmdb_alt_titles(tmdb, cand)
             if max((_best_similarity(n, variants) for n in names), default=0) < MIN_SIMILARITY:
                 continue

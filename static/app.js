@@ -530,7 +530,7 @@ async function renderDrive(label) {
     <div id="driveLib"></div>`;
   $("#editDrive").onclick = () => editDrive(d);
   $("#fetchDrive").onclick = async () => {
-    try { await api("/api/metadata/bulk", { method: "POST", body: { drive: d.label } }); toast(`Fetching movie info for ${d.label}. Progress is in Settings.`, "ok"); }
+    try { await api("/api/metadata/bulk", { method: "POST", body: { drive: d.label } }); toast(`Fetching movie info for ${d.label}. Progress shows at the top.`, "ok"); watchJobs(); }
     catch (e) { toast(e.message, "err"); }
   };
   const params = new URLSearchParams(parseHash().params);
@@ -2815,7 +2815,49 @@ function showBulk(b) {
   return true;
 }
 
+// The movie info / poster fetch in the top bar on every page: progress while it runs, the outcome for a while
+// after it ends. Checked every 3 s while a fetch runs, every 15 s otherwise (only while the page is visible).
+let jobLast = null, jobTimer = null, jobDoneUntil = 0;
+async function watchJobs() {
+  clearTimeout(jobTimer);
+  const b = document.hidden ? jobLast : await api("/api/metadata/bulk").catch(() => null);
+  const chip = $("#jobChip");
+  if (b && chip) {
+    const posters = b.job === "posters";
+    if (jobLast?.running && !b.running) {           // just finished: show the outcome for 20 s, refresh what is shown
+      jobDoneUntil = Date.now() + 20000;
+      refreshAfterChange();
+    }
+    const what = posters ? "Posters" : "Movie info";
+    if (b.running) {
+      const pct = b.total ? (b.done / b.total) * 100 : 0;
+      chip.hidden = false;
+      chip.className = "job-chip running";
+      chip.innerHTML = `<a href="#/settings" title="${esc(b.current ? `Now: ${b.current}` : "")}"><span class="job-dot"></span>
+          <span>${what} <b>${fmtInt(b.done)}</b> / ${fmtInt(b.total)}</span>
+          <span class="job-bar"><i style="width:${Math.max(2, pct).toFixed(1)}%"></i></span>
+          <span class="faint">${fmtInt(b.matched)} ${posters ? "got" : "matched"}</span></a>
+        <button class="job-stop" title="Stop after the current title" aria-label="Stop">✕</button>`;
+      $(".job-stop", chip).onclick = async e => {
+        e.target.disabled = true;
+        await api("/api/metadata/bulk", { method: "DELETE" }).catch(() => {});
+        toast("Stopping after the current title");
+      };
+    } else if (Date.now() < jobDoneUntil && b.total) {
+      chip.hidden = false;
+      chip.className = "job-chip done";
+      chip.innerHTML = `<a href="#/settings" title="${esc(b.message || "")}"><span>${what}: ${fmtInt(b.matched)} ${posters ? "downloaded" : "matched"}, ${fmtInt(b.not_found)} ${posters ? "not found" : "no match"}</span></a>
+        <button class="job-stop" aria-label="Hide">✕</button>`;
+      $(".job-stop", chip).onclick = () => { jobDoneUntil = 0; chip.hidden = true; };
+    } else chip.hidden = true;
+  }
+  jobLast = b || jobLast;
+  jobTimer = setTimeout(watchJobs, jobLast?.running ? 3000 : Date.now() < jobDoneUntil ? 5000 : 15000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) watchJobs(); });
+
 function pollBulk() {
+  watchJobs();
   clearInterval(bulkTimer);
   bulkTimer = setInterval(async () => {
     const b = await api("/api/metadata/bulk").catch(() => null);
@@ -3553,3 +3595,4 @@ $("#addBtn").onclick = () => openEdit(null);
 window.addEventListener("hashchange", route);
 loadDrives().then(route);
 loadMounted();
+watchJobs();

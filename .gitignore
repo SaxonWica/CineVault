@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 # Your catalogue database and cached posters
 data/
+
+# the old spreadsheet, no longer used
+*.xlsx
