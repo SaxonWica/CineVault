@@ -1862,7 +1862,7 @@ async function renderOrganize() {
     } else if (left > 0) {
       box.innerHTML = `<div class="org-note inline" style="justify-content:space-between">
           <span>${t.checked ? `${fmtInt(left)} of ${fmtInt(t.films)} films have not been looked up on TMDB yet.` :
-            `Look up which franchise each of your ${fmtInt(t.films)} matched films belongs to (one TMDB request per film, a few minutes; it does not use the OMDb daily limit).`}
+            `Look up which franchise each of your ${fmtInt(t.films)} matched films belongs to (one TMDB request per film, a few minutes; it does not use OMDb lookups).`}
           ${t.message ? `<span class="faint">${esc(t.message)}</span>` : ""}</span>
           <button class="btn small primary" id="orgTmdbGo">Look up franchises on TMDB</button></div>`;
       $("#orgTmdbGo").onclick = async () => {
@@ -2685,7 +2685,7 @@ async function renderSettings() {
     <div class="card-panel">
       <h2>OMDb API key</h2>
       <p>Movie information comes from IMDb through <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener" style="color:var(--accent)">OMDb</a>.
-      One lookup returns the plot, cast, poster, IMDb rating, Rotten Tomatoes score and Metascore. A free key allows 1,000 lookups a day.
+      One lookup returns the plot, cast, poster, IMDb rating, Rotten Tomatoes score and Metascore. A free key allows 1,000 lookups a day; a paid (Patreon) key far more. Six titles are looked up at a time.
       A paid Patreon key raises that to 100,000.</p>
       ${settings.omdb_from_env ? `<p><span class="chip accent">Using the key from the OMDB_API_KEY environment variable</span></p>` : `
       <div class="inline">

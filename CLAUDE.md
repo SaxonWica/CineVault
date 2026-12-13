@@ -267,7 +267,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Front-end helpers to reuse: `api`, `toast`, `modal`, `esc`, `fmtBytes`, `mountBulkbar` (move/delete bar for
   table views), `SHEET_COLS` (library table columns), `posterHtml`.
 - Metadata comes from OMDb and TMDB official APIs only. Do not scrape IMDb or Rotten Tomatoes pages.
-  OMDb's free key allows 1,000 lookups a day; the bulk fetcher stops when the quota is reached.
+  OMDb's free key allows 1,000 lookups a day (the user now has a paid key); the bulk fetcher stops when OMDb
+  reports a limit. It looks up `BulkFetcher.WORKERS` (6) titles at once and saves results one at a time.
 
 ## Testing changes
 

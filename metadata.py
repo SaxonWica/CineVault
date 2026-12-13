@@ -1,7 +1,7 @@
 """Movie information and ratings from IMDb / Rotten Tomatoes / Metacritic via the OMDb API.
 
 OMDb (https://www.omdbapi.com) serves IMDb data and includes the Rotten Tomatoes
-critics score and Metascore in one call. A free key allows 1,000 requests a day.
+critics score and Metascore in one call. A free key allows 1,000 requests a day; paid keys far more.
 """
 import json
 import os
@@ -784,6 +784,7 @@ class BulkFetcher:
     # Titles without a match are tried again on a normal fetch once this many days have passed (matching
     # improves, and OMDb / TMDB add titles), or at once with retry_not_found.
     RETRY_AFTER_DAYS = 30
+    WORKERS = 6           # titles looked up at the same time
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -877,40 +878,60 @@ class BulkFetcher:
                 groups = conn.execute(sql, params).fetchall()
             self._set(total=len(groups), message="Fetching…")
 
-            for g in groups:
-                if self.stop_flag.is_set():
-                    self._set(message="Stopped.")
-                    break
+            # Several titles are looked up at once: nearly all the time is spent waiting for OMDb and TMDB.
+            # Results are saved here, one at a time; Stop lets the lookups already started finish.
+            from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+            pool = ThreadPoolExecutor(self.WORKERS)
+            todo, running = iter(groups), {}
+
+            def submit_next():
+                g = next(todo, None)
+                if g is None or self.stop_flag.is_set():
+                    return
+                running[pool.submit(find_match, key, g["title"], g["year"], g["kind"], tmdb=tkey,
+                                    season=g["season"])] = g
                 self._set(current=g["title"])
-                data = find_match(key, g["title"], g["year"], g["kind"], tmdb=tkey, season=g["season"])
-                with db.connect() as conn:
-                    if data:
-                        imdb_id = save_title(conn, data)
-                        link_item(conn, g["id"], imdb_id)
-                        with self.lock:
-                            self.state["matched"] += 1
-                    else:
-                        conn.execute(
-                            "UPDATE items SET meta_status = 'not_found', meta_tried_at = datetime('now') "
-                            "WHERE imdb_id IS NULL AND meta_status IN ('pending','not_found') "
-                            "AND norm(title) = ? AND year IS ?",
-                            (db.norm(g["title"]), g["year"]),
-                        )
-                        with self.lock:
-                            self.state["not_found"] += 1
-                with self.lock:
-                    self.state["done"] += 1
-                time.sleep(0.1)
-            else:
-                self._set(message="Finished.")
+
+            try:
+                for _ in range(self.WORKERS):
+                    submit_next()
+                while running:
+                    finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                    for f in finished:
+                        g = running.pop(f)
+                        self._save_result(g, f.result())
+                        submit_next()
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+            self._set(message="Stopped." if self.stop_flag.is_set() else "Finished.")
         except QuotaExceeded as e:
-            self._set(message=f"Stopped: OMDb daily limit reached ({e}). Resume tomorrow; progress is saved.")
+            self._set(message=f"Stopped: OMDb's request limit was reached ({e}). Start again later; progress is saved.")
         except OmdbError as e:
             self._set(message=f"Stopped: {e}")
         except Exception as e:  # keep the server alive, report the problem
             self._set(message=f"Stopped by an unexpected error: {e!r}")
         finally:
             self._set(running=False, current="")
+
+    def _save_result(self, g, data):
+        """Record one title's lookup: its match, or no match (tried now)."""
+        with db.connect() as conn:
+            if data:
+                imdb_id = save_title(conn, data)
+                link_item(conn, g["id"], imdb_id)
+                with self.lock:
+                    self.state["matched"] += 1
+            else:
+                conn.execute(
+                    "UPDATE items SET meta_status = 'not_found', meta_tried_at = datetime('now') "
+                    "WHERE imdb_id IS NULL AND meta_status IN ('pending','not_found') "
+                    "AND norm(title) = ? AND year IS ?",
+                    (db.norm(g["title"]), g["year"]),
+                )
+                with self.lock:
+                    self.state["not_found"] += 1
+        with self.lock:
+            self.state["done"] += 1
 
 
 bulk = BulkFetcher()
