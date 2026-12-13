@@ -3253,7 +3253,7 @@ function renderItem(m, it) {
       ${jv.tags?.length ? `<dt>Tags</dt><dd>${list(jv.tags)}</dd>` : ""}
     </dl>` : `
     <div class="meta-missing" style="margin-top:16px">
-      <span>${it.meta_status === "not_found" ? "jav.guru has no post for this code." : "Not looked up on jav.guru yet."}</span>
+      <span>${it.meta_status === "not_found" ? "Neither jav.guru nor javmenu has this code." : "Not looked up on jav.guru yet."}</span>
       <span class="inline"><button class="btn small primary" data-act="jav">Look up on jav.guru</button></span>
     </div>`;
   const metaBlock = it.kind === "jav" ? javBlock : meta ? `
@@ -3298,7 +3298,7 @@ function renderItem(m, it) {
     <div class="modal-body">${location}</div>
     <div class="modal-foot">
       <button class="btn danger" data-act="delete" style="margin-right:auto">Delete</button>
-      ${jv ? `<a class="btn" href="${esc(jv.url)}" target="_blank" rel="noopener noreferrer">Open on jav.guru</a>
+      ${jv ? `<a class="btn" href="${esc(jv.url)}" target="_blank" rel="noopener noreferrer">Open on ${(jv.url || "").includes("javmenu") ? "javmenu" : "jav.guru"}</a>
         <button class="btn" data-act="jav" title="Look it up again">Look up again</button>` : ""}
       ${meta ? `<a class="btn" href="https://www.imdb.com/title/${esc(meta.imdb_id)}/" target="_blank" rel="noopener">Open on IMDb</a>
         <button class="btn" data-act="refresh" title="Fetch the latest ratings">Refresh ratings</button>

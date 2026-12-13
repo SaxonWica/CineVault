@@ -299,6 +299,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `/api/metadata/bulk` runs `jav.fetcher` (one code every 1.5 s; same status shape, so the top-bar chip and the
   drive page's "Fetch JAV info" work); `/api/items/<id>/jav` looks one up (title window). Item JSON has `jav`.
   Covers are the whole sleeve: cards show its right half (`img.sleeve`, not FC2).
+  Codes jav.guru has no post for (many FC2 uploads) fall back to javmenu.com (`javmenu_details`: `/en/FC2-<n>` or
+  `/en/<code>`; og:title must start with the code, else it is javmenu's "You May Like" page; title often Chinese,
+  "Published on" date, og:image cover, small for FC2). Not used, on purpose: supjav.com and missav (Cloudflare
+  browser check on every request), javdb.com, fc2ppvdb.com and FC2's own store (robots.txt disallows Claude).
 - A scan marks entries anime when the scan starts in an anime folder or the entry sits in one below it.
 - CSS colours derived from the accent use `rgba(var(--accent-rgb), a)` so the CineVaultX theme changes them too.
 

@@ -1,7 +1,8 @@
 """CineVaultX: JAV titles. Folders and files are named by the release code ("SONE-639", "FC2-PPV-4797392",
 "hhd800.com@SONE-639.mp4", "MIMK-188ch", "MIDA-246-uncensored-HD"); a scan in CineVaultX turns such entries into
 kind 'jav' with the code as title, and the look-up below fills in title, actresses, studio, tags and the cover
-from jav.guru (blocked by the internet provider at home: it needs the VPN).
+from jav.guru (blocked by the internet provider at home: it needs the VPN), or for codes it does not have (many
+FC2 uploads) title, date and cover from javmenu.com.
 """
 import re
 
@@ -209,12 +210,46 @@ def page_details(url, code):
     return info
 
 
+JAVMENU = "https://javmenu.com"
+
+
+def javmenu_details(code):
+    """The fallback for codes jav.guru does not have (many FC2 uploads): javmenu.com's page for the code gives
+    a title (often Chinese for FC2), the publish date and a cover. None when it has no page for it."""
+    m = re.match(r"FC2-PPV-(\d+)$", code)
+    url = f"{JAVMENU}/en/FC2-{m.group(1)}" if m else f"{JAVMENU}/en/{code.lower()}"
+    try:
+        r = _session.get(url, timeout=25)
+    except (requests.ConnectionError, requests.Timeout):
+        return None
+    if r.status_code != 200:
+        return None
+    page = r.text
+    meta = lambda prop: (re.search(r'<meta (?:property|name)="' + prop + r'" content="([^"]*)"', page) or [None, None])[1]
+    og_title = html.unescape(meta("og:title") or "")
+    want = re.sub(r"[^A-Z0-9]", "", ("FC2-" + m.group(1)) if m else code)
+    have = re.sub(r"[^A-Z0-9]", "", og_title.split(" ")[0].upper())
+    if not og_title or have != want:
+        return None                # "You May Like": javmenu has no page for this code
+    title = re.sub(r"^\S+\s*", "", og_title)
+    title = re.sub(r"^FC2-PPV-\d+\s*", "", title).strip()
+    desc = html.unescape(meta("description") or "")
+    released = re.search(r"Published on (\d{4}-\d{2}-\d{2})", desc)
+    cover = meta("og:image")
+    if cover and "logo" in cover:
+        cover = None
+    return {"code": code, "title": title or None, "url": url, "post_code": code,
+            "released": released.group(1) if released else None, "cover_url": cover,
+            "actresses": [], "maker": [], "label": [], "director": [], "tags": [], "categories": []}
+
+
 def details(code):
-    """Everything jav.guru knows about a release, or None when it has no post for it. Raises JavError when the
-    site cannot be reached."""
+    """Everything jav.guru knows about a release (else javmenu.com's page), or None when neither has it.
+    Raises JavError when jav.guru cannot be reached."""
     post = pick(code, search(code))
     if not post:
-        return None
+        time.sleep(0.5)
+        return javmenu_details(code)
     cl = post["class_list"]
     info = {"code": code.upper(), "title": post["title"], "url": post["link"], "post_code": post["code"],
             "actresses": _slug_names(cl, "actress"), "maker": _slug_names(cl, "maker"),
@@ -234,7 +269,8 @@ def download_cover(url, code):
     name = "jav-" + re.sub(r"[^A-Za-z0-9-]", "", code.upper()) + ".jpg"
     path = os.path.join(db.poster_dir(), name)
     try:
-        r = _session.get(url, timeout=30, headers={"Referer": BASE + "/"})
+        referer = JAVMENU + "/" if "jav.guru" not in url and "javguru" not in url else BASE + "/"
+        r = _session.get(url, timeout=30, headers={"Referer": referer})
     except requests.RequestException:
         return None
     if r.status_code != 200 or not r.headers.get("Content-Type", "").startswith("image/") or len(r.content) < 2000:

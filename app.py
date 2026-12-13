@@ -756,7 +756,7 @@ def jav_lookup(item_id):
     except jav.JavError as e:
         return jsonify({"error": str(e)}), 502
     if not found:
-        return jsonify({"error": f"jav.guru has no post for {item['title']}.", "item": item}), 404
+        return jsonify({"error": f"Neither jav.guru nor javmenu has {item['title']}.", "item": item}), 404
     return jsonify(item)
 
 
