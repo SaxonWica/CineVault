@@ -87,9 +87,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   and another are on connected drives; the server re-checks that the kept copy is on disk, the target is not a disk
   root and holds no other catalogued title, then moves it to the Recycle Bin (a share of this computer is followed
   to its local disk; only fixed disks; never falls back to deleting for good) or, where there is none, deletes it
-  for good after saying so. The confirm window pulses red (`body.sensitive`, `.danger-modal`). The page's "Also when the
-  other copy is offline" (localStorage `cv.dupOffline`; `offline=1` / `{offline: true}`) also offers it when the kept copy
-  is on another drive that is not connected: taken on the catalogue's word, the confirm needs an extra tick. A connected
+  for good after saying so. The confirm window pulses red (`body.sensitive`, `.danger-modal`). It is also offered when
+  the kept copy is on another drive that is not connected (`offline=1` / `{offline: true}`): taken on the catalogue's word, the confirm needs an extra tick. A connected
   drive missing the kept folder still stops it (an unmarked drive counts as offline only when its recorded root is gone).
 - Kind `anime` covers anime shows, OVAs, specials and films alike and behaves as a series everywhere (grouping,
   `SERIES_KEY`, copies, rescans, Organize, folder-name and subtitle tools, the phone page): use `db.SERIES_KINDS` /

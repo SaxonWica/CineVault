@@ -2052,7 +2052,6 @@ async function renderDuplicates(params) {
           <option value="">All drives (${all.length})</option>
           ${driveOrder.map(d => `<option value="${esc(d)}" ${d === drive ? "selected" : ""}>${esc(d)} (${perDrive[d]})</option>`).join("")}
         </select>
-        ${mode === "cards" ? `<label class="inline faint" style="gap:6px" title="Offer Delete files… for a copy on a connected drive when the other copies are on drives that are not connected (they cannot be checked)"><input type="checkbox" id="dupOffline" ${dupOffline() ? "checked" : ""}> Also when the other copy is offline</label>` : ""}
         <input type="search" class="plain" id="dupFilter" placeholder="Filter" style="width:220px">
         <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}" title="Cards">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/></svg></button>
@@ -2061,7 +2060,6 @@ async function renderDuplicates(params) {
       </div></div>
     <div id="dups"></div>`;
   $$("[data-dv]", view).forEach(b => b.onclick = () => { localStorage.setItem("cv.dupview", b.dataset.dv); renderDuplicates(params); });
-  $("#dupOffline")?.addEventListener("change", e => { localStorage.setItem("cv.dupOffline", e.target.checked ? "1" : ""); renderDuplicates(params); });
   $("#dupDrive").onchange = e => go("duplicates", new URLSearchParams(e.target.value ? { drive: e.target.value } : {}));
   if (!groups.length) { $("#dups").innerHTML = `<div class="empty"><h2>No duplicates${drive ? ` on ${esc(drive)}` : ""}</h2></div>`; return; }
   if (mode === "table") return renderDupTable(groups, facets, onDrive);
@@ -2089,14 +2087,13 @@ async function renderDuplicates(params) {
 }
 
 // A copy's files can be deleted when it and at least one other copy are on drives connected now (and were
-// found by a folder scan, so their folders are known). With "Also when the other copy is offline" ticked, a copy
-// kept on another drive that is not connected counts too: it cannot be checked, the catalogue's word is taken.
+// found by a folder scan, so their folders are known). A copy kept on another drive that is not connected counts
+// too: it cannot be checked, so the catalogue's word is taken and the confirm window asks for an extra tick.
 const onMountedDrive = c => !!(c.scan_path && c.drive && (state.mounted || {})[c.drive]);
-const dupOffline = () => localStorage.getItem("cv.dupOffline") === "1";
 const keepOptions = (g, c) => {
   const on = g.copies.filter(o => o.id !== c.id && onMountedDrive(o));
-  const off = dupOffline() ? g.copies.filter(o => o.id !== c.id && o.drive && o.drive !== c.drive && !(state.mounted || {})[o.drive])
-    .map(o => ({ ...o, offline: true })) : [];
+  const off = g.copies.filter(o => o.id !== c.id && o.drive && o.drive !== c.drive && !(state.mounted || {})[o.drive])
+    .map(o => ({ ...o, offline: true }));
   return on.concat(off);
 };
 const deletable = (g, c) => onMountedDrive(c) && keepOptions(g, c).length > 0;
