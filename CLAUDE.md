@@ -51,6 +51,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
 | `stream.py` | Phone page: codecs from file headers, what plays where (phone, Chromecast, VLC), SRT -> WebVTT, home addresses |
 | `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
+| `filedelete.py` | Duplicates → Delete files: safety checks, Recycle Bin (SHFileOperation) or permanent delete |
 | `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
@@ -63,7 +64,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - `items.meta_status`: `pending`, `matched`, `not_found`, `ignored`. The bulk fetch also retries `not_found` items
   whose `meta_tried_at` is empty or older than `BulkFetcher.RETRY_AFTER_DAYS` (30); "Retry ... now" retries them all.
   A running movie info / poster fetch shows in the top bar on every page (`watchJobs`, `#jobChip`: progress, Stop,
-  then the outcome for 20 s); it is started from Settings or a drive page. `match_source='manual'` marks hand-made
+  then the outcome for 20 s); it is started from Settings or a drive page (`startFetch`; the drive page's button
+  always retries that drive's no-match titles; a fetch with nothing to do says so). `match_source='manual'` marks hand-made
   matches; the re-check of doubtful matches never touches those.
 - `items.source`: `HDD` / `Series` (spreadsheet sheets), `scan` (folder scan) or app-added. `importer.py --replace`
   deletes and re-inserts only that sheet's rows, keeping IMDb matches by (norm title, year).
@@ -78,7 +80,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   the same version (1080p vs 720p) are duplicates, as the user wants. A copy not matched yet takes the IMDb id
   of a matched copy with the same norm title and year (`GKEY_WITH`/`GKEY_JOIN`), so a newly scanned drive pairs up. The page (`#/duplicates?drive=<label>`) is a
   card on Extra tools, not in the sidebar; the drive filter keeps titles with a copy on that drive.
-- Deleting an item only removes the catalogue entry, never files on disk.
+- Deleting an item only removes the catalogue entry, never files on disk. The one exception is Duplicates (cards view)
+  → "Delete files…" (`/api/items/<id>/delete_files?keep=` / POST, `local_only`, `filedelete.py`): shown when that copy
+  and another are on connected drives; the server re-checks that the kept copy is on disk, the target is not a disk
+  root and holds no other catalogued title, then moves it to the Recycle Bin (a share of this computer is followed
+  to its local disk; only fixed disks; never falls back to deleting for good) or, where there is none, deletes it
+  for good after saying so. The confirm window pulses red (`body.sensitive`, `.danger-modal`).
 - Kind `anime` covers anime shows, OVAs, specials and films alike and behaves as a series everywhere (grouping,
   `SERIES_KEY`, copies, rescans, Organize, folder-name and subtitle tools, the phone page): use `db.SERIES_KINDS` /
   `db.SERIES_SQL` / `db.is_series()` (JS `isSeriesKind`) rather than `kind == 'series'`. A film or OVA without a season
@@ -133,6 +140,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - OMDb sometimes gives a film the year of a re-release (Shin Godzilla tt4262980: OMDb 2025, IMDb and TMDB 2016).
   `metadata.correct_year` (in `save_title` and the TMDB matching step) uses TMDB's release year when it is more
   than a year earlier; `repair_years` fixes stored films once at server start (setting `years_repaired_v1`).
+- A title in two scripts ("Love is Love 望夫成龙", "Gorgeous 玻璃樽(未删减版)") is also tried as its Latin part and its
+  Chinese/Japanese/Korean part (`metadata.script_parts`, in `_title_variants`; bracketed CJK notes dropped). A title
+  equal to IMDb's without its subtitle ("Beverly Hills Chihuahua 3" for "...: Viva la Fiesta!") matches when the year
+  is exact (`head_match`).
 - OMDb's exact-title lookup (`?t=`) is fuzzy: "Man of God" 2021 returns "No Man of God". `find_match` drops
   that answer when it is the title plus a meaningful word (`metadata.adds_word`) and goes on to TMDB.
 - New releases are on IMDb weeks before OMDb has them. `metadata.tmdb_record` builds an OMDb-shaped record from

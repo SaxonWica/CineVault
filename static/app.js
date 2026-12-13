@@ -513,7 +513,7 @@ async function renderDrive(label) {
           <a class="btn" href="#/library?drive=${encodeURIComponent(d.label)}&view=table">Open as table</a>
           ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>
             <a class="btn" href="#/scan?rescan=${encodeURIComponent(d.label)}" title="Scan the drive again: update sizes, add new titles, remove titles no longer on it">Rescan drive</a>`}
-          <button class="btn" id="fetchDrive">Fetch movie info</button>
+          <button class="btn" id="fetchDrive" title="Match this drive's titles with IMDb, trying again the ones with no match so far">Fetch movie info</button>
           <button class="btn" id="editDrive">Edit drive</button>
         </div>
       </div>
@@ -530,7 +530,8 @@ async function renderDrive(label) {
     <div id="driveLib"></div>`;
   $("#editDrive").onclick = () => editDrive(d);
   $("#fetchDrive").onclick = async () => {
-    try { await api("/api/metadata/bulk", { method: "POST", body: { drive: d.label } }); toast(`Fetching movie info for ${d.label}. Progress shows at the top.`, "ok"); watchJobs(); }
+    // Asked for one drive: its titles with no match are tried again too, however recently they were tried.
+    try { await startFetch({ drive: d.label, retry_not_found: true }, d.label); }
     catch (e) { toast(e.message, "err"); }
   };
   const params = new URLSearchParams(parseHash().params);
@@ -1952,7 +1953,7 @@ async function renderOrganize() {
 
 async function renderDuplicates(params) {
   view.innerHTML = `<div class="loading">Loading…</div>`;
-  const [all, facets] = await Promise.all([api("/api/duplicates"), loadFacets()]);
+  const [all, facets] = await Promise.all([api("/api/duplicates"), loadFacets(), loadMounted()]);
   for (const g of all) {
     g.copies.sort((a, b) => (b.size_bytes || 0) - (a.size_bytes || 0));   // largest copy first
     g.free = g.bytes - (g.copies[0].size_bytes || 0);
@@ -1994,13 +1995,69 @@ async function renderDuplicates(params) {
           <div class="copy ${onDrive(c) ? "on-drive" : ""}" data-id="${c.id}"><span class="d">${esc(c.drive ?? "?")}</span>
             <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")}</span>
             ${c.remark ? `<span class="chip ${c.remark.startsWith("3D") ? "three-d" : ""}">${esc(c.remark)}</span>` : ""}
-            <span class="num muted" style="width:80px;text-align:right">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>
+            <span class="num muted" style="width:80px;text-align:right">${fmtBytes(c.size_bytes)}</span>
+            ${deletable(g, c) ? `<button class="btn small del-files" data-del="${c.id}" title="Delete this copy's files from ${esc(c.drive)}, keeping another copy">Delete files…</button>` : ""}</div>`).join("")}</div>
       </div>`).join("")}`;
   bindCards($("#dups"));
+  $("#dups").addEventListener("click", e => {
+    const b = e.target.closest("[data-del]");
+    if (!b) return;
+    const g = groups.find(x => x.copies.some(c => c.id === Number(b.dataset.del)));
+    deleteCopyFiles(g, g.copies.find(c => c.id === Number(b.dataset.del)), () => renderDuplicates(params));
+  });
   $("#dupFilter").oninput = e => {
     const q = e.target.value.toLowerCase();
     $$(".dup", view).forEach(el => el.style.display = el.dataset.t.includes(q) ? "" : "none");
   };
+}
+
+// A copy's files can be deleted when it and at least one other copy are on drives connected now (and were
+// found by a folder scan, so their folders are known).
+const onMountedDrive = c => !!(c.scan_path && c.drive && (state.mounted || {})[c.drive]);
+const deletable = (g, c) => onMountedDrive(c) && g.copies.some(o => o.id !== c.id && onMountedDrive(o));
+
+// Delete one copy's files, keeping another: checked by the server first, confirmed in a pulsing red window.
+async function deleteCopyFiles(g, c, onDone) {
+  const others = g.copies.filter(o => o.id !== c.id && onMountedDrive(o));
+  let keep = others[0];
+  const m = modal(`<div class="modal-body"><div class="loading">Checking both copies on disk…</div></div>`, { narrow: true,
+    onClose: () => document.body.classList.remove("sensitive") });
+  document.body.classList.add("sensitive");
+  m.el.classList.add("danger-modal");
+  const show = async () => {
+    let p;
+    try { p = await api(`/api/items/${c.id}/delete_files?keep=${keep.id}`); } catch (e) { p = { error: e.message }; }
+    m.set(`<div class="modal-body">
+        <h2 class="danger-text">Delete files from ${esc(c.drive)}?</h2>
+        <p style="margin:6px 0 12px"><b>${esc(g.title)}</b>${g.year ? ` <span class="faint">${esc(g.year)}</span>` : ""}</p>
+        ${p.error ? `<div class="danger-text">${esc(p.error)}</div>` : `
+        <div class="del-what"><div class="faint">Deleted</div>
+          <div><code>${esc(p.path)}</code></div>
+          <div>${p.is_dir ? `The whole folder: ${fmtInt(p.files)} file${p.files === 1 ? "" : "s"}, ` : "This video file, "}${fmtBytes(p.size)}</div></div>
+        <div class="del-what keep"><div class="faint">Kept</div>
+          ${others.length > 1 ? `<select id="keepSel">${others.map(o => `<option value="${o.id}" ${o.id === keep.id ? "selected" : ""}>${esc(o.drive)} · ${esc(o.quality || "")} · ${fmtBytes(o.size_bytes)}</option>`).join("")}</select>` : ""}
+          <div><code>${esc(p.keep.path)}</code></div><div class="faint">Found on disk just now.</div></div>
+        <p class="${p.recycle ? "" : "danger-text"}" style="margin-top:12px">${p.recycle
+          ? "The files go to the Recycle Bin of that disk, so they can be restored from there until it is emptied."
+          : "<b>This disk has no Recycle Bin here: the files are deleted for good.</b>"}
+          The catalogue entry of this copy is removed too.</p>`}
+      </div>
+      <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button>
+        ${p.error ? "" : `<button class="btn danger" data-act="go">${p.recycle ? "Move to Recycle Bin" : "Delete for good"}</button>`}</div>`);
+    $("#keepSel", m.el)?.addEventListener("change", e => { keep = others.find(o => o.id === Number(e.target.value)); show(); });
+  };
+  m.on("cancel", m.close);
+  m.on("go", async b => {
+    b.disabled = true; b.textContent = "Deleting…";
+    try {
+      const r = await api(`/api/items/${c.id}/delete_files`, { method: "POST", body: { keep: keep.id } });
+      toast(`${r.recycled ? "Moved to the Recycle Bin" : "Deleted"}: ${g.title} on ${c.drive} (${fmtBytes(r.size)})`, "ok");
+      m.close();
+      refreshAfterChange();
+      onDone && onDone();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Try again"; }
+  });
+  show();
 }
 
 // Spreadsheet-style view: one row per copy, copies of a title kept together (largest first),
@@ -2791,7 +2848,7 @@ Titles you matched by hand are not touched. This uses up to a few OMDb lookups p
   };
   $("#bulkStart").onclick = async () => {
     try {
-      await api("/api/metadata/bulk", { method: "POST", body: { drive: $("#bulkDriveSel").value, retry_not_found: $("#retryNF").checked } });
+      await startFetch({ drive: $("#bulkDriveSel").value, retry_not_found: $("#retryNF").checked }, $("#bulkDriveSel").value);
       pollBulk();
     } catch (e) { toast(e.message, "err"); }
   };
@@ -2855,6 +2912,19 @@ async function watchJobs() {
   jobTimer = setTimeout(watchJobs, jobLast?.running ? 3000 : Date.now() < jobDoneUntil ? 5000 : 15000);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) watchJobs(); });
+
+// Start a movie info fetch and say what it is doing; a fetch with nothing to do says so instead of vanishing.
+async function startFetch(body, driveLabel) {
+  const r = await api("/api/metadata/bulk", { method: "POST", body });
+  if (r.started === false) { toast("Another fetch is running. Wait for it to finish.", "err"); return; }
+  const where = driveLabel ? ` on ${driveLabel}` : "";
+  await new Promise(res => setTimeout(res, 800));
+  const b = await api("/api/metadata/bulk").catch(() => null);
+  if (b && !b.running && !b.total)
+    toast(`Nothing to fetch${where}: every title is matched${body.retry_not_found ? "" : `, or was tried in the last month (tick "Retry titles with no match now" to try those again)`}.`, "ok");
+  else toast(`Fetching movie info${where}${b?.total ? ` for ${fmtInt(b.total)} titles` : ""}. Progress shows at the top.`, "ok");
+  watchJobs();
+}
 
 function pollBulk() {
   watchJobs();

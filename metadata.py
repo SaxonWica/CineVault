@@ -140,8 +140,23 @@ def _first_year(y):
     return int(m.group(0)) if m else None
 
 
+CJK_RX = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+CJK_BRACKETS_RX = re.compile(r"[\(\[（【「『][^\)\]）】」』]*[\)\]）】」』]")
+
+
+def script_parts(title):
+    """A title written in two scripts, "Love is Love 望夫成龙" or "Gorgeous 玻璃樽(未删减版)": the Latin part and the
+    Chinese / Japanese / Korean part, each usable on its own (an English title, an original title). [] otherwise."""
+    if not CJK_RX.search(title or "") or not re.search(r"[A-Za-z]{2}", title):
+        return []
+    plain = CJK_BRACKETS_RX.sub(" ", title)                    # "(未删减版)" = uncut version, not part of the name
+    latin = re.sub(r"\s+", " ", CJK_RX.sub(" ", plain)).strip(" -:·|/")
+    cjk = re.sub(r"\s+", " ", "".join(ch if CJK_RX.match(ch) or ch == " " else " " for ch in plain)).strip()
+    return [p for p in (latin, cjk) if p]
+
+
 def _title_variants(title):
-    variants = [title]
+    variants = [title] + script_parts(title)
     if " - " in title:
         parts = [p.strip() for p in re.split(r"\s+-\s+", title)]
         variants.append(": ".join(parts))       # "Die Hard 2 - Die Harder" -> "Die Hard 2: Die Harder"

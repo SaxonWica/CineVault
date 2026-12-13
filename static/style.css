@@ -657,3 +657,11 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .job-stop { border: 0; background: none; color: var(--muted); cursor: pointer; width: 28px; height: 28px; border-radius: 50%; }
 .job-stop:hover { background: var(--panel-2); color: var(--text); }
 @media (max-width: 900px) { .job-bar, .job-chip .faint { display: none; } }
+
+/* Duplicates: delete a copy's files */
+.del-files { color: var(--danger); border-color: rgba(239, 91, 91, .45); }
+.del-files:hover { background: rgba(239, 91, 91, .12); }
+.danger-modal { border: 2px solid #e5484d; animation: sensitive-pulse 1.6s ease-in-out infinite; }
+.del-what { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: rgba(239, 91, 91, .08); overflow-wrap: anywhere; }
+.del-what.keep { background: rgba(79, 192, 141, .08); }
+.del-what select { margin: 4px 0; }

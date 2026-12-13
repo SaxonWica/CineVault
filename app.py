@@ -16,6 +16,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import db
 import drivetag
+import filedelete
 import health
 import metadata
 import organize
@@ -440,7 +441,7 @@ def duplicates():
         for g in groups:
             g["copies"] = []
         for d in rows(conn.execute(
-                f"{GKEY_WITH}SELECT {LIST_COLS}, {GKEY} AS gkey "
+                f"{GKEY_WITH}SELECT {LIST_COLS}, i.scan_path AS scan_path, {GKEY} AS gkey "
                 f"FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id{GKEY_JOIN}")):
             if d["gkey"] in keys:
                 keys[d["gkey"]]["copies"].append(shape_item(d))
@@ -1027,6 +1028,29 @@ def foldernames_undo():
             return jsonify({"results": renamer.imdb_undo(conn, data.get("token"))})
         except ValueError as e:
             abort(400, str(e))
+
+
+@app.get("/api/items/<int:item_id>/delete_files")
+def delete_files_plan(item_id):
+    """What deleting this copy's files would do (Duplicates page), keeping the copy ?keep=<id>. Nothing is deleted."""
+    local_only("Deleting files")
+    with db.connect() as conn:
+        return jsonify(filedelete.plan(conn, item_id, request.args.get("keep", type=int)))
+
+
+@app.post("/api/items/<int:item_id>/delete_files")
+def delete_files(item_id):
+    """Delete this copy's folder (or file) and its catalogue entry, after checking the kept copy {keep} is on disk."""
+    local_only("Deleting files")
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        try:
+            r = filedelete.delete(conn, item_id, int(data.get("keep") or 0))
+        except OSError as e:
+            return jsonify({"error": f"Windows refused: {e.strerror or e}"}), 500
+    if r.get("error"):
+        return jsonify(r), 400
+    return jsonify(r)
 
 
 @app.get("/api/tools/imdbtitles")
