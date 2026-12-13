@@ -147,6 +147,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Obscure films (under 1,000 IMDb votes) need an exact title and year, except that a year one off is accepted when
   OMDb's search finds no other film or series of that name (`_lone_namesake`: "Malu-Malu Mau" 1988 = IMDb 1989).
   Such matches land on the Review page (few votes).
+- Last resort for a title with a year that nothing matched (`_only_one_of_that_name`): accepted whatever the year when
+  OMDb's search finds exactly one film or series of that exact name (variants of 12+ letters only). "IMAX - Wild
+  Australia The Edge" 2002 (disc year) = IMDb 1996. Lands on the Review page (year more than one off).
 - The bulk fetch covers movies, series, anime, shorts, documentaries and music (`BulkFetcher.AUTO_KINDS`). Before any
   lookup it reuses the IMDb id of an already matched catalogue title with the same year and a 95% alike name with
   the same digits and roman numerals (`_catalogue_twin`: "Miley Cirus" pairs with a matched "Miley Cyrus" copy).

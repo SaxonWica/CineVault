@@ -400,7 +400,27 @@ def find_match(key, title, year=None, kind=None, tmdb=None, season=None):
         data = _call(key, i=ranked[0], plot="full")
         if _lone_namesake(key, data, variants, year):
             best = data
+    if best is None and year:
+        best = _only_one_of_that_name(key, variants, omdb_type)
     return best
+
+
+def _only_one_of_that_name(key, variants, omdb_type=None):
+    """Last resort for a title with a year nothing matched: "IMAX - Wild Australia The Edge" catalogued as 2002 (the
+    disc) is IMDb's 1996 film. Accepted whatever the year when OMDb knows exactly one film or series of that exact
+    name (remakes and namesakes have several), for names long enough not to be generic. The year difference puts
+    the match on the Review page."""
+    found = {}
+    for v in variants:
+        if len(_key(v)) < 12:                      # "IMAX", "Holiday": too generic to trust a single hit
+            continue
+        for r in (_call(key, s=v, type=omdb_type) or {}).get("Search", []):
+            if r.get("Type") in ACCEPTED_TYPES and similarity(r.get("Title", ""), v) >= 0.97:
+                found[r["imdbID"]] = r
+    if len(found) != 1:
+        return None
+    data = _call(key, i=next(iter(found)), plot="full")
+    return data if data and data.get("Type") in ACCEPTED_TYPES else None
 
 
 def suspicious_sql():
