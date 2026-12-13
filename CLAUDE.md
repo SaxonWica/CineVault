@@ -144,6 +144,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Chinese/Japanese/Korean part (`metadata.script_parts`, in `_title_variants`; bracketed CJK notes dropped). A title
   equal to IMDb's without its subtitle ("Beverly Hills Chihuahua 3" for "...: Viva la Fiesta!") matches when the year
   is exact (`head_match`).
+- Obscure films (under 1,000 IMDb votes) need an exact title and year, except that a year one off is accepted when
+  OMDb's search finds no other film or series of that name (`_lone_namesake`: "Malu-Malu Mau" 1988 = IMDb 1989).
+  Such matches land on the Review page (few votes).
+- The bulk fetch covers movies, series, anime, shorts, documentaries and music (`BulkFetcher.AUTO_KINDS`). Before any
+  lookup it reuses the IMDb id of an already matched catalogue title with the same year and a 95% alike name with
+  the same digits and roman numerals (`_catalogue_twin`: "Miley Cirus" pairs with a matched "Miley Cyrus" copy).
 - OMDb's exact-title lookup (`?t=`) is fuzzy: "Man of God" 2021 returns "No Man of God". `find_match` drops
   that answer when it is the title plus a meaningful word (`metadata.adds_word`) and goes on to TMDB.
 - New releases are on IMDb weeks before OMDb has them. `metadata.tmdb_record` builds an OMDb-shaped record from
@@ -193,7 +199,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 
 - Drive tags (`drivetag.py`): importing a scan with `mark_disk` writes a hidden `CineVault-drive.json` (`{id, label}`)
   at the disk root (`E:\` or `\\server\share\`) and stores `drives.disk_id` / `last_root`. `/api/scan` reads it and
-  suggests that drive (`disk_tag`); a disk marked for another drive is taken over only if the user ticks it, and the
+  suggests that drive (`disk_tag`); the scan page's folder picker (`browseFolders(..., forDrive)`) names the drive the
+  folder is for and says whether the browsed disk is marked as it (`/api/fs` returns `disk_drive`); a disk marked for another drive is taken over only if the user ticks it, and the
   Windows disk (`disk_is_system`) starts unticked. "Open folder" in the title window (`/api/items/<id>/open`,
   `/location`) finds where the drive is mounted now (tag on the last root or any letter, else the volume name, else
   the old path), joins `scan_path` without its root, and opens Explorer. Only for a browser on the server itself

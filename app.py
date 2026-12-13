@@ -1127,9 +1127,17 @@ def local_only(what="Folder scanning"):
 def fs_list():
     local_only()
     try:
-        return jsonify(scanner.list_folders(request.args.get("path", "")))
+        out = scanner.list_folders(request.args.get("path", ""))
     except ValueError as e:
         abort(400, str(e))
+    # Which catalogue drive this disk is marked as (CineVault-drive.json at its root), to warn about a wrong disk.
+    if out.get("path"):
+        tag = drivetag.read_tag(drivetag.disk_root(out["path"]))
+        if tag:
+            with db.connect() as conn:
+                d = conn.execute("SELECT label FROM drives WHERE disk_id = ?", (tag["id"],)).fetchone()
+            out["disk_drive"] = d["label"] if d else tag.get("label")
+    return jsonify(out)
 
 
 class ScanCancelled(Exception):

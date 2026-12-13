@@ -303,6 +303,25 @@ def _acceptable(data, variants, year):
     return _votes(data) >= MIN_VOTES or (sim >= 0.97 and (not year or ry == year))
 
 
+def _lone_namesake(key, data, variants, year):
+    """An obscure film (few or no IMDb votes) with the exact title but a year one off, "Malu-Malu Mau" 1988 for IMDb's
+    1989: accepted when OMDb's search shows no other film or series of that name, so it cannot be a namesake.
+    Such matches still show on the Review page (few votes)."""
+    if not data or data.get("Type") not in ACCEPTED_TYPES or not year:
+        return False
+    ry = _first_year(data.get("Year"))
+    if not ry or abs(ry - year) != 1 or _best_similarity(data.get("Title", ""), variants) < 0.97:
+        return False
+    try:
+        found = (_call(key, s=data.get("Title", "")) or {}).get("Search", [])
+    except QuotaExceeded:
+        raise
+    except OmdbError:
+        return False
+    same_name = [r for r in found if r.get("Type") in ACCEPTED_TYPES and similarity(r.get("Title", ""), data["Title"]) >= 0.97]
+    return len(same_name) == 1 and same_name[0].get("imdbID") == data.get("imdbID")
+
+
 # Automatic matching never picks single TV/podcast episodes or video games.
 ACCEPTED_TYPES = ("movie", "series")
 MIN_SIMILARITY = 0.85
@@ -340,6 +359,9 @@ def find_match(key, title, year=None, kind=None, tmdb=None, season=None):
             data = None                   # "No Man of God" for "Man of God": OMDb's near name, not the film
         if _acceptable(data, variants, year):
             return data
+        if _lone_namesake(key, data, variants, year):
+            return data
+        calls += 1 if data else 0
         if n == 0 and tmdb:
             data, used = _match_via_tmdb(key, tmdb, title, year, kind, variants)
             calls += used
@@ -373,6 +395,10 @@ def find_match(key, title, year=None, kind=None, tmdb=None, season=None):
         data = _call(key, i=imdb_id, plot="full")
         calls += 1
         if _acceptable(data, variants, year) and (best is None or _votes(data) > _votes(best)):
+            best = data
+    if best is None and len(ranked) == 1:            # one candidate only: an obscure film with its year one off?
+        data = _call(key, i=ranked[0], plot="full")
+        if _lone_namesake(key, data, variants, year):
             best = data
     return best
 
@@ -777,10 +803,24 @@ def refresh_title(conn, imdb_id):
     return save_title(conn, data)
 
 
+def _catalogue_twin(known, title, year):
+    """The IMDb id of an already matched title in the catalogue with the same year and a nearly identical name
+    ("Hannah Montana & Miley Cirus ..." for "... Cyrus ..."): 95% alike and the same numbers, so "Saw II" never
+    takes "Saw III". None when there is none or two different ones."""
+    if not year:
+        return None
+    n = db.norm(title)
+    numbers = lambda t: re.findall(r"\d+|\b[ivxlc]+\b", t)        # digits and roman numerals must agree
+    digits = numbers(n)
+    hits = {imdb for k, imdb in known.get(year, ())
+            if numbers(k) == digits and SequenceMatcher(None, n, k).ratio() >= 0.95}
+    return hits.pop() if len(hits) == 1 else None
+
+
 class BulkFetcher:
     """Background job that matches pending items, one title group at a time."""
 
-    AUTO_KINDS = ("movie", "series", "anime", "short", "documentary")
+    AUTO_KINDS = ("movie", "series", "anime", "short", "documentary", "music")     # concerts are on IMDb too
     # Titles without a match are tried again on a normal fetch once this many days have passed (matching
     # improves, and OMDb / TMDB add titles), or at once with retry_not_found.
     RETRY_AFTER_DAYS = 30
@@ -884,10 +924,21 @@ class BulkFetcher:
             pool = ThreadPoolExecutor(self.WORKERS)
             todo, running = iter(groups), {}
 
+            known = self._matched_by_year()
+
             def submit_next():
-                g = next(todo, None)
-                if g is None or self.stop_flag.is_set():
-                    return
+                while True:
+                    g = next(todo, None)
+                    if g is None or self.stop_flag.is_set():
+                        return
+                    twin = _catalogue_twin(known, g["title"], g["year"])
+                    if not twin:
+                        break
+                    with db.connect() as conn:       # a copy already matched under a near-identical name: no lookup
+                        link_item(conn, g["id"], twin)
+                    with self.lock:
+                        self.state["matched"] += 1
+                        self.state["done"] += 1
                 running[pool.submit(find_match, key, g["title"], g["year"], g["kind"], tmdb=tkey,
                                     season=g["season"])] = g
                 self._set(current=g["title"])
@@ -912,6 +963,16 @@ class BulkFetcher:
             self._set(message=f"Stopped by an unexpected error: {e!r}")
         finally:
             self._set(running=False, current="")
+
+    @staticmethod
+    def _matched_by_year():
+        """{year: [(norm title, imdb id)]} of the catalogue's matched titles, for _catalogue_twin."""
+        out = {}
+        with db.connect() as conn:
+            for r in conn.execute("SELECT DISTINCT norm(title) AS n, year, imdb_id FROM items "
+                                  "WHERE imdb_id IS NOT NULL AND year IS NOT NULL AND meta_status = 'matched'"):
+                out.setdefault(r["year"], []).append((r["n"], r["imdb_id"]))
+        return out
 
     def _save_result(self, g, data):
         """Record one title's lookup: its match, or no match (tried now)."""

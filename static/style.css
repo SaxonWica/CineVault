@@ -665,3 +665,10 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .del-what { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: rgba(239, 91, 91, .08); overflow-wrap: anywhere; }
 .del-what.keep { background: rgba(79, 192, 141, .08); }
 .del-what select { margin: 4px 0; }
+
+/* folder picker: which drive the folder is for */
+.fs-for { margin: 8px 0 4px; padding: 9px 12px; border-radius: 8px; background: rgba(240, 180, 76, .10);
+  border: 1px solid rgba(240, 180, 76, .45); font-size: 13px; }
+.fs-for b { font-size: 14px; }
+.fs-for.ok { background: rgba(79, 192, 141, .10); border-color: rgba(79, 192, 141, .5); }
+.fs-for.bad { background: rgba(239, 91, 91, .12); border-color: rgba(239, 91, 91, .6); color: #ffb0b0; }

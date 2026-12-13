@@ -2167,7 +2167,8 @@ async function renderScan(params) {
       ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
     </div>`;
   $$("[data-path]", view).forEach(a => a.onclick = e => { e.preventDefault(); $("#scanPath").value = a.dataset.path; });
-  $("#browse").onclick = () => browseFolders($("#scanPath").value, path => { $("#scanPath").value = path; });
+  $("#browse").onclick = () => browseFolders($("#scanPath").value, path => { $("#scanPath").value = path; },
+    () => rescan || $("#scanDrive")?.value);
   $("#scanPath").onkeydown = e => { if (e.key === "Enter") $("#scanGo").click(); };
   $("#scanGo").onclick = async () => {
     const path = $("#scanPath").value.trim();
@@ -2488,9 +2489,12 @@ function renderScanConfirm(scan, drives, facets) {
   };
 }
 
-function browseFolders(start, onPick) {
+// Folder picker. With forDrive (a function giving the drive label the folder is for), the top says which drive
+// you are choosing for, and whether the disk you are browsing is marked as that drive.
+function browseFolders(start, onPick, forDrive) {
   const m = modal(`<div class="modal-body">
       <h2>Choose a folder</h2>
+      <div id="fsFor" class="fs-for" hidden></div>
       <div class="inline" style="margin:10px 0"><button class="btn small" id="fsUp">↑ Up</button><code id="fsPath" class="fs-path"></code></div>
       <div id="fsList" class="fs-list"><div class="loading">Loading…</div></div>
     </div>
@@ -2502,6 +2506,17 @@ function browseFolders(start, onPick) {
       const r = await api(`/api/fs?path=${encodeURIComponent(path)}`);
       cur = r.path; parent = r.parent;
       $("#fsPath", el).textContent = cur ? `${cur}${r.label ? `   (${r.label})` : ""}` : "This computer";
+      const want = (forDrive && forDrive() || "").trim();
+      const box = $("#fsFor", el);
+      box.hidden = !want;
+      if (want) {
+        const same = r.disk_drive && r.disk_drive.toLowerCase() === want.toLowerCase();
+        box.className = `fs-for ${!cur || !r.disk_drive ? "" : same ? "ok" : "bad"}`;
+        box.innerHTML = `Choosing the folder for drive <b>${esc(want)}</b>${(state.mounted || {})[want] ? ` <span class="faint">(connected at ${esc(state.mounted[want])})</span>` : ""}
+          ${!cur ? "" : !r.disk_drive ? `<div class="faint">This disk is not marked as any drive yet.</div>`
+            : same ? `<div>✓ This disk is marked as ${esc(want)}.</div>`
+            : `<div><b>This disk is marked as ${esc(r.disk_drive)}, not ${esc(want)}.</b> Check you are on the right disk.</div>`}`;
+      }
       $("#fsUp", el).disabled = parent === null;
       $("#fsUse", el).disabled = !cur;
       $("#fsList", el).innerHTML = r.folders.map(f => `<div class="fs-item" data-p="${esc(f.path)}">📁 ${esc(f.name)}</div>`).join("") || `<div class="faint" style="padding:10px">No sub-folders</div>`;
