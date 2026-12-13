@@ -12,7 +12,10 @@ import sys
 import uuid
 from datetime import datetime
 
+import db
+
 TAG_NAME = "CineVault-drive.json"
+VAULT_TAG_NAME = ".cvx-drive.json"       # CineVaultX's own tag, so its marks never replace the catalogue's
 FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL = 0x2, 0x80
 
 
@@ -31,10 +34,14 @@ def new_id():
     return uuid.uuid4().hex
 
 
-def read_tag(root):
-    """The tag on a disk root ({id, label, written}) or None."""
+def tag_name():
+    return VAULT_TAG_NAME if db.in_vault() else TAG_NAME
+
+
+def read_tag(root, name=None):
+    """The tag on a disk root ({id, label, written}) or None. name: the tag file (default: this catalogue's)."""
     try:
-        with open(os.path.join(root, TAG_NAME), encoding="utf-8") as f:
+        with open(os.path.join(root, name or tag_name()), encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) and re.fullmatch(r"[0-9a-f]{32}", str(data.get("id", ""))) else None
     except (OSError, ValueError):
@@ -51,11 +58,13 @@ def _set_attr(path, attr):
 
 def write_tag(root, disk_id, label):
     """Write (or rewrite) the tag file, hidden. Raises OSError when the disk is read-only or not reachable."""
-    path = os.path.join(root, TAG_NAME)
+    path = os.path.join(root, tag_name())
     if os.path.exists(path):
         _set_attr(path, FILE_ATTRIBUTE_NORMAL)      # Windows refuses to overwrite a hidden file
     data = {"id": disk_id, "label": label, "written": datetime.now().isoformat(timespec="seconds"),
-            "about": "Written by CineVault to recognise this disk. Deleting it is harmless; the next scan writes it again."}
+            "about": "Written to recognise this disk. Deleting it is harmless; the next scan writes it again."
+            if db.in_vault() else
+            "Written by CineVault to recognise this disk. Deleting it is harmless; the next scan writes it again."}
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     _set_attr(path, FILE_ATTRIBUTE_HIDDEN)
@@ -113,7 +122,8 @@ def mounted_drives(drives, max_age=10):
     from concurrent.futures import ThreadPoolExecutor, wait
     import scanner
 
-    key = tuple((d["label"], d.get("disk_id"), d.get("last_root")) for d in drives)
+    name = tag_name()                        # the pool's threads do not see this request's catalogue
+    key = (name,) + tuple((d["label"], d.get("disk_id"), d.get("last_root")) for d in drives)
     c = _mounted_cache
     if c["key"] == key and time.time() - c["at"] < max_age:
         return c["value"]
@@ -122,7 +132,7 @@ def mounted_drives(drives, max_age=10):
     roots = [r for r in dict.fromkeys(letters + [d["last_root"] for d in drives if d.get("last_root")])
              if r in letters or _unreachable.get(r, 0) < now]
     pool = ThreadPoolExecutor(8)
-    tags = {r: pool.submit(read_tag, r) for r in roots}
+    tags = {r: pool.submit(read_tag, r, name) for r in roots}
     labels = {r: pool.submit(scanner.volume_label, r) for r in letters} if sys.platform == "win32" else {}
     wait(list(tags.values()) + list(labels.values()), timeout=4)
     pool.shutdown(wait=False, cancel_futures=True)

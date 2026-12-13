@@ -1,4 +1,5 @@
 """SQLite storage for CineVault."""
+import contextvars
 import os
 import re
 import sqlite3
@@ -8,6 +9,38 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("CINEVAULT_DATA", os.path.join(BASE_DIR, "data"))
 DB_PATH = os.path.join(DATA_DIR, "cinevault.db")
 POSTER_DIR = os.path.join(DATA_DIR, "posters")
+# CineVaultX: a second, separate catalogue (its own database, posters and drive tags) that a request uses only when
+# it carries a valid unlock token (app.py sets the flag per request). Threads started for a request copy it along.
+VAULT_DIR = os.path.join(DATA_DIR, "vault")
+_vault = contextvars.ContextVar("cinevault_vault", default=False)
+# Settings that belong to the computer, not to a catalogue: CineVaultX reads and writes them in the main database.
+SHARED_SETTINGS = {"omdb_api_key", "tmdb_api_key", "opensubtitles_api_key", "opensubtitles_user",
+                   "opensubtitles_password", "smartctl_path", "tailnet"}
+
+
+def in_vault():
+    return _vault.get()
+
+
+def set_vault(on):
+    """Use the CineVaultX catalogue (on) or the normal one in this context; returns a token for reset_vault."""
+    return _vault.set(bool(on))
+
+
+def reset_vault(token):
+    _vault.reset(token)
+
+
+def data_dir():
+    return VAULT_DIR if in_vault() else DATA_DIR
+
+
+def db_path():
+    return os.path.join(data_dir(), "cinevault.db")
+
+
+def poster_dir():
+    return os.path.join(data_dir(), "posters")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS drives (
@@ -101,6 +134,24 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- CineVaultX: what jav.guru says about a JAV release code (lists as JSON arrays)
+CREATE TABLE IF NOT EXISTS jav (
+    code        TEXT PRIMARY KEY,
+    title       TEXT,
+    released    TEXT,
+    maker       TEXT,
+    label       TEXT,
+    director    TEXT,
+    actresses   TEXT,
+    tags        TEXT,
+    categories  TEXT,
+    series      TEXT,
+    url         TEXT,
+    cover_url   TEXT,
+    cover_file  TEXT,
+    fetched_at  TEXT
+);
 """
 
 
@@ -124,9 +175,11 @@ def norm(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def connect():
-    os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
+def connect(path=None):
+    """A connection to this context's catalogue (CineVaultX's when in_vault()), or to the database at path."""
+    path = path or db_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -135,7 +188,7 @@ def connect():
 
 
 def init_db():
-    os.makedirs(POSTER_DIR, exist_ok=True)
+    os.makedirs(poster_dir(), exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
         # Upgrade databases created before drive details existed.
@@ -171,11 +224,23 @@ DRIVE_MEDIA = ("hdd", "disc")
 
 
 def get_setting(conn, key, default=None):
+    if in_vault() and key in SHARED_SETTINGS:
+        with connect(DB_PATH) as main:
+            row = main.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else default
 
 
 def set_setting(conn, key, value):
+    if in_vault() and key in SHARED_SETTINGS:
+        with connect(DB_PATH) as main:
+            set_setting_in(main, key, value)
+        return
+    set_setting_in(conn, key, value)
+
+
+def set_setting_in(conn, key, value):
     conn.execute(
         "INSERT INTO settings(key, value) VALUES(?, ?) "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

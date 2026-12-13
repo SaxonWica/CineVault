@@ -360,10 +360,12 @@ def scan(path, progress=None):
         raise ValueError(f"Folder not found: {path}")
     path_out, entries = _scan(path, progress)
     entries = _inherit(entries, *folder_tags(path))
-    if is_anime_path(path):
-        for e in entries:
-            if e.get("kind") in ("movie", "series", "short"):
-                e["kind"] = "anime"
+    anime_start = is_anime_path(path)
+    for e in entries:
+        # the scan starts in an anime folder, or the entry sits in one inside it ("x\done\Anime\Urotsukidoji")
+        inside = os.path.relpath(os.path.dirname(e["path"]), path) if e.get("path") else "."
+        if (anime_start or (inside != "." and is_anime_path(inside))) and e.get("kind") in ("movie", "series", "short"):
+            e["kind"] = "anime"
     return path_out, entries
 
 

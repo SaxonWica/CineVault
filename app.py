@@ -2,22 +2,27 @@
 
 Run:  python app.py   then open http://127.0.0.1:5000
 """
+import contextvars
+import hashlib
+import hmac
 import io
 import json
 import re
 import os
+import secrets
 import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
 
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 
 import db
 import drivetag
 import filedelete
 import health
+import jav
 import metadata
 import organize
 import renamer
@@ -28,9 +33,104 @@ import scanner
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 
+
+# ---------------------------------------------------------------- CineVaultX
+# A second catalogue with its own database (data/vault/), posters and drive tags. The page unlocks it with the
+# phrase (only its hash is kept here) and then sends the token it gets with every request (X-CineVaultX header,
+# or ?x= for links and images); without a valid token every request uses the normal catalogue. Tokens live in
+# memory: a restart, Lock, or 8 hours unused locks it again. Online look-ups (OMDb/IMDb, TMDB) are off in it.
+
+VAULT_PHRASE_SHA256 = "6b15c175f3d3c40f0f4ff4e3d44b122820f8677bfc132e5e4ebf2157bf9b5ba0"
+VAULT_IDLE = 8 * 3600
+VAULT_TOKENS = {}                 # token -> time it expires
+VAULT_FAILS = {}                  # remote address -> [times of wrong phrases]
+VAULT_LOCK = threading.Lock()
+VAULT_READY = set()               # vault databases created / upgraded since start
+
+# Requests that look titles up online: refused in CineVaultX (its titles are not on IMDb). Its own look-up is
+# jav.guru (jav.py): /api/metadata/bulk runs that one there, and /api/items/<id>/jav looks one title up.
+VAULT_OFFLINE = re.compile(r"^/api/(omdb/|items/\d+/(fetch|match|refresh)$|metadata/recheck$|posters/missing$|"
+                           r"organize/tmdb$|tools/(rename/tmdb|imdbtitles|foldernames)|m/|items/confirm_bulk$)")
+
+
+def vault_phrase_ok(phrase):
+    said = " ".join((phrase or "").lower().split())
+    return hmac.compare_digest(hashlib.sha256(said.encode("utf-8")).hexdigest(), VAULT_PHRASE_SHA256)
+
+
+def vault_token():
+    return request.headers.get("X-CineVaultX") or request.args.get("x") or None
+
+
+@app.before_request
+def choose_catalogue():
+    tok = vault_token()
+    if not tok:
+        return None
+    now = time.time()
+    with VAULT_LOCK:
+        if VAULT_TOKENS.get(tok, 0) < now:
+            VAULT_TOKENS.pop(tok, None)
+            return jsonify({"error": "CineVaultX is locked. Unlock it again.", "vault_locked": True}), 401
+        VAULT_TOKENS[tok] = now + VAULT_IDLE
+    g.vault_reset = db.set_vault(True)
+    if db.VAULT_DIR not in VAULT_READY:
+        db.init_db()
+        VAULT_READY.add(db.VAULT_DIR)
+    if request.method != "GET" or request.path.startswith(("/api/omdb/", "/api/m/", "/api/tools/imdbtitles",
+                                                            "/api/tools/foldernames")):
+        if VAULT_OFFLINE.match(request.path):
+            return jsonify({"error": "Online look-up (IMDb, TMDB) is off in CineVaultX."}), 403
+    return None
+
+
+@app.teardown_request
+def leave_catalogue(_exc):
+    reset = g.pop("vault_reset", None)
+    if reset is not None:
+        db.reset_vault(reset)
+
+
+@app.post("/api/vault/unlock")
+def vault_unlock():
+    """{phrase} -> {token}. Five wrong phrases from one address within 10 minutes lock it out for 10 minutes."""
+    data = request.get_json(silent=True) or {}
+    addr = request.remote_addr or "?"
+    now = time.time()
+    with VAULT_LOCK:
+        fails = [t for t in VAULT_FAILS.get(addr, []) if now - t < 600]
+        VAULT_FAILS[addr] = fails
+        if len(fails) >= 5:
+            return jsonify({"error": "Too many wrong tries. Wait ten minutes."}), 429
+    if not vault_phrase_ok(data.get("phrase")):
+        with VAULT_LOCK:
+            VAULT_FAILS.setdefault(addr, []).append(now)
+        time.sleep(0.6)
+        return jsonify({"error": "Nothing happens."}), 403
+    tok = secrets.token_urlsafe(24)
+    with VAULT_LOCK:
+        VAULT_FAILS.pop(addr, None)
+        for k in [k for k, exp in VAULT_TOKENS.items() if exp < now]:
+            VAULT_TOKENS.pop(k)
+        VAULT_TOKENS[tok] = now + VAULT_IDLE
+    reset = db.set_vault(True)
+    try:
+        db.init_db()
+        VAULT_READY.add(db.VAULT_DIR)
+    finally:
+        db.reset_vault(reset)
+    return jsonify({"token": tok})
+
+
+@app.post("/api/vault/lock")
+def vault_lock():
+    with VAULT_LOCK:
+        VAULT_TOKENS.pop(vault_token() or "", None)
+    return jsonify({"ok": True})
+
 ITEM_FIELDS = ["title", "year", "kind", "quality", "container", "remark", "size_bytes", "audio",
                "subtitle", "collection", "note", "drive", "action_plan", "season", "episodes"]
-KINDS = ["movie", "series", "anime", "short", "documentary", "music", "other"]
+KINDS = ["movie", "series", "anime", "short", "documentary", "music", "other", "jav"]   # jav: CineVaultX only
 
 SORTS = {
     "title": "i.title COLLATE NOCASE",
@@ -70,10 +170,11 @@ def rows(cur):
 
 
 def poster_src(d):
+    x = f"?x={vault_token()}" if db.in_vault() else ""     # an <img> cannot send the header
     if d.get("poster_file"):
-        return f"/posters/{d['poster_file']}"
+        return f"/posters/{d['poster_file']}{x}"
     if d.get("poster_local") and d.get("imdb_id"):
-        return f"/posters/{d['imdb_id']}.jpg"
+        return f"/posters/{d['imdb_id']}.jpg{x}"
     return d.get("poster_url")
 
 
@@ -101,6 +202,11 @@ def logo():
     return send_from_directory(db.BASE_DIR, "logo.jpeg", max_age=60 * 60)
 
 
+@app.route("/logox.jpeg")
+def logo_x():
+    return send_from_directory(db.BASE_DIR, "logox.jpeg", max_age=60 * 60)
+
+
 @app.route("/noposter.jpeg")
 def no_poster():
     # Shown for titles without a poster; like the logo, it can be swapped in the project folder.
@@ -109,7 +215,7 @@ def no_poster():
 
 @app.route("/posters/<path:name>")
 def poster(name):
-    return send_from_directory(db.POSTER_DIR, name, max_age=0)
+    return send_from_directory(db.poster_dir(), name, max_age=0)
 
 
 # ---------------------------------------------------------------- stats & facets
@@ -156,7 +262,7 @@ def facets():
             genres.update(x.strip() for x in g.split(",") if x.strip())
         return jsonify({
             "drives": [r[0] for r in conn.execute("SELECT label FROM drives ORDER BY label")],
-            "kinds": KINDS,
+            "kinds": KINDS if db.in_vault() else [k for k in KINDS if k != "jav"],
             "qualities": distinct("quality"),
             "containers": distinct("container"),
             "remarks": distinct("remark"),
@@ -627,6 +733,8 @@ def load_item(conn, item_id):
          item["season"], item["episodes"])))
     from flask import has_request_context
     item["can_open"] = has_request_context() and request_from_this_computer()   # "Open folder" in Explorer
+    if item["kind"] == "jav":
+        item["jav"] = jav.record(conn, item["title"])
     return item
 
 
@@ -634,6 +742,22 @@ def load_item(conn, item_id):
 def get_item(item_id):
     with db.connect() as conn:
         return jsonify(load_item(conn, item_id))
+
+
+@app.post("/api/items/<int:item_id>/jav")
+def jav_lookup(item_id):
+    """CineVaultX: look a JAV title up on jav.guru now (every copy of the code gets the result)."""
+    if not db.in_vault():
+        abort(404)
+    try:
+        with db.connect() as conn:
+            found = jav.lookup_item(conn, item_id)
+            item = load_item(conn, item_id)
+    except jav.JavError as e:
+        return jsonify({"error": str(e)}), 502
+    if not found:
+        return jsonify({"error": f"jav.guru has no post for {item['title']}.", "item": item}), 404
+    return jsonify(item)
 
 
 _own_addresses = None
@@ -842,7 +966,7 @@ def delete_items(conn, ids):
     marks = ",".join("?" * len(ids))
     for r in conn.execute(f"SELECT poster_file FROM items WHERE id IN ({marks}) AND poster_file IS NOT NULL", ids):
         try:
-            os.remove(os.path.join(db.POSTER_DIR, r["poster_file"]))
+            os.remove(os.path.join(db.poster_dir(), r["poster_file"]))
         except OSError:
             pass
     return conn.execute(f"DELETE FROM items WHERE id IN ({marks})", ids).rowcount
@@ -1183,6 +1307,8 @@ def run_scan(path, rescan, job=None, all_subs=False):
     A rescan compares first and checks subtitles only for new and changed titles (all_subs: every title)."""
     report = (lambda phase: (lambda d, t, c=None: _scan_progress(job, phase, d, t, c))) if job else (lambda phase: None)
     path, entries = scanner.scan(path, report("read"))
+    if db.in_vault():
+        jav.tag_entries(entries)       # "SONE-639", "hhd800.com@FC2-PPV-4797392.mp4": kind jav, the code as title
     missing = None
     with db.connect() as conn:
         drives = {r["label"].lower(): r["label"] for r in conn.execute("SELECT label FROM drives")}
@@ -1197,6 +1323,12 @@ def run_scan(path, rescan, job=None, all_subs=False):
     skip_ids = {id(e) for e in skip}
     add_language_and_subs([e for e in entries if id(e) not in skip_ids], report("subs"),
                           (lambda: bool(job.get("cancel"))) if job else None)
+    for e in entries:
+        if e.get("kind") == "jav" and id(e) not in skip_ids:
+            e["audio"] = e.get("audio") or "JP"
+            if e.pop("subtitle_hint", None) == "CN":      # "MIMK-188ch": Chinese subtitles burnt in or included
+                subs = e.get("subtitle")
+                e["subtitle"] = "CN" if not subs or subs == "NoSub" else subs if "CN" in subs else f"{subs}, CN"
     for e in skip:                     # keep what the catalogue says; the import changes nothing for them
         e["audio"] = scanner.name_flags(e["name"].split(" / ")[0])[0] or e["match"].get("audio")
         e["subtitle"] = e["match"]["subtitle"]
@@ -1245,7 +1377,7 @@ def scan_folder():
     import uuid
     job_id = uuid.uuid4().hex[:12]
     job = {"id": job_id, "running": True, "done": 0, "total": 0, "percent": 0, "phase": "read",
-           "label": "Starting", "current": None, "path": path, "started": time.time()}
+           "label": "Starting", "current": None, "path": path, "started": time.time(), "vault": db.in_vault()}
     with SCAN_LOCK:
         for k in [k for k, j in SCAN_JOBS.items() if not j["running"] and time.time() - j["started"] > 3600]:
             SCAN_JOBS.pop(k)                      # forget finished scans after an hour
@@ -1265,7 +1397,7 @@ def scan_folder():
         except Exception as e:                    # never leave the page waiting on a dead thread
             with SCAN_LOCK:
                 job.update(running=False, error=f"The scan stopped with an error: {e}")
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True).start()
     return jsonify({"job": job_id})
 
 
@@ -1276,6 +1408,8 @@ def scan_job(job_id):
     import time
     with SCAN_LOCK:
         job = SCAN_JOBS.get(job_id)
+        if job and job.get("vault") != db.in_vault():
+            job = None
         if not job:
             abort(404, "This scan is not known (the server restarted?). Scan again.")
         if request.method == "DELETE":
@@ -1407,7 +1541,7 @@ def mark_disk(conn, drive, path):
     try:
         file = drivetag.write_tag(root, disk_id, drive)
     except OSError as e:
-        return {"error": f"Could not write {drivetag.TAG_NAME} to {root}: {e.strerror or e}"}
+        return {"error": f"Could not write {drivetag.tag_name()} to {root}: {e.strerror or e}"}
     if old and old["id"] != disk_id:     # the disk was marked for another drive: that drive no longer owns it
         conn.execute("UPDATE drives SET disk_id = NULL WHERE disk_id = ? AND label != ?", (old["id"], drive))
     conn.execute("UPDATE drives SET disk_id = ?, last_root = ? WHERE label = ?", (disk_id, root, drive))
@@ -1608,7 +1742,7 @@ def reset_poster(item_id):
         if not item:
             abort(404)
         if item["poster_file"]:
-            path = os.path.join(db.POSTER_DIR, item["poster_file"])
+            path = os.path.join(db.poster_dir(), item["poster_file"])
             if os.path.exists(path):
                 os.remove(path)
             conn.execute("UPDATE items SET poster_file = NULL WHERE id = ?", (item_id,))
@@ -1648,12 +1782,17 @@ def posters_missing_start():
 
 @app.get("/api/metadata/bulk")
 def bulk_status():
+    if db.in_vault():          # CineVaultX: its jav.guru look-up instead
+        return jsonify(jav.fetcher.status())
     return jsonify(metadata.bulk.status())
 
 
 @app.post("/api/metadata/bulk")
 def bulk_start():
     data = request.get_json(silent=True) or {}
+    if db.in_vault():
+        started = jav.fetcher.start(drive=data.get("drive") or None, retry_not_found=bool(data.get("retry_not_found")))
+        return jsonify({"started": started, **jav.fetcher.status()})
     with db.connect() as conn:
         if not metadata.api_key(conn):
             return jsonify({"error": "No OMDb API key set. Add one in Settings."}), 400
@@ -1664,6 +1803,9 @@ def bulk_start():
 
 @app.delete("/api/metadata/bulk")
 def bulk_stop():
+    if db.in_vault():
+        jav.fetcher.stop()
+        return jsonify(jav.fetcher.status())
     metadata.bulk.stop()
     return jsonify(metadata.bulk.status())
 
@@ -1802,10 +1944,41 @@ def mobile_file(name):
     return resp
 
 
-def _mounted_labels():
+def _vault_drives():
+    """CineVaultX's drives (label, last_root), read from its database without unlocking it."""
+    path = os.path.join(db.VAULT_DIR, "cinevault.db")
+    if not os.path.exists(path):
+        return []
+    with db.connect(path) as conn:
+        return [dict(r) for r in conn.execute("SELECT label, last_root FROM drives")]
+
+
+def is_vault_disk(root, vault_drives=None):
+    """Whether the disk or share at root belongs to CineVaultX: it carries CineVaultX's tag, its volume name is a
+    CineVaultX drive's label, or it is the share a CineVaultX drive was last seen at. The phone page never serves
+    anything from such a disk, even titles the normal catalogue records there."""
+    if not root:
+        return False
+    if os.path.exists(os.path.join(root, drivetag.VAULT_TAG_NAME)):
+        return True
+    vds = _vault_drives() if vault_drives is None else vault_drives
+    if not vds:
+        return False
+    key = lambda r: os.path.normcase((r or "").rstrip("\\/"))
+    if root.startswith(("\\\\", "//")) and key(root) in {key(d["last_root"]) for d in vds if d["last_root"]}:
+        return True
+    name = (scanner.volume_label(root) or "").lower()
+    return bool(name) and name in {d["label"].lower() for d in vds}
+
+
+def _mounted_labels(phone=False):
     with db.connect() as conn:
         drives = [dict(r) for r in conn.execute("SELECT label, disk_id, last_root FROM drives WHERE media = 'hdd'")]
-    return drivetag.mounted_drives(drives)
+    mounted = drivetag.mounted_drives(drives)
+    if phone:                      # CineVaultX's disks stay off the phone page
+        vds = _vault_drives()
+        mounted = {label: root for label, root in mounted.items() if not is_vault_disk(root, vds)}
+    return mounted
 
 
 @app.get("/api/m/titles")
@@ -1813,7 +1986,7 @@ def mobile_titles():
     """Titles on drives connected now (found by a folder scan), one entry per film (all its copies) or series (all
     its seasons): {titles: [...], drives: [labels]}."""
     local_only("Streaming")
-    mounted = _mounted_labels()
+    mounted = _mounted_labels(phone=True)
     if not mounted:
         return jsonify({"titles": [], "drives": []})
     marks = ",".join("?" * len(mounted))
@@ -1859,7 +2032,7 @@ def _m_item(item_id):
     with db.connect() as conn:
         item = load_item(conn, item_id)
         loc = item_location(conn, item_id)
-    if not loc.get("exists"):
+    if not loc.get("exists") or is_vault_disk(loc.get("root")):
         abort(404, loc.get("error") or "The title's folder was not found")
     return item, loc["path"]
 

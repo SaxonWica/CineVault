@@ -5,7 +5,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const view = $("#view");
 
-const KIND_LABEL = { movie: "Movie", series: "Series", anime: "Anime", short: "Short", documentary: "Documentary", music: "Music", other: "Other" };
+const KIND_LABEL = { movie: "Movie", series: "Series", anime: "Anime", short: "Short", documentary: "Documentary", music: "Music", other: "Other", jav: "JAV" };
 // Kinds with seasons and episodes; anime behaves as a series (a film or OVA without a season is a one-entry series).
 const isSeriesKind = k => k === "series" || k === "anime";
 // The film's language as the collection writes it ("KR" after the year), same list as scanner.LANG_CODES.
@@ -41,8 +41,13 @@ function fmtBytes(b, digits = 1) {
 
 const fmtInt = n => (n ?? 0).toLocaleString();
 
+// CineVaultX: the unlock token, kept only in this page's memory (reloading or revisiting the site leaves the vault).
+let VAULT = null;
+const vaultUrl = u => VAULT ? `${u}${u.includes("?") ? "&" : "?"}x=${encodeURIComponent(VAULT)}` : u;
+
 async function api(path, opts = {}) {
-  const init = { headers: {}, ...opts };
+  const init = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (VAULT) init.headers["X-CineVaultX"] = VAULT;
   if (opts.body && typeof opts.body !== "string") {
     init.body = JSON.stringify(opts.body);
     init.headers["Content-Type"] = "application/json";
@@ -55,6 +60,7 @@ async function api(path, opts = {}) {
     const err = new Error((data && data.error) || `${res.status} ${res.statusText}`);
     err.data = data;
     err.status = res.status;
+    if (VAULT && data && data.vault_locked) leaveVault("CineVaultX was locked (the server restarted, or it sat unused for 8 hours).");
     throw err;
   }
   return data;
@@ -121,7 +127,9 @@ function go(path, params) {
 function posterHtml(it, { tags = true, lazy = true } = {}) {
   // no poster (or a dead link, which removes the <img>): the "no poster" picture underneath shows
   const ph = `<div class="ph" role="img" aria-label="No poster for ${esc(it.title)}"></div>`;
-  const img = it.poster ? `<img ${lazy ? 'loading="lazy"' : ""} src="${esc(it.poster)}" alt="" onerror="this.remove()">` : "";
+  // a JAV cover from jav.guru is the whole sleeve (back left, front right): the card shows its front
+  const front = /\/posters\/jav-(?!FC2)/.test(it.poster || "") ? ' class="sleeve"' : "";
+  const img = it.poster ? `<img${front} ${lazy ? 'loading="lazy"' : ""} src="${esc(it.poster)}" alt="" onerror="this.remove()">` : "";
   let extra = "";
   if (tags) {
     const x = [];
@@ -241,10 +249,10 @@ async function renderHome() {
       <div class="sub">${fmtInt(s.items)} titles across ${s.drives} drives</div></div></div>
 
     ${!settings.omdb_api_key_set ? `
-      <div class="card-panel"><h2>Get posters, plots and ratings</h2>
+      <div class="card-panel lookup"><h2>Get posters, plots and ratings</h2>
       <p>Add a free OMDb API key in Settings to pull movie information, IMDb ratings and Rotten Tomatoes scores for your catalogue.</p>
       <a class="btn primary" href="#/settings">Open settings</a></div>` : s.pending > 0 ? `
-      <div class="card-panel"><h2>${fmtInt(s.pending)} titles have no movie information yet</h2>
+      <div class="card-panel lookup"><h2>${fmtInt(s.pending)} titles have no movie information yet</h2>
       <p>Fetch posters, plots and ratings for them from IMDb in the background.</p>
       <a class="btn primary" href="#/settings">Fetch movie info</a></div>` : ""}
 
@@ -255,9 +263,9 @@ async function renderHome() {
         <div class="s">of ${fmtBytes(cap, 0)} total capacity</div></div>
       <div class="tile"><div class="k">Drives</div><div class="v">${s.drives}</div>
         <div class="s">${fmtBytes(Math.max(cap - s.bytes, 0))} free in total</div></div>
-      <div class="tile"><div class="k">Movie info</div><div class="v">${metaPct}%</div>
+      <div class="tile lookup"><div class="k">Movie info</div><div class="v">${metaPct}%</div>
         <div class="s">${fmtInt(s.matched)} matched · ${fmtInt(s.not_found)} no match</div></div>
-      ${s.suspect ? `<a class="tile" href="#/review"><div class="k">Doubtful matches</div><div class="v">${fmtInt(s.suspect)}</div><div class="s">Check and confirm them side by side</div></a>` : ""}
+      ${s.suspect ? `<a class="tile lookup" href="#/review"><div class="k">Doubtful matches</div><div class="v">${fmtInt(s.suspect)}</div><div class="s">Check and confirm them side by side</div></a>` : ""}
       ${s.action_plans ? `<a class="tile" href="#/library?has_action=1&sort=drive"><div class="k">Action plans</div><div class="v">${s.action_plans}</div><div class="s">Items marked to move or delete</div></a>` : ""}
     </div>
 
@@ -513,7 +521,8 @@ async function renderDrive(label) {
           <a class="btn" href="#/library?drive=${encodeURIComponent(d.label)}&view=table">Open as table</a>
           ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>
             <a class="btn" href="#/scan?rescan=${encodeURIComponent(d.label)}" title="Scan the drive again: update sizes, add new titles, remove titles no longer on it">Rescan drive</a>`}
-          <button class="btn" id="fetchDrive" title="Match this drive's titles with IMDb, trying again the ones with no match so far">Fetch movie info</button>
+          ${VAULT ? `<button class="btn" id="fetchDrive" title="Look this drive's JAV titles up on jav.guru, trying again the ones not found so far (needs the VPN on the server)">Fetch JAV info</button>`
+            : `<button class="btn" id="fetchDrive" title="Match this drive's titles with IMDb, trying again the ones with no match so far">Fetch movie info</button>`}
           <button class="btn" id="editDrive">Edit drive</button>
         </div>
       </div>
@@ -1104,9 +1113,9 @@ const TOOLS = [
     text: "Bring franchises and series spread over several drives together: Hunger Games, Star Wars, all seasons of a series. Shows recommended moves that fit the free space; nothing is moved until you choose." },
   { id: "renamer", name: "Renamer", icon: "✎",
     text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
-  { id: "foldernames", name: "IMDb folder names", icon: "🏷",
+  { id: "foldernames", lookup: true, name: "IMDb folder names", icon: "🏷",
     text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
-  { id: "imdbtitles", name: "IMDb titles", icon: "🎞",
+  { id: "imdbtitles", lookup: true, name: "IMDb titles", icon: "🎞",
     text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
     text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
@@ -1401,12 +1410,12 @@ async function renderTools(parts, params) {
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
-    <div class="tool-grid">${TOOLS.map(t => `
+    <div class="tool-grid">${TOOLS.filter(t => !(VAULT && t.lookup)).map(t => `
       <a class="tool-card" href="${t.href || `#/tools/${t.id}`}"><div class="tool-icon">${t.icon}</div>
         <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
 }
 
-const DRIVE_TAG = "CineVault-drive.json";
+const driveTagName = () => VAULT ? ".cvx-drive.json" : "CineVault-drive.json";
 
 let lastSubCheck = null;   // the subtitle check's result, kept while you move around the app
 
@@ -2269,7 +2278,7 @@ function renderScanConfirm(scan, drives, facets) {
   view.innerHTML = `
     <div class="page-head"><div><h1>${isRescan ? `Rescan ${esc(scan.drive)}` : "Confirm scanned titles"}</h1>
       <div class="sub">${scan.entries.length} found in <b>${esc(scan.path)}</b>${scan.volume_label ? ` (disk name ${esc(scan.volume_label)})` : ""} · ${fmtBytes(scan.total_bytes)}
-        ${scan.disk_tag?.drive ? ` · <span class="chip status-new" title="Found ${esc(DRIVE_TAG)} at ${esc(scan.disk_root)}">Recognised as ${esc(scan.disk_tag.drive)}</span>` : ""}</div>
+        ${scan.disk_tag?.drive ? ` · <span class="chip status-new" title="Found ${esc(driveTagName())} at ${esc(scan.disk_root)}">Recognised as ${esc(scan.disk_tag.drive)}</span>` : ""}</div>
       ${isRescan ? `<div class="chips" style="margin-top:8px">
           <span class="chip status-new">${counts.new} new</span><span class="chip warn">${counts.changed} changed</span>
           <span class="chip">${counts.same} unchanged</span><a href="#" class="chip status-missing" id="toMissing" title="Show them">${missing.length} no longer on the drive</a></div>
@@ -2384,8 +2393,8 @@ function renderScanConfirm(scan, drives, facets) {
     $("#markDisk").checked = scan.markDisk;
     $("#markDiskText").innerHTML = !label ? `Mark the disk` : tagFor && tagFor.toLowerCase() !== label.toLowerCase()
       ? `<span class="over-note">This disk is marked as ${esc(tagFor)}.</span> Mark it as ${esc(label)} instead`
-      : tagFor ? `Disk marked as ${esc(label)} <span class="faint">(${esc(DRIVE_TAG)})</span>`
-      : `Mark this disk as ${esc(label)} <span class="faint">(writes ${esc(DRIVE_TAG)} to ${esc(scan.disk_root || "its root")})</span>${
+      : tagFor ? `Disk marked as ${esc(label)} <span class="faint">(${esc(driveTagName())})</span>`
+      : `Mark this disk as ${esc(label)} <span class="faint">(writes ${esc(driveTagName())} to ${esc(scan.disk_root || "its root")})</span>${
         scan.disk_is_system ? ` <span class="over-note">This is the Windows disk</span>` : ""}`;
     $$("tr", body).forEach(tr => {
       const e = entry(tr);
@@ -2697,7 +2706,7 @@ async function renderSettings() {
   view.innerHTML = `
     <div class="page-head"><div><h1>Settings</h1></div></div>
 
-    <div class="card-panel">
+    <div class="card-panel lookup">
       <h2>OMDb API key</h2>
       <p>Movie information comes from IMDb through <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener" style="color:var(--accent)">OMDb</a>.
       One lookup returns the plot, cast, poster, IMDb rating, Rotten Tomatoes score and Metascore. A free key allows 1,000 lookups a day; a paid (Patreon) key far more. Six titles are looked up at a time.
@@ -2710,7 +2719,7 @@ async function renderSettings() {
       </div>`}
     </div>
 
-    <div class="card-panel">
+    <div class="card-panel lookup">
       <h2>Posters</h2>
       <p>Posters are downloaded with the movie information and saved on this computer. Some of OMDb's poster links point at images IMDb has since replaced.
       For those, CineVault can look the poster up on <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener" style="color:var(--accent)">TMDB</a> by its IMDb ID.
@@ -2746,7 +2755,7 @@ async function renderSettings() {
       </div>
     </div>
 
-    <div class="card-panel">
+    <div class="card-panel lookup">
       <h2>Phone app</h2>
       <p>A simple page for Android phones lists the titles on drives connected now. It plays them in the phone, hands them to VLC (which plays every format),
       or casts them to a Chromecast. On the phone, open <a href="${esc(settings.phone_url)}" style="color:var(--accent)">${esc(settings.phone_url)}</a>
@@ -2762,7 +2771,7 @@ async function renderSettings() {
       The Chromecast gets videos from the server's home address, so CineVault must run with <code>--host 0.0.0.0 --allow-remote</code>.</p>
     </div>
 
-    <div class="card-panel">
+    <div class="card-panel lookup">
       <h2>Fetch movie information</h2>
       <p>Matches each title in the catalogue with IMDb by name and year, then saves the details and poster locally.
       Copies of the same title share one lookup. Music, demo and other non-film items are skipped. You can match those by hand from the title's page.
@@ -2788,7 +2797,7 @@ async function renderSettings() {
     <div class="card-panel">
       <h2>Backup and export</h2>
       <p>Download the whole catalogue as an Excel file, with drive locations and ratings, in the same column layout as your HDD sheet.</p>
-      <a class="btn" href="/api/export.xlsx">Export to Excel</a>
+      <a class="btn" href="${esc(vaultUrl("/api/export.xlsx"))}">Export to Excel</a>
     </div>
 
     <div class="card-panel" id="serverPanel">
@@ -2900,7 +2909,7 @@ async function watchJobs() {
       jobDoneUntil = Date.now() + 20000;
       refreshAfterChange();
     }
-    const what = posters ? "Posters" : "Movie info";
+    const what = posters ? "Posters" : b.job === "jav" ? "JAV info" : "Movie info";
     if (b.running) {
       const pct = b.total ? (b.done / b.total) * 100 : 0;
       chip.hidden = false;
@@ -2935,6 +2944,9 @@ async function startFetch(body, driveLabel) {
   const where = driveLabel ? ` on ${driveLabel}` : "";
   await new Promise(res => setTimeout(res, 800));
   const b = await api("/api/metadata/bulk").catch(() => null);
+  if (b && !b.running && b.message) { toast(b.message, "err"); watchJobs(); return; }
+  if (VAULT && b && !b.running && !b.total) { toast(`Nothing to look up${where}: every JAV title has been looked up (titles not found are tried again from the drive page).`, "ok"); return; }
+  if (VAULT) { toast(`Looking up ${fmtInt(b?.total || 0)} JAV titles${where} on jav.guru. Progress shows at the top.`, "ok"); watchJobs(); return; }
   if (b && !b.running && !b.total)
     toast(`Nothing to fetch${where}: every title is matched${body.retry_not_found ? "" : `, or was tried in the last month (tick "Retry titles with no match now" to try those again)`}.`, "ok");
   else toast(`Fetching movie info${where}${b?.total ? ` for ${fmtInt(b.total)} titles` : ""}. Progress shows at the top.`, "ok");
@@ -3177,6 +3189,8 @@ function renderItem(m, it) {
   if (meta?.genre) facts.push(esc(meta.genre));
   if (meta?.total_seasons) facts.push(`${esc(meta.total_seasons)} seasons`);
   if (!meta) facts.push(KIND_LABEL[it.kind]);
+  const jv = it.jav;
+  if (jv?.released && !meta) facts.splice(0, facts.length, esc(jv.released), KIND_LABEL[it.kind]);
 
   const rt = meta?.rt_rating;
   const ratings = meta ? `<div class="ratings">
@@ -3226,7 +3240,23 @@ function renderItem(m, it) {
         <span style="flex:1">${esc(c.title)}</span><span class="muted">${esc(c.quality ?? "")} ${esc(c.container ?? "")} ${esc(c.remark ?? "")}</span>
         <span class="num muted">${fmtBytes(c.size_bytes)}</span></div>`).join("")}</div>` : ""}`;
 
-  const metaBlock = meta ? `
+  const list = a => (a || []).map(esc).join(", ");
+  const javBlock = it.kind !== "jav" ? "" : jv ? `
+    ${jv.title ? `<p class="plot">${esc(jv.title)}</p>` : ""}
+    <dl class="credits">
+      ${jv.actresses?.length ? `<dt>Actress</dt><dd>${list(jv.actresses)}</dd>` : ""}
+      ${jv.actors?.length ? `<dt>Actor</dt><dd>${list(jv.actors)}</dd>` : ""}
+      ${jv.maker?.length ? `<dt>Studio</dt><dd>${list(jv.maker)}</dd>` : ""}
+      ${jv.label?.length ? `<dt>Label</dt><dd>${list(jv.label)}</dd>` : ""}
+      ${jv.series?.length ? `<dt>Series</dt><dd>${list(jv.series)}</dd>` : ""}
+      ${jv.director?.length ? `<dt>Director</dt><dd>${list(jv.director)}</dd>` : ""}
+      ${jv.tags?.length ? `<dt>Tags</dt><dd>${list(jv.tags)}</dd>` : ""}
+    </dl>` : `
+    <div class="meta-missing" style="margin-top:16px">
+      <span>${it.meta_status === "not_found" ? "jav.guru has no post for this code." : "Not looked up on jav.guru yet."}</span>
+      <span class="inline"><button class="btn small primary" data-act="jav">Look up on jav.guru</button></span>
+    </div>`;
+  const metaBlock = it.kind === "jav" ? javBlock : meta ? `
     ${meta.plot ? `<p class="plot">${esc(meta.plot)}</p>` : ""}
     <dl class="credits">
       ${meta.director ? `<dt>Director</dt><dd>${esc(meta.director)}</dd>` : ""}
@@ -3237,7 +3267,7 @@ function renderItem(m, it) {
       ${meta.awards ? `<dt>Awards</dt><dd>${esc(meta.awards)}</dd>` : ""}
       ${meta.box_office ? `<dt>Box office</dt><dd>${esc(meta.box_office)}</dd>` : ""}
     </dl>` : `
-    <div class="meta-missing" style="margin-top:16px">
+    <div class="meta-missing lookup" style="margin-top:16px">
       <span>${it.meta_status === "not_found" ? "No IMDb match was found for this title." : it.meta_status === "ignored" ? "Movie info is turned off for this title." : "No movie information yet."}</span>
       <span class="inline">
         <button class="btn small primary" data-act="fetch">Fetch from IMDb</button>
@@ -3268,6 +3298,8 @@ function renderItem(m, it) {
     <div class="modal-body">${location}</div>
     <div class="modal-foot">
       <button class="btn danger" data-act="delete" style="margin-right:auto">Delete</button>
+      ${jv ? `<a class="btn" href="${esc(jv.url)}" target="_blank" rel="noopener noreferrer">Open on jav.guru</a>
+        <button class="btn" data-act="jav" title="Look it up again">Look up again</button>` : ""}
       ${meta ? `<a class="btn" href="https://www.imdb.com/title/${esc(meta.imdb_id)}/" target="_blank" rel="noopener">Open on IMDb</a>
         <button class="btn" data-act="refresh" title="Fetch the latest ratings">Refresh ratings</button>
         <button class="btn" data-act="match">Wrong movie?</button>` : ""}
@@ -3289,6 +3321,12 @@ function renderItem(m, it) {
     const fresh = await api(`/api/items/${it.id}/fetch`, { method: "POST" });
     renderItem(m, fresh);
     toast("Movie info saved", "ok");
+    refreshAfterChange();
+  }));
+  m.on("jav", b => busy(b, async () => {
+    b.textContent = "Looking up…";
+    renderItem(m, await api(`/api/items/${it.id}/jav`, { method: "POST" }));
+    toast("JAV info saved", "ok");
     refreshAfterChange();
   }));
   m.on("refresh", b => busy(b, async () => {
@@ -3435,7 +3473,7 @@ function openPoster(it, onDone) {
     const fd = new FormData();
     fd.append("file", file);
     try {
-      const res = await fetch(`/api/items/${it.id}/poster`, { method: "POST", body: fd });
+      const res = await fetch(`/api/items/${it.id}/poster`, { method: "POST", body: fd, headers: VAULT ? { "X-CineVaultX": VAULT } : {} });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || res.statusText);
       done(data, "Poster saved");
@@ -3681,3 +3719,87 @@ window.addEventListener("hashchange", route);
 loadDrives().then(route);
 loadMounted();
 watchJobs();
+
+/* ---------------------------------------------------------------- CineVaultX
+   Double-click the logo: a small terminal opens in the corner. The right phrase unlocks CineVaultX, a separate
+   catalogue (its own database on the server) in crimson. Double-click its logo, or reload the site, to go back. */
+
+function resetForCatalogue() {
+  Object.assign(state, { facets: null, drives: [], settings: null, mounted: {} });
+  lastSubCheck = lastRename = lastScan = jobLast = null;
+  $("#modalRoot").innerHTML = "";
+  search.value = "";
+}
+
+function enterVault(token) {
+  VAULT = token;
+  resetForCatalogue();
+  document.body.classList.add("vaultx");
+  document.title = "CineVaultX";
+  $(".brand img").src = "/logox.jpeg";
+  $(".brand img").alt = "CineVaultX";
+  $(".brand").title = "CineVaultX home (double-click to go back to CineVault)";
+  history.replaceState(null, "", "#/");
+  loadDrives().then(route);
+  loadMounted();
+  watchJobs();
+}
+
+function leaveVault(why) {
+  if (!VAULT) return;
+  const token = VAULT;
+  VAULT = null;
+  fetch("/api/vault/lock", { method: "POST", headers: { "X-CineVaultX": token } }).catch(() => {});
+  if (why) sessionStorage.setItem("cvxNote", why);
+  location.replace(location.pathname);      // a fresh page: nothing of the vault stays in memory
+}
+
+function openVaultPrompt() {
+  if ($("#cvxTerm")) return $("#cvxTerm input").focus();
+  const box = document.createElement("div");
+  box.id = "cvxTerm";
+  box.className = "cvx-term";
+  box.innerHTML = `<div class="cvx-bar"><span></span><span></span><span></span><b>cmd</b><button aria-label="Close">✕</button></div>
+    <div class="cvx-out"></div>
+    <label class="cvx-line"><span class="cvx-ps">&gt;</span><input type="password" autocomplete="off" spellcheck="false" aria-label="Command"></label>`;
+  document.body.appendChild(box);
+  const out = $(".cvx-out", box), input = $("input", box);
+  const say = (text, cls = "") => {
+    const line = document.createElement("div");
+    line.className = cls;
+    line.textContent = text;
+    out.appendChild(line);
+    out.scrollTop = out.scrollHeight;
+  };
+  const close = () => box.remove();
+  $(".cvx-bar button", box).onclick = close;
+  box.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  input.addEventListener("keydown", async e => {
+    if (e.key !== "Enter") return;
+    const phrase = input.value;
+    input.value = "";
+    if (!phrase.trim()) return;
+    say("> " + "•".repeat(Math.min(phrase.length, 24)), "cvx-echo");
+    input.disabled = true;
+    try {
+      const r = await api("/api/vault/unlock", { method: "POST", body: { phrase } });
+      say("I solemnly swear…", "cvx-ok");
+      setTimeout(() => { close(); enterVault(r.token); toast("Welcome to CineVaultX", "ok"); }, 700);
+    } catch (err) {
+      say(err.message, "cvx-err");
+      input.disabled = false;
+      input.focus();
+    }
+  });
+  input.focus();
+}
+
+$(".brand").addEventListener("dblclick", e => {
+  e.preventDefault();
+  getSelection()?.removeAllRanges();
+  VAULT ? leaveVault() : openVaultPrompt();
+});
+if (sessionStorage.getItem("cvxNote")) {
+  toast(sessionStorage.getItem("cvxNote"));
+  sessionStorage.removeItem("cvxNote");
+}

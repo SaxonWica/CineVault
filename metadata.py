@@ -433,7 +433,7 @@ def suspicious_sql():
 
 def doubt_reasons(meta_status, match_source, item_year, votes, imdb_type, imdb_year):
     """Why an automatic match looks doubtful, in words (empty when it does not). Mirrors suspicious_sql()."""
-    if meta_status != "matched" or (match_source or "auto") == "manual":
+    if meta_status != "matched" or (match_source or "auto") in ("manual", "jav"):
         return []
     out = []
     if not votes or votes < MIN_VOTES:
@@ -509,7 +509,7 @@ def save_title(conn, data, download_poster=True):
 
 
 def poster_path(name):
-    return os.path.join(db.POSTER_DIR, f"{name}.jpg")
+    return os.path.join(db.poster_dir(), f"{name}.jpg")
 
 
 def download_image(url, name):
@@ -525,7 +525,7 @@ def download_image(url, name):
 
 
 def save_image_bytes(data, name):
-    os.makedirs(db.POSTER_DIR, exist_ok=True)
+    os.makedirs(db.poster_dir(), exist_ok=True)
     with open(poster_path(name), "wb") as f:
         f.write(data)
 

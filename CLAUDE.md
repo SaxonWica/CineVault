@@ -51,12 +51,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `renamer.py` | Extra tools → Renamer: suggests `Title [Year] <tag>` folder names, TMDB check, rename and undo |
 | `stream.py` | Phone page: codecs from file headers, what plays where (phone, Chromecast, VLC), SRT -> WebVTT, home addresses |
 | `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
+| `jav.py` | CineVaultX: JAV release codes in folder/file names (`parse`, `tag_entries`) and the jav.guru look-up (`details`, `save`, `fetcher`) |
 | `filedelete.py` | Duplicates → Delete files: safety checks, Recycle Bin (SHFileOperation) or permanent delete |
 | `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
-| `static/style.css` | Dark theme, accent `#f0b44c` |
-| `data/` | `cinevault.db` and `posters/` (git-ignored; the user's real catalogue) |
+| `static/style.css` | Dark theme, accent `#f0b44c` (CineVaultX: `body.vaultx`, crimson `#dc143c`) |
+| `data/` | `cinevault.db` and `posters/` (git-ignored; the user's real catalogue); `vault/` holds CineVaultX's |
 
 ## Data model essentials
 
@@ -268,6 +269,38 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Settings → Phone app shows `https://<server hostname>.<tailnet>.ts.net/m/` (tailnet `halfbeak-clownfish`,
   `app.TAILNET`, overridable by the `tailnet` setting). The user no longer uses the Excel workbook: Settings has no
   import panel (`importer.py` still exists).
+
+- CineVaultX (a second, private catalogue): double-clicking the logo opens a small terminal (`openVaultPrompt`, bottom
+  left); the phrase (case and spacing ignored; only its SHA-256 is in `app.py`) posts `/api/vault/unlock` and returns a
+  token kept only in the page's memory (`VAULT`), so reloading or revisiting the site is back in CineVault; double-
+  clicking the CineVaultX logo locks it and reloads. `api()` sends `X-CineVaultX`; images and links use `?x=` (`vaultUrl`,
+  `poster_src`). `choose_catalogue` (before_request) sets `db.set_vault(True)` for that request, so `db.connect()`,
+  `db.poster_dir()` and `drivetag.tag_name()` use `data/vault/` and `.cvx-drive.json`; without a valid token everything
+  is the normal catalogue. Threads started for a request must carry it (`contextvars.copy_context().run`; scan jobs are
+  only visible from their own catalogue; `mounted_drives` passes the tag name to its pool). `db.SHARED_SETTINGS` (API
+  keys, smartctl path, tailnet) always live in the main database. Online look-ups (`VAULT_OFFLINE`: OMDb/TMDB, the
+  bulk fetch, IMDb tools, phone page) are refused; the UI hides elements with class `lookup` (`body.vaultx`, crimson
+  theme via the CSS variables, `logox.jpeg`). A different look-up source for it is still to come. Tokens are in
+  memory (8 h unused, restart, Lock); five wrong phrases from one address lock it out for 10 minutes. Not encrypted
+  on disk. The phone page never serves a CineVaultX disk (`is_vault_disk`: `.cvx-drive.json` at its root, volume name =
+  a CineVaultX drive label, or a CineVaultX drive's last share), even titles the normal catalogue records there: its
+  drives drop out of `/api/m/titles` and `_m_item` (every stream, subtitle and playlist) answers 404.
+- CineVaultX scans (`run_scan` when `db.in_vault()`) turn entries named by a JAV code into kind `jav` (`KINDS`, only
+  offered in CineVaultX's facets) with the code as title: `SONE-639`, `FC2PPV-4868726` -> `FC2-PPV-4868726`,
+  `hhd800.com@SONE-639.mp4` (site prefix dropped), `MIMK-188ch` / `-C` -> subtitle `CN`, `-uncensored` -> remark
+  `Uncensored`, 4K -> 2160p; audio `JP`. Reference folder: `\\saxonnuc\4TB-DOWNLOADER\Downloads\x\done`. The planned
+  look-up is jav.guru, which the ISP blocks at home (DNS and connection reset): it needs a VPN (ExpressVPN) on the
+  computer running CineVault. `jav.search` uses the WordPress API (`/wp-json/wp/v2/posts?search=CODE`, the only API
+  call Cloudflare lets through; other wp-json calls get a "Just a moment" check), `pick` prefers the exact `[CODE]`
+  post over `-MR` / `-SUBS` variants, `page_details` reads the post page (release date, director, studio = maker,
+  label, actresses, tags, cover `…pl.jpg`); class_list slugs are the fallback. `save` fills table `jav` (code key,
+  lists as JSON), sets every item of the code `matched` with `match_source='jav'` (never doubtful), year from the
+  release date, and the cover as `poster_file` `jav-<CODE>.jpg` unless the item has its own poster. In CineVaultX,
+  `/api/metadata/bulk` runs `jav.fetcher` (one code every 1.5 s; same status shape, so the top-bar chip and the
+  drive page's "Fetch JAV info" work); `/api/items/<id>/jav` looks one up (title window). Item JSON has `jav`.
+  Covers are the whole sleeve: cards show its right half (`img.sleeve`, not FC2).
+- A scan marks entries anime when the scan starts in an anime folder or the entry sits in one below it.
+- CSS colours derived from the accent use `rgba(var(--accent-rgb), a)` so the CineVaultX theme changes them too.
 
 ## Conventions
 
