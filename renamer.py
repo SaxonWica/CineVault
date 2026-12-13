@@ -365,8 +365,8 @@ def imdb_undo(conn, token):
 
 def undo(token):
     with _undo_lock:
-        if "imdb" in (_undo.get(token) or {}):
-            raise ValueError("Undo this rename from the IMDb folder names page.")
+        if "imdb" in (_undo.get(token) or {}) or "titles" in (_undo.get(token) or {}):
+            raise ValueError("Undo this change from the page that made it.")
         batch = _undo.pop(token, None)
     if not batch:
         raise ValueError("This rename can no longer be undone (the server restarted, or it was undone already).")
@@ -386,3 +386,98 @@ def undo(token):
                 res["error"] = f"Windows refused: {e.strerror or e}"
         results.append(res)
     return results
+
+
+# ---------------------------------------------------------------- IMDb titles in the catalogue
+
+def title_plan(conn, drive):
+    """Matched titles on a drive whose catalogued title or year differs from IMDb's (only the catalogue, no files).
+    One entry per catalogued title: the seasons of a series, and several copies of a film on the drive, are one.
+    Series keep their own years (a season's year is not the show's). likely (ticked at first): a confirmed
+    match, or a close spelling with a year at most one off on a match that does not look doubtful."""
+    if not conn.execute("SELECT 1 FROM drives WHERE label = ?", (drive,)).fetchone():
+        raise ValueError(f"Unknown drive {drive}")
+    rows = conn.execute(
+        "SELECT i.id, i.title, i.year, i.kind, i.season, i.imdb_id, i.match_source, i.meta_status, i.poster_file, "
+        "i.drive, t.title AS imdb_title, t.year AS imdb_year_text, t.type AS imdb_type, t.imdb_votes, "
+        "t.poster_local, t.poster_url "
+        "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
+        "WHERE i.drive = ? AND i.meta_status = 'matched' AND COALESCE(t.type, '') != 'episode' "
+        "ORDER BY i.title COLLATE NOCASE, i.id", (drive,)).fetchall()
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["imdb_id"], r["title"], r["year"]), []).append(dict(r))
+    out, checked = [], len(groups)
+    for (imdb_id, title, year), items in groups.items():
+        r = items[0]
+        series = db.is_series(r["kind"])
+        imdb_title = (r["imdb_title"] or "").strip()
+        imdb_year = None if series else _imdb_year(r["imdb_year_text"])
+        title_diff = bool(imdb_title) and imdb_title.lower() != (title or "").strip().lower()
+        year_diff = bool(imdb_year) and imdb_year != year
+        if not title_diff and not year_diff:
+            continue
+        copies = conn.execute(
+            "SELECT COUNT(*) FROM items WHERE imdb_id = ? AND title = ? AND year IS ? AND drive != ?",
+            (imdb_id, title, year, drive)).fetchone()[0]
+        doubt = metadata.doubt_reasons(r["meta_status"], r["match_source"], year, r["imdb_votes"],
+                                       r["imdb_type"], r["imdb_year_text"])
+        close = _similar(title or "", imdb_title) >= 0.8 and (not imdb_year or not year or abs(imdb_year - year) <= 1)
+        out.append({"id": r["id"], "ids": [x["id"] for x in items], "seasons": len(items) if series else 0,
+                    "kind": r["kind"], "title": title, "year": year, "imdb_id": imdb_id,
+                    "imdb_title": imdb_title if title_diff else None, "imdb_year": imdb_year if year_diff else None,
+                    "imdb_year_text": r["imdb_year_text"], "copies_elsewhere": copies,
+                    "manual": r["match_source"] == "manual", "doubt": doubt,
+                    "likely": r["match_source"] == "manual" or (close and not doubt),
+                    "poster_file": r["poster_file"], "poster_local": r["poster_local"], "poster_url": r["poster_url"]})
+    return {"drive": drive, "checked": checked, "entries": out}
+
+
+def title_apply(conn, drive, changes, copies=False):
+    """changes = [{ids, title?, year?}] for items on the drive. With copies, the same catalogued title (same IMDb
+    id, title and year) on other drives changes too. Returns (count of items changed, undo token)."""
+    done = []
+    for ch in changes:
+        ids = [int(i) for i in ch.get("ids") or []]
+        sets = {k: ch[k] for k in ("title", "year") if ch.get(k) not in (None, "")}
+        if not ids or not sets:
+            continue
+        if "title" in sets:
+            sets["title"] = str(sets["title"]).strip()
+        if "year" in sets:
+            sets["year"] = int(sets["year"])
+        q = ",".join("?" * len(ids))
+        items = conn.execute(f"SELECT id, title, year, imdb_id FROM items WHERE drive = ? AND id IN ({q})",
+                             [drive] + ids).fetchall()
+        targets = list(items)
+        if copies and items:
+            first = items[0]
+            targets += conn.execute("SELECT id, title, year, imdb_id FROM items WHERE imdb_id = ? AND title = ? "
+                                    "AND year IS ? AND drive != ?",
+                                    (first["imdb_id"], first["title"], first["year"], drive)).fetchall()
+        for it in targets:
+            done.append({"id": it["id"], "title": it["title"], "year": it["year"]})
+            conn.execute(f"UPDATE items SET {', '.join(f'{k} = ?' for k in sets)}, updated_at = datetime('now') "
+                         "WHERE id = ?", list(sets.values()) + [it["id"]])
+    conn.commit()
+    token = None
+    if done:
+        token = uuid.uuid4().hex
+        with _undo_lock:
+            _undo[token] = {"titles": done, "drive": drive, "at": time.time()}
+            for t in sorted(_undo, key=lambda t: _undo[t]["at"])[:-20]:
+                _undo.pop(t, None)
+    return len(done), token
+
+
+def title_undo(conn, token):
+    with _undo_lock:
+        batch = _undo.get(token)
+        if not batch or "titles" not in batch:
+            raise ValueError("This change can no longer be undone (the server restarted, or it was undone already).")
+        _undo.pop(token, None)
+    for x in batch["titles"]:
+        conn.execute("UPDATE items SET title = ?, year = ?, updated_at = datetime('now') WHERE id = ?",
+                     (x["title"], x["year"], x["id"]))
+    conn.commit()
+    return len(batch["titles"])

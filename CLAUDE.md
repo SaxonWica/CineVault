@@ -60,7 +60,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 ## Data model essentials
 
 - `items` is one physical copy on one drive. `titles` is IMDb data keyed by `imdb_id`; several items can share one.
-- `items.meta_status`: `pending`, `matched`, `not_found`, `ignored`. `match_source='manual'` marks hand-made
+- `items.meta_status`: `pending`, `matched`, `not_found`, `ignored`. The bulk fetch also retries `not_found` items
+  whose `meta_tried_at` is empty or older than `BulkFetcher.RETRY_AFTER_DAYS` (30); "Retry ... now" retries them all. `match_source='manual'` marks hand-made
   matches; the re-check of doubtful matches never touches those.
 - `items.source`: `HDD` / `Series` (spreadsheet sheets), `scan` (folder scan) or app-added. `importer.py --replace`
   deletes and re-inserts only that sheet's rows, keeping IMDb matches by (norm title, year).
@@ -194,6 +195,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`catalogue_tag`: language, NoSub, edition). Lists only names that differ; spelling fixes (`likely`) start
   ticked. Folders recording several items are skipped. Renaming updates `scan_path` / `scan_name` (and paths
   recorded inside the folder); undo restores files and records. Same pulsing red frame as the Renamer.
+- Extra tools → IMDb titles (`#/tools/imdbtitles?drive=<label>`, `/api/tools/imdbtitles`, `/apply`, `/undo`;
+  `renamer.title_plan` / `title_apply` / `title_undo`): automatic matching keeps the catalogued title and year; this
+  page lists one drive's matched entries (one per catalogued title: seasons and same-drive copies together; IMDb
+  episodes skipped) whose title or year differs from IMDb's and sets IMDb's on the ticked ones. Series keep their
+  years. Ticked at first (`likely`): confirmed (`match_source='manual'`) or a close spelling with a year at most one
+  off and no `doubt_reasons`. Optionally the same title (IMDb id, title, year) on other drives too. Catalogue only,
+  no files, no `local_only`; undo tokens in memory like the Renamer's.
 - Extra tools → Subtitle check (`#/tools/subtitles`, `/api/tools/subtitles/check`, `local_only`, read-only): runs
   `scanner.scan` on a folder and, per title, reads the subtitle tracks of MKV files (a small EBML reader: SeekHead
   -> Tracks; a missing Language means `eng`, as the Matroska spec says) and MP4/MOV files (moov -> trak -> mdhd/hdlr;

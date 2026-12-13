@@ -1029,6 +1029,37 @@ def foldernames_undo():
             abort(400, str(e))
 
 
+@app.get("/api/tools/imdbtitles")
+def imdbtitles_plan():
+    """Matched titles on a drive whose catalogued title or year differs from IMDb's. Only the catalogue changes,
+    so the drive need not be connected."""
+    drive = request.args.get("drive", "")
+    with db.connect() as conn:
+        try:
+            return jsonify(renamer.title_plan(conn, drive))
+        except ValueError as e:
+            abort(400, str(e))
+
+
+@app.post("/api/tools/imdbtitles/apply")
+def imdbtitles_apply():
+    """{drive, changes: [{ids, title?, year?}], copies}: give these catalogue entries IMDb's title and/or year."""
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        n, token = renamer.title_apply(conn, data.get("drive", ""), data.get("changes") or [], bool(data.get("copies")))
+    return jsonify({"changed": n, "undo": token})
+
+
+@app.post("/api/tools/imdbtitles/undo")
+def imdbtitles_undo():
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        try:
+            return jsonify({"restored": renamer.title_undo(conn, data.get("token"))})
+        except ValueError as e:
+            abort(400, str(e))
+
+
 @app.post("/api/tools/subtitles/check")
 def subtitles_check():
     """Which titles in a folder have English subtitles, inside the video (MKV / MP4) or as a file next to it.

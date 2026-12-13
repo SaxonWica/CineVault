@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS items (
     scan_name   TEXT,  -- the folder or file name as found on disk
     scan_file   TEXT,  -- its main video file
     scanned_at  TEXT,
+    meta_tried_at TEXT,  -- when automatic matching last tried it (not_found titles are tried again after a while)
     created_at  TEXT DEFAULT (datetime('now')),
     updated_at  TEXT DEFAULT (datetime('now'))
 );
@@ -151,7 +152,7 @@ def init_db():
         for col, ddl in (("tmdb_collection_id", "INTEGER"), ("tmdb_collection", "TEXT"), ("tmdb_checked_at", "TEXT")):
             if col not in have_t:
                 conn.execute(f"ALTER TABLE titles ADD COLUMN {col} {ddl}")
-        for col in ("scan_path", "scan_name", "scan_file", "scanned_at"):
+        for col in ("scan_path", "scan_name", "scan_file", "scanned_at", "meta_tried_at"):
             if col not in have:
                 conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
         # The edition is just "TrueHD", with or without Atmos.

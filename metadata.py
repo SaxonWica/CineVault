@@ -726,7 +726,8 @@ def fetch_for_item(conn, item_id):
     data = find_match(api_key(conn), item["title"], item["year"], item["kind"], tmdb=tmdb_key(conn),
                       season=item["season"])
     if not data:
-        conn.execute("UPDATE items SET meta_status = 'not_found' WHERE id = ?", (item_id,))
+        conn.execute("UPDATE items SET meta_status = 'not_found', meta_tried_at = datetime('now') WHERE id = ?",
+                     (item_id,))
         return None
     imdb_id = save_title(conn, data)
     link_item(conn, item_id, imdb_id)
@@ -745,6 +746,9 @@ class BulkFetcher:
     """Background job that matches pending items, one title group at a time."""
 
     AUTO_KINDS = ("movie", "series", "anime", "short", "documentary")
+    # Titles without a match are tried again on a normal fetch once this many days have passed (matching
+    # improves, and OMDb / TMDB add titles), or at once with retry_not_found.
+    RETRY_AFTER_DAYS = 30
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -821,13 +825,13 @@ class BulkFetcher:
                 tkey = tmdb_key(conn)
                 if not key:
                     raise OmdbError("No OMDb API key set. Add one in Settings.")
-                statuses = ("pending", "not_found") if retry_not_found else ("pending",)
                 sql = (
-                    f"SELECT MIN(id) AS id, title, year, kind, MAX(season) AS season FROM items "
-                    f"WHERE meta_status IN ({','.join('?' * len(statuses))}) "
+                    "SELECT MIN(id) AS id, title, year, kind, MAX(season) AS season FROM items "
+                    "WHERE (meta_status = 'pending' OR (meta_status = 'not_found' AND (? OR meta_tried_at IS NULL "
+                    "  OR meta_tried_at < datetime('now', ?)))) "
                     f"AND kind IN ({','.join('?' * len(self.AUTO_KINDS))})"
                 )
-                params = list(statuses) + list(self.AUTO_KINDS)
+                params = [1 if retry_not_found else 0, f"-{self.RETRY_AFTER_DAYS} days"] + list(self.AUTO_KINDS)
                 if drive:
                     sql += " AND drive = ?"
                     params.append(drive)
@@ -852,7 +856,7 @@ class BulkFetcher:
                             self.state["matched"] += 1
                     else:
                         conn.execute(
-                            "UPDATE items SET meta_status = 'not_found' "
+                            "UPDATE items SET meta_status = 'not_found', meta_tried_at = datetime('now') "
                             "WHERE imdb_id IS NULL AND meta_status IN ('pending','not_found') "
                             "AND norm(title) = ? AND year IS ?",
                             (db.norm(g["title"]), g["year"]),

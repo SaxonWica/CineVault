@@ -1105,6 +1105,8 @@ const TOOLS = [
     text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
   { id: "foldernames", name: "IMDb folder names", icon: "🏷",
     text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
+  { id: "imdbtitles", name: "IMDb titles", icon: "🎞",
+    text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
     text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
 ];
@@ -1264,10 +1266,137 @@ async function renderFolderNames(params) {
   draw();
 }
 
+/* IMDb titles: give a drive's catalogue entries IMDb's title and year (the catalogue only; files are not touched). */
+async function renderImdbTitles(params) {
+  const drives = (state.drives || []).filter(d => d.media !== "disc").map(d => d.label);
+  const drive = params.get("drive") || "";
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>IMDb titles</h1>
+      <div class="sub">Lists the matched titles on one drive whose catalogued title or year differs from IMDb's, and gives them IMDb's.
+        Only the catalogue changes: folders and files keep their names (use IMDb folder names for those). Confirmed matches and spelling
+        fixes are ticked for you; a really different title or a doubtful match is not. Series keep their own years. You can undo it afterwards.</div></div>
+      <div class="inline"><select id="itDrive"><option value="">Choose a drive…</option>
+        ${drives.map(l => `<option value="${esc(l)}" ${l === drive ? "selected" : ""}>${esc(l)}</option>`).join("")}
+      </select></div></div>
+    <div id="itBody">${drive ? `<div class="loading">Comparing ${esc(drive)} with IMDb…</div>` : ""}</div>`;
+  $("#itDrive").onchange = e => go("tools/imdbtitles", new URLSearchParams(e.target.value ? { drive: e.target.value } : {}));
+  if (!drive) return;
+  let plan;
+  try { plan = await api(`/api/tools/imdbtitles?drive=${encodeURIComponent(drive)}`); }
+  catch (e) { $("#itBody").innerHTML = `<div class="empty"><h2>Could not compare</h2><p>${esc(e.message)}</p></div>`; return; }
+  const list = plan.entries, body = $("#itBody");
+  if (!list.length) {
+    body.innerHTML = `<div class="empty"><h2>Every title already matches IMDb</h2><p>${plan.checked} matched titles checked on ${esc(drive)}.</p></div>`;
+    return;
+  }
+  const ticked = new Set(list.filter(d => d.likely).map(d => d.id));
+  list.forEach(d => { d.useTitle = !!d.imdb_title; d.useYear = !!d.imdb_year; });
+  let filter = "", onlyOdd = false;
+  const elsewhere = list.reduce((n, d) => n + d.copies_elsewhere, 0);
+  body.innerHTML = `
+    <div class="toolbar rv-tools">
+      <span class="faint">${list.length} of ${plan.checked} matched titles on ${esc(drive)} differ from IMDb</span>
+      <span class="spacer" style="flex:1"></span>
+      <input type="text" id="itFilter" placeholder="Filter by title" style="width:200px">
+      <button class="btn small" data-it="all">Tick all</button>
+      <button class="btn small" data-it="none">Untick all</button>
+      <button class="btn small" data-it="likely">Tick the likely ones</button>
+      <label class="inline"><input type="checkbox" id="itOdd"> Only unticked-at-first</label>
+    </div>
+    <div class="rv-grid" id="itGrid"></div>
+    <div class="bulkbar scan-foot"><b id="itCount"></b><span class="spacer" style="flex:1"></span>
+      ${elsewhere ? `<label class="inline" title="Copies with the same catalogued title and IMDb match on other drives"><input type="checkbox" id="itCopies"> Also change copies on other drives</label>` : ""}
+      <button class="btn primary" id="itGo"></button></div>`;
+  const grid = $("#itGrid");
+  const shown = () => list.filter(d => (!onlyOdd || !d.likely) &&
+    (!filter || db_norm(`${d.title} ${d.imdb_title || ""}`).includes(db_norm(filter))));
+  const todo = () => list.filter(d => ticked.has(d.id) && (d.useTitle || d.useYear));
+  const count = () => {
+    const n = todo().length;
+    $("#itCount").textContent = `${n} of ${list.length} ticked`;
+    $("#itGo").textContent = `Use IMDb's for ${n} ${n === 1 ? "title" : "titles"}…`;
+    $("#itGo").disabled = !n;
+  };
+  const line = (d, key, label, mine, theirs) => `
+    <label class="name-fix it-fix"><input type="checkbox" data-part="${key}" ${d[key] ? "checked" : ""}>
+      <span class="nf-label">${label}</span><span class="nf-old">${esc(mine ?? "—")}</span>
+      <span class="nf-arrow">→</span><span class="nf-new">${esc(theirs)}</span></label>`;
+  const draw = () => {
+    grid.innerHTML = shown().map(d => `
+      <div class="rv-card ${ticked.has(d.id) ? "on" : ""} ${d.likely ? "" : "odd"}" data-id="${d.id}">
+        <label class="rv-tick"><input type="checkbox" ${ticked.has(d.id) ? "checked" : ""}></label>
+        <div class="rv-poster" data-open>${posterHtml({ ...d, quality: null, drive: null }, { tags: false })}</div>
+        <div class="rv-text">
+          <div class="rv-imdb"><a href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">IMDb ${esc(d.imdb_id)}</a>
+            <span class="muted">${esc(d.imdb_year_text || "")}</span>${d.manual ? ` <span class="chip ok">confirmed</span>` : ""}</div>
+          ${d.imdb_title ? line(d, "useTitle", "Title", d.title, d.imdb_title) : `<div class="faint" style="margin:4px 0">${esc(d.title)}</div>`}
+          ${d.imdb_year ? line(d, "useYear", "Year", d.year, d.imdb_year) : ""}
+          ${d.seasons ? `<div class="faint">${d.seasons} season${d.seasons === 1 ? "" : "s"} on this drive</div>` : ""}
+          ${d.copies_elsewhere ? `<div class="faint">${d.copies_elsewhere} cop${d.copies_elsewhere === 1 ? "y" : "ies"} on other drives</div>` : ""}
+          ${d.doubt.length ? `<div class="danger-text" style="font-size:12px;margin-top:4px">Doubtful match: ${esc(d.doubt.join(", "))}</div>` : ""}
+          <button class="btn small ghost" data-open style="margin-top:8px">Open · Wrong movie?</button>
+        </div>
+      </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`;
+    count();
+  };
+  grid.addEventListener("change", e => {
+    const card = e.target.closest(".rv-card");
+    if (!card) return;
+    const d = list.find(x => x.id === Number(card.dataset.id));
+    if (e.target.matches(".rv-tick input")) { if (e.target.checked) ticked.add(d.id); else ticked.delete(d.id); }
+    else if (e.target.dataset.part) { d[e.target.dataset.part] = e.target.checked; if (e.target.checked) ticked.add(d.id); }
+    draw();
+  });
+  grid.addEventListener("click", e => {
+    const card = e.target.closest(".rv-card");
+    if (card && e.target.closest("[data-open]")) openItem(Number(card.dataset.id));
+  });
+  $("#itFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $("#itOdd").onchange = e => { onlyOdd = e.target.checked; draw(); };
+  $$("[data-it]", body).forEach(b => b.onclick = () => {
+    for (const d of shown()) {
+      if (b.dataset.it === "all" || (b.dataset.it === "likely" && d.likely)) ticked.add(d.id); else ticked.delete(d.id);
+    }
+    draw();
+  });
+  $("#itGo").onclick = () => {
+    const items = todo(), copies = !!$("#itCopies")?.checked;
+    const m = modal(`<div class="modal-body">
+        <h2>Use IMDb's title or year for ${items.length} ${items.length === 1 ? "title" : "titles"} on ${esc(drive)}?</h2>
+        <p class="faint">Only the catalogue changes; folders and files keep their names.${copies ? " Copies on other drives change too." : ""} You can undo it afterwards.</p>
+        <div class="ren-confirm"><table>${items.map(d => `<tr><td>${esc(d.title)}${d.year ? ` (${d.year})` : ""}</td><td class="faint">→</td>
+          <td><b>${esc(d.useTitle && d.imdb_title ? d.imdb_title : d.title)}${(d.useYear && d.imdb_year) || d.year ? ` (${d.useYear && d.imdb_year ? d.imdb_year : d.year})` : ""}</b></td></tr>`).join("")}</table></div>
+      </div>
+      <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Update</button></div>`);
+    m.on("cancel", m.close);
+    m.on("go", async b => {
+      b.disabled = true; b.textContent = "Updating…";
+      try {
+        const changes = items.map(d => ({ ids: d.ids, ...(d.useTitle && d.imdb_title ? { title: d.imdb_title } : {}), ...(d.useYear && d.imdb_year ? { year: d.imdb_year } : {}) }));
+        const res = await api("/api/tools/imdbtitles/apply", { method: "POST", body: { drive, changes, copies } });
+        m.close();
+        const done = modal(`<div class="modal-body"><h2>Updated ${res.changed} catalogue ${res.changed === 1 ? "entry" : "entries"}</h2>
+            <p class="faint">Rescans still pair these titles with their folders: by the recorded folder first, then by title or IMDb title.</p></div>
+          <div class="modal-foot">${res.undo ? `<button class="btn ghost" data-act="undo">Undo</button>` : ""}<button class="btn primary" data-act="done">Done</button></div>`,
+          { onClose: () => { refreshAfterChange(); renderImdbTitles(params); } });
+        done.on("done", done.close);
+        done.on("undo", async u => {
+          u.disabled = true;
+          try { const r = await api("/api/tools/imdbtitles/undo", { method: "POST", body: { token: res.undo } }); toast(`Restored ${r.restored} entries`, "ok"); done.close(); }
+          catch (err) { toast(err.message, "err"); u.disabled = false; }
+        });
+      } catch (err) { toast(err.message, "err"); b.disabled = false; b.textContent = "Update"; }
+    });
+  };
+  draw();
+}
+
 async function renderTools(parts, params) {
   if (parts[1] === "renamer") return renderRenamer(params);
   if (parts[1] === "subtitles") return renderSubtitleCheck(params);
   if (parts[1] === "foldernames") return renderFolderNames(params);
+  if (parts[1] === "imdbtitles") return renderImdbTitles(params);
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
@@ -2577,7 +2706,7 @@ async function renderSettings() {
       </div>
       <div class="inline">
         <select id="bulkDriveSel"><option value="">All drives</option>${state.drives.map(d => `<option>${esc(d.label)}</option>`).join("")}</select>
-        <label class="inline muted"><input type="checkbox" id="retryNF"> Retry titles with no match</label>
+        <label class="inline muted" title="Titles with no match are tried again by every fetch once a month has passed since the last try. Tick this to try them all now."><input type="checkbox" id="retryNF"> Retry titles with no match now</label>
         <button class="btn primary" id="bulkStart">Start fetching</button>
         <button class="btn" id="bulkStop">Stop</button>
       </div>
