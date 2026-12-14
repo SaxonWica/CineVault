@@ -265,6 +265,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (some episodes), `other`, `none`, `unknown` (disc images, unreadable files, untagged image subtitles), `no_video`
   (e.g. still in RAR files). AVI and other formats without readable tracks count as having none.
 
+- Play in VLC (title window, under the poster, shown when the item has a `scan_path` and its drive is connected;
+  `POST /api/items/<id>/vlc`): for a browser on the server itself (`request_from_this_computer`) it starts VLC there
+  (`find_vlc`: `vlc_path` setting, VideoLAN registry key, Program Files, PATH) with the film's parts or the season's
+  episodes (`main_videos`: `item_videos` marks trailers/extras `extra`); elsewhere it answers `{playlist}` and the
+  browser downloads `/api/m/playlist/<id>.m3u?download=1` (streams from CineVault; needs `--allow-remote`).
 - Find subtitles (title window, `/api/items/<id>/subtitles/search?lang=&video=` and `/download`, `local_only`;
   `subsearch.py`): searches OpenSubtitles.com's official API by IMDb id (series: `parent_imdb_id` + season + episode
   from the file name; no match: by title) and OpenSubtitles' file hash (`moviehash_match` = "Fits this file", listed

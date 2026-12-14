@@ -328,6 +328,11 @@ input[type=date] { background: var(--panel); border: 1px solid var(--line); bord
 
 /* ---------- posters ---------- */
 .poster-edit { position: relative; width: 210px; flex: none; cursor: pointer; }
+.poster-col { display: flex; flex-direction: column; gap: 10px; flex: none; width: 210px; position: relative; }
+.poster-col .poster-edit { width: 100%; }
+.vlc-btn { justify-content: center; width: 100%; background: rgba(255, 136, 0, .12); border-color: rgba(255, 136, 0, .45); color: #ffb35c; }
+.vlc-btn:hover { background: rgba(255, 136, 0, .22); }
+.vlc-btn svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 .poster-edit .poster { width: 100%; }
 .poster-edit span {
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: rgba(0,0,0,.8);
@@ -340,7 +345,7 @@ input[type=date] { background: var(--panel); border: 1px solid var(--line); bord
 .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; color: var(--faint); }
 .drop.over { border-color: var(--accent); color: var(--accent); }
 input[type=file] { color: var(--muted); }
-@media (max-width: 860px) { .poster-edit { width: 150px; } .poster-pick { flex-direction: column; } }
+@media (max-width: 860px) { .poster-edit, .poster-col { width: 150px; } .poster-pick { flex-direction: column; } }
 
 /* back link above drive detail */
 .back-link { display:inline-flex; align-items:center; gap:6px; margin-bottom:14px; padding:6px 12px 6px 8px;

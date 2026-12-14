@@ -3402,7 +3402,11 @@ function renderItem(m, it) {
   m.set(`
     <div class="detail-hero">
       ${poster ? `<div class="bg" style="background-image:url('${esc(poster)}')"></div>` : ""}
-      <div class="poster-edit" data-act="poster" title="Change poster">${posterHtml(card, { tags: false, lazy: false })}<span>Change poster</span></div>
+      <div class="poster-col">
+        <div class="poster-edit" data-act="poster" title="Change poster">${posterHtml(card, { tags: false, lazy: false })}<span>Change poster</span></div>
+        ${it.scan_path && it.drive && (state.mounted || {})[it.drive] ? `<button class="btn vlc-btn" data-act="vlc" title="${it.can_open ? "Opens VLC on this computer" : "Downloads a playlist that VLC opens; the video streams from CineVault"}">
+          <svg viewBox="0 0 24 24"><path d="M12 2l3 7.5H9zM8 12h8l1.5 4.5h-11zM4 18h16l1 3H3z"/></svg>Play in VLC</button>` : ""}
+      </div>
       <div class="info">
         <h1>${esc(meta?.title || it.title)}</h1>
         ${meta && db_norm(meta.title) !== db_norm(it.title) ? `<div class="aka">Catalogued as “${esc(it.title)}”</div>` : ""}
@@ -3460,6 +3464,18 @@ function renderItem(m, it) {
   m.on("ignore", b => busy(b, async () => renderItem(m, await api(`/api/items/${it.id}/meta_status`, { method: "POST", body: { status: "ignored" } }))));
   m.on("match", () => openMatch(it, fresh => renderItem(m, fresh)));
   m.on("find-subs", () => openSubtitleSearch(it, fresh => renderItem(m, fresh)));
+  m.on("vlc", b => busy(b, async () => {
+    try {
+      const r = await api(`/api/items/${it.id}/vlc`, { method: "POST" });
+      if (r.playlist) {
+        // another computer: save the playlist (videos stream from CineVault); VLC opens .m3u files
+        const a = document.createElement("a");
+        a.href = r.playlist; a.download = "";
+        document.body.appendChild(a); a.click(); a.remove();
+        toast("Playlist downloaded: open it to play in VLC", "ok");
+      } else toast(r.played > 1 ? `VLC is playing ${r.played} videos` : "Playing in VLC", "ok");
+    } catch (e) { toast(e.message, "err"); }
+  }));
   m.on("open-folder", b => busy(b, async () => {
     try {
       const r = await api(`/api/items/${it.id}/open`, { method: "POST" });

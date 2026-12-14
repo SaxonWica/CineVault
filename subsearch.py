@@ -150,7 +150,9 @@ def item_videos(item, path):
         if o["episode"] is not None:
             return False
         return bool(EXTRA_RX.search(o["file"])) or bool(big) and (o["size"] or 0) < big * 0.2
-    out.sort(key=lambda o: (extra(o), o["file"].lower()))
+    for o in out:
+        o["extra"] = extra(o)
+    out.sort(key=lambda o: (o["extra"], o["file"].lower()))
     return out
 
 

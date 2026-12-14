@@ -821,6 +821,68 @@ def open_item_folder(item_id):
     return jsonify(loc)
 
 
+def find_vlc():
+    """vlc.exe on this computer: the vlc_path setting, VideoLAN's registry entry, Program Files, then PATH."""
+    import shutil
+    with db.connect() as conn:
+        r = conn.execute("SELECT value FROM settings WHERE key = 'vlc_path'").fetchone()
+    cands = [r["value"]] if r and r["value"] else []
+    if os.name == "nt":
+        try:
+            import winreg
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\VideoLAN\VLC", 0,
+                                        winreg.KEY_READ | view) as k:
+                        cands.append(os.path.join(winreg.QueryValueEx(k, "InstallDir")[0], "vlc.exe"))
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+        for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+            if os.environ.get(env):
+                cands.append(os.path.join(os.environ[env], "VideoLAN", "VLC", "vlc.exe"))
+    cands.append(shutil.which("vlc") or "")
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def main_videos(item, path):
+    """The videos to play for an item: a film's parts or a season's episodes, without trailers and extras."""
+    videos = subsearch.item_videos(item, path)
+    main = [v for v in videos if not v["extra"]] or videos
+    if any(v["episode"] is not None for v in main) and len(main) > 1:
+        main = [v for v in main if v["episode"] is not None]
+    return videos, main
+
+
+@app.post("/api/items/<int:item_id>/vlc")
+def play_in_vlc(item_id):
+    """Play the title in VLC on the computer running CineVault (a film's parts or a season's episodes in order;
+    VLC picks up subtitle files next to the videos). Other computers get {playlist: url} to open instead."""
+    if not request_from_this_computer():
+        return jsonify({"playlist": f"/api/m/playlist/{item_id}.m3u?download=1"})
+    with db.connect() as conn:
+        item = load_item(conn, item_id)
+        loc = item_location(conn, item_id)
+    if not loc.get("exists"):
+        abort(404, loc.get("error") or "The title's folder was not found: is the drive connected?")
+    _, main = main_videos(item, loc["path"])
+    if not main:
+        abort(404, "No video files in the title's folder")
+    vlc = find_vlc()
+    if not vlc:
+        abort(404, "VLC is not installed on this computer (videolan.org). If it is installed somewhere unusual, "
+                   "set its path in the vlc_path setting.")
+    files = [subsearch.video_path(loc["path"], v["file"]) for v in main]
+    import subprocess
+    try:
+        subprocess.Popen([vlc, "--one-instance", "--no-playlist-enqueue", *files], close_fds=True,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    except OSError as e:
+        abort(500, f"Could not start VLC: {e}")
+    return jsonify({"played": len(files), "files": [os.path.basename(f) for f in files]})
+
+
 # ---------------------------------------------------------------- subtitle download (OpenSubtitles.com)
 
 
@@ -2229,11 +2291,11 @@ def mobile_playlist(item_id):
     if not re.fullmatch(r"https?://[\w.\-:\[\]]+", base):
         abort(400, "Bad base address")
     item, path = _m_item(item_id)
-    videos = subsearch.item_videos(item, path)
+    videos, main = main_videos(item, path)
     lines = ["#EXTM3U"]
     for n, v in enumerate(videos):
-        if v["episode"] is None and len(videos) > 1 and any(x["episode"] is not None for x in videos):
-            continue                                   # extras of a season
+        if v not in main:
+            continue                                   # trailers, extras
         full = subsearch.video_path(path, v["file"])
         name = os.path.basename(full)
         label = f"{item['title']} S{int(v['season'] or item.get('season') or 0):02d}E{v['episode']:02d}" \
@@ -2243,7 +2305,15 @@ def mobile_playlist(item_id):
         if subs:
             lines.append(f"#EXTVLCOPT:input-slave={base}/api/m/subfile/{item_id}/{n}/{quote(subs[0]['file'])}")
         lines.append(f"{base}/api/m/stream/{item_id}/{n}/{quote(name)}")
-    return _cors(Response("\n".join(lines) + "\n", mimetype="audio/x-mpegurl"))
+    resp = _cors(Response("\n".join(lines) + "\n", mimetype="audio/x-mpegurl"))
+    if request.args.get("download"):
+        # the library's "Play in VLC" on another computer: a file the browser saves and VLC opens
+        title = re.sub(r'[\\/:*?"<>|]+', " ", item["title"] or "video").strip()
+        if item.get("season"):
+            title += f" S{item['season']}"
+        resp.headers["Content-Disposition"] = f'attachment; filename="{quote(title)}.m3u"; ' \
+                                              f"filename*=UTF-8''{quote(title)}.m3u"
+    return resp
 
 
 @app.get("/api/m/config")
