@@ -1,6 +1,7 @@
 /* CineVault mobile: the titles on drives connected now; play them in the phone, in VLC, or on a Chromecast
    (Android) / with AirPlay (iPhone: Safari plays MP4/MOV only, VLC for iOS opens the rest, no Chromecast).
-   Hash routes: #/ (list), #/t/<key>[/<item id>] (title), #/play/<item id>/<video n>. */
+   Downloads into the app (#/downloads) play with no connection.
+   Hash routes: #/ (list), #/t/<key>[/<item id>] (title), #/play/<item id>/<video n>, #/downloads. */
 "use strict";
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -18,6 +19,9 @@ const ICON = {
   stop: `<svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>`,
   rew: `<svg viewBox="0 0 24 24"><path d="M11 6v12l-8.5-6zm9 0v12l-8.5-6z"/></svg>`,
   fwd: `<svg viewBox="0 0 24 24"><path d="M13 6v12l8.5-6zM4 6v12l8.5-6z"/></svg>`,
+  dl: `<svg viewBox="0 0 24 24"><path d="M11 3h2v10.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4 3.6 3.6zM4 19h16v2H4z"/></svg>`,
+  check: `<svg viewBox="0 0 24 24"><path d="M9 16.2l-4.2-4.2-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>`,
+  dlTop: `<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>`,
 };
 
 // iPhone / iPad (iPadOS says "Macintosh" but has a touch screen)
@@ -126,6 +130,7 @@ async function renderList() {
         <div class="row">
           <div class="brand"><img src="/m/icon-192.png" alt=""><span>Cine<b>Vault</b></span></div>
           <button class="icon-btn" id="install" hidden title="Install">⤓</button>
+          <a class="icon-btn" id="dlBtn" href="#/downloads" aria-label="Downloads">${ICON.dlTop}</a>
           <button class="icon-btn" id="reload" aria-label="Refresh">${ICON.refresh}</button>
           <button class="icon-btn" id="settings" aria-label="Settings">${ICON.gear}</button>
         </div>
@@ -161,6 +166,7 @@ async function renderList() {
     $("#reload").onclick = async () => { S.titles = null; $("#summary").textContent = "Looking for connected drives…"; await refreshList(true); };
     $("#settings").onclick = openSettings;
     showInstall();
+    dlChanged();
   }
   await refreshList(false);
 }
@@ -168,7 +174,8 @@ async function renderList() {
 async function refreshList(force) {
   try { await loadTitles(force); } catch (e) {
     $("#summary").textContent = "";
-    $("#grid").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    const n = DL.list.filter(x => x.status === "done").length;
+    $("#grid").innerHTML = `<div class="empty">Cannot reach CineVault: ${esc(e.message)}${n ? `<br><br><a class="btn primary" href="#/downloads">${ICON.dl}${n} downloaded video${n > 1 ? "s" : ""}</a>` : ""}</div>`;
     return;
   }
   drawGrid();
@@ -238,6 +245,7 @@ function videoHtml(t, d, v) {
       <button class="btn ${phone === "yes" ? "primary" : "dim"}" data-act="play">${ICON.play}Play</button>
       <button class="btn ${phone === "yes" ? "" : "primary"}" data-act="vlc">${ICON.vlc}VLC</button>
       ${S.castReady ? `<button class="btn ${cast === "yes" ? "" : "dim"}" data-act="cast">${ICON.cast}Cast</button>` : ""}
+      <span class="dlslot">${dlButtonHtml(d, v)}</span>
       ${subs}
       ${why.length ? `<div class="why">${why.map(esc).join(". ")}. VLC plays it.</div>` : ""}
     </div>${seenBar(d.id, v.n)}</div>`;
@@ -253,14 +261,20 @@ function drawDetail(t, d) {
       ${isSeason && main.length > 1 ? ` · <a href="#" id="seasonVlc">whole season in VLC</a>` : ""}</div>
     ${main.map(v => videoHtml(t, d, v)).join("") || `<p class="facts">No video files found in this folder.</p>`}
     ${extras.length ? `<details class="extras"><summary>${extras.length} extra${extras.length > 1 ? "s" : ""}</summary>${extras.map(v => videoHtml(t, d, v)).join("")}</details>` : ""}`;
-  $$(".video [data-act]").forEach(b => b.onclick = () => {
+  S.shown = d;
+  $("#detail").onclick = e => {
+    const b = e.target.closest(".video [data-act]");
+    if (!b) return;
     const n = Number(b.closest(".video").dataset.n), v = d.videos[n];
     const sel = $(`[data-subs="${n}"]`), si = sel ? Number(sel.value) : -1;
     const sub = si >= 0 ? v.subs[si] : null;
     if (b.dataset.act === "play") play(t, d, v, sub);
     else if (b.dataset.act === "vlc") openVlc(t, d, v, sub);
     else if (b.dataset.act === "cast") castVideo(t, d, v, sub);
-  });
+    else if (b.dataset.act === "dl") startDownload(t, d, v);
+    else if (b.dataset.act === "dlgo") location.hash = "#/downloads";
+    else if (b.dataset.act === "dlplay") dlPlay(DL.get(dlKey(d.id, v.n)));
+  };
   const sv = $("#seasonVlc");
   if (sv) sv.onclick = e => { e.preventDefault(); openVlcPlaylist(t, d); };
 }
@@ -311,9 +325,11 @@ function renderPlayer(id, n) {
   video.addEventListener("error", () => {
     const box = document.createElement("div");
     box.className = "err";
-    box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the file (${esc(v.format)}).</p><button class="btn primary">${ICON.vlc}Open in VLC</button>`;
+    const local = p.local;
+    if (local && !navigator.canShare) { box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the downloaded file (${esc(v.format)}).</p>`; $(".player", app).appendChild(box); return; }
+    box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the ${local ? "downloaded " : ""}file (${esc(v.format)}).</p><button class="btn primary">${ICON.vlc}${local ? "Open in…" : "Open in VLC"}</button>`;
     $(".player", app).appendChild(box);
-    $("button", box).onclick = () => openVlc(t, d, v, sub);
+    $("button", box).onclick = () => local ? dlAction(local.key, "share") : openVlc(t, d, v, sub);
   });
   video.addEventListener("play", () => {
     if (screen.orientation && document.fullscreenElement == null) {
@@ -465,6 +481,294 @@ function drawCastBar() {
   $("#cbDur").textContent = clock(p.duration);
 }
 
+/* ------------------------------------------------------------------ downloads (kept inside the app) */
+
+// Videos are saved in the page's private storage (OPFS) by dl-worker.js, one at a time, and play from there
+// with no connection. The list lives in localStorage ("cv.downloads"). Needs the secure (https) address.
+const CAN_DL = window.isSecureContext && !!(navigator.storage && navigator.storage.getDirectory) && typeof Worker !== "undefined";
+const DL = {
+  list: store.get("downloads", []),
+  worker: null, active: null, speed: 0, lastAt: 0, lastDone: 0, wake: null,
+  save() { store.set("downloads", this.list.map(({ note, ...x }) => x)); },
+  get(key) { return this.list.find(x => x.key === key); },
+};
+const dlKey = (id, n) => `${id}-${n}`;
+async function dlDir() { return (await navigator.storage.getDirectory()).getDirectoryHandle("downloads", { create: true }); }
+async function dlFile(name) { return (await (await dlDir()).getFileHandle(name)).getFile(); }
+
+async function startDownload(t, d, v) {
+  if (!CAN_DL) { toast("Downloading into the app needs the secure address (https://…ts.net)", true); return; }
+  const key = dlKey(d.id, v.n);
+  if (DL.get(key)) { location.hash = "#/downloads"; return; }
+  try {
+    const est = await navigator.storage.estimate();
+    const free = (est.quota || 0) - (est.usage || 0);
+    if (v.size && free && free < v.size + 200e6) {
+      toast(`Not enough room: the video is ${fmtSize(v.size)}, this browser lets CineVault use ${fmtSize(Math.max(0, free))} more`, true);
+      return;
+    }
+    if (navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  } catch { /* no estimate: just try */ }
+  const ext = (/\.[a-z0-9]{2,4}$/i.exec(v.file || v.name || "") || [".mp4"])[0].toLowerCase();
+  const { stream: _s, subs, ...vv } = v;
+  const entry = {
+    key, item: d.id, n: v.n, tkey: t.key, kind: t.kind, title: t.title, year: t.year,
+    label: v.episode != null ? `S${d.season || "?"} E${String(v.episode).padStart(2, "0")}` : [d.quality, d.remark].filter(Boolean).join(" "),
+    name: v.name, file: `${key}${ext}`, url: v.stream, size: v.size || 0, done: 0, status: "queued",
+    v: vv, subs: (subs || []).map((s, i) => ({ lang: s.lang, label: s.label, forced: s.forced, file: `${key}.s${i}.vtt`, url: s.url })),
+    poster: t.poster ? `p-${d.id}.img` : null, posterUrl: t.poster || null, added: Date.now(),
+  };
+  DL.list.push(entry); DL.save();
+  toast(`Downloading ${t.title}${entry.label ? ` (${entry.label})` : ""}`);
+  dlPump();
+  dlChanged();
+}
+
+function dlPump() {
+  if (DL.active || !CAN_DL) return;
+  const next = DL.list.find(x => x.status === "queued");
+  if (!next) { dlWake(false); return; }
+  DL.active = next; next.status = "downloading"; next.error = null; DL.save();
+  DL.lastAt = Date.now(); DL.lastDone = next.done; DL.speed = 0;
+  if (!DL.worker) {
+    DL.worker = new Worker("/m/dl-worker.js");
+    DL.worker.onmessage = e => dlMessage(e.data);
+  }
+  dlWake(true);
+  DL.worker.postMessage({ cmd: "start", file: next.file, url: next.url, size: next.size,
+    extras: [...next.subs.map(s => ({ file: s.file, url: s.url })), ...(next.poster ? [{ file: next.poster, url: next.posterUrl }] : [])] });
+}
+
+function dlMessage(m) {
+  const x = DL.active;
+  if (!x) return;
+  if (m.total) x.size = m.total;
+  if (m.done != null) x.done = m.done;
+  x.note = m.note || null;
+  const now = Date.now();
+  if (now - DL.lastAt > 1500) {
+    const s = (x.done - DL.lastDone) / ((now - DL.lastAt) / 1000);
+    DL.speed = DL.speed ? DL.speed * 0.6 + s * 0.4 : s;
+    DL.lastAt = now; DL.lastDone = x.done;
+  }
+  if (m.type === "progress") { if (now - (DL.savedAt || 0) > 5000) { DL.savedAt = now; DL.save(); } dlChanged(x); return; }
+  if (m.type === "done") { x.status = "done"; x.doneAt = now; toast(`Downloaded: ${x.title}${x.label ? ` (${x.label})` : ""}`); }
+  else if (m.type === "stopped") { if (x.status === "downloading") x.status = "paused"; }
+  else if (m.type === "error") { x.status = "error"; x.error = m.message; }
+  DL.active = null; DL.save();
+  const after = DL.afterStop; DL.afterStop = null;
+  if (after) after();
+  dlChanged();
+  dlPump();
+}
+
+function dlStopActive() {
+  return new Promise(res => {
+    if (!DL.active) { res(); return; }
+    DL.afterStop = res;
+    DL.worker.postMessage({ cmd: "stop" });
+  });
+}
+async function dlPause(key) {
+  const x = DL.get(key);
+  if (!x) return;
+  if (DL.active === x) { x.status = "paused"; await dlStopActive(); }
+  else if (x.status === "queued") { x.status = "paused"; DL.save(); dlChanged(); }
+}
+function dlResume(key) {
+  const x = DL.get(key);
+  if (!x || x.status === "done" || x.status === "downloading") return;
+  x.status = "queued"; x.error = null; DL.save(); dlPump(); dlChanged();
+}
+async function dlDelete(key) {
+  const x = DL.get(key);
+  if (!x) return;
+  if (DL.active === x) { x.status = "deleting"; await dlStopActive(); }
+  DL.list = DL.list.filter(y => y !== x); DL.save();
+  try {
+    const dir = await dlDir();
+    const names = [x.file, ...x.subs.map(s => s.file)];
+    // the poster is shared by every downloaded video of that copy
+    if (x.poster && !DL.list.some(y => y.poster === x.poster)) names.push(x.poster);
+    for (const n of names) await dir.removeEntry(n).catch(() => {});
+  } catch { /* storage gone already */ }
+  localStorage.removeItem(`cv.pos.${x.item}.${x.n}`);
+  dlChanged();
+  dlPump();
+}
+
+// keep the screen on while downloading: phones stop a page's downloads when it goes to the background
+async function dlWake(on) {
+  try {
+    if (on && !DL.wake && navigator.wakeLock && document.visibilityState === "visible") {
+      DL.wake = await navigator.wakeLock.request("screen");
+      DL.wake.addEventListener("release", () => { DL.wake = null; });
+    } else if (!on && DL.wake) { await DL.wake.release(); DL.wake = null; }
+  } catch { DL.wake = null; }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && DL.active) dlWake(true); });
+
+const dlPct = x => x.size ? Math.min(100, x.done / x.size * 100) : 0;
+function dlStatusText(x) {
+  if (x.status === "done") return `${fmtSize(x.size)} · downloaded`;
+  const part = `${fmtSize(x.done) || "0 MB"} of ${fmtSize(x.size) || "?"}`;
+  if (x.status === "downloading") {
+    if (x.note) return `${part} · ${x.note}`;
+    const left = DL.speed > 0 && x.size ? (x.size - x.done) / DL.speed : 0;
+    return `${part}${DL.speed > 0 ? ` · ${fmtSize(DL.speed)}/s` : ""}${left ? ` · ${clock(left)} left` : ""}`;
+  }
+  if (x.status === "queued") return `${part} · waiting`;
+  if (x.status === "error") return `${part} · stopped: ${x.error}`;
+  return `${part} · paused`;
+}
+
+// the Download button on a video, and what it says once the video is in the list
+function dlButtonHtml(d, v) {
+  const x = DL.get(dlKey(d.id, v.n));
+  if (!CAN_DL && !x) return "";
+  if (!x) return `<button class="btn" data-act="dl">${ICON.dl}Download</button>`;
+  if (x.status === "done") return `<button class="btn ok" data-act="dlplay">${ICON.check}Downloaded</button>`;
+  return `<button class="btn" data-act="dlgo">${ICON.dl}${x.status === "downloading" ? `${Math.floor(dlPct(x))}%` : x.status === "error" ? "Stopped" : x.status === "paused" ? "Paused" : "Waiting"}</button>`;
+}
+
+let dlDrawTimer = null;
+function dlChanged(x) {
+  // repaint whatever shows downloads, at most a few times a second
+  if (dlDrawTimer) return;
+  dlDrawTimer = setTimeout(() => {
+    dlDrawTimer = null;
+    const n = DL.list.filter(y => y.status !== "done").length;
+    const b = $("#dlBtn");
+    if (b) { b.classList.toggle("busy", !!DL.active); b.dataset.n = n || ""; }
+    if (location.hash === "#/downloads") drawDownloads();
+    $$(".video[data-n]").forEach(el => {
+      const d = S.shown, v = d && d.videos[Number(el.dataset.n)];
+      const slot = $(".dlslot", el);
+      if (v && slot) slot.innerHTML = dlButtonHtml(d, v);
+    });
+  }, 250);
+}
+
+async function renderDownloads() {
+  document.title = "Downloads";
+  app.innerHTML = `
+    <div class="top"><div class="row">
+      <a class="icon-btn" href="#/" aria-label="Back">${ICON.back}</a>
+      <div class="brand" style="font-size:17px">Downloads</div></div></div>
+    <div class="summary" id="dlSum"></div>
+    <div id="dlList" class="dl-list"></div>`;
+  drawDownloads();
+  if (CAN_DL) {
+    try {
+      const est = await navigator.storage.estimate();
+      const persisted = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+      S.dlEst = { ...est, persisted };
+      drawDownloads();
+    } catch { /* fine */ }
+  }
+}
+
+function drawDownloads() {
+  const list = $("#dlList"), sum = $("#dlSum");
+  if (!list) return;
+  const done = DL.list.filter(x => x.status === "done");
+  const est = S.dlEst;
+  const used = DL.list.reduce((a, x) => a + (x.done || 0), 0);
+  sum.innerHTML = !CAN_DL
+    ? `Downloading into the app needs the secure address (https://…ts.net through Tailscale). This page was opened at ${esc(location.origin)}.`
+    : `${DL.list.length ? `${done.length} of ${DL.list.length} downloaded · ${fmtSize(used) || "0 MB"} used` : "Nothing downloaded yet"}`
+      + (est && est.quota ? ` · ${fmtSize(Math.max(0, est.quota - est.usage))} more allowed` : "")
+      + (DL.active ? `<br>Keep CineVault open while it downloads: the phone pauses downloads of a page in the background. They carry on when you come back.` : "")
+      + (IOS && !STANDALONE && DL.list.length ? `<br>Safari may clear downloads of a site not opened for 7 days; add CineVault to the Home Screen to keep them.` : "");
+  if (!DL.list.length) {
+    list.innerHTML = `<div class="empty">Tap <b>Download</b> on a film or episode to save it on this ${IOS ? "iPhone" : "phone"}. It then plays here without a connection.</div>`;
+    return;
+  }
+  // newest first, unfinished on top
+  const rows = [...DL.list].sort((a, b) => (a.status === "done") - (b.status === "done") || b.added - a.added);
+  list.innerHTML = rows.map(x => {
+    const [phone] = phoneVerdict(x.v);
+    const busy = x.status === "downloading" || x.status === "queued";
+    return `<div class="dl ${x.status}" data-key="${esc(x.key)}">
+      <img class="dlp" data-poster="${esc(x.poster || "")}" src="/noposter.jpeg" alt="">
+      <div class="dlb">
+        <div class="dlt">${esc(x.title)}${x.year ? ` <span>${esc(x.year)}</span>` : ""}</div>
+        <div class="dls">${esc([x.label, x.v.format].filter(Boolean).join(" · "))}</div>
+        <div class="dls st">${esc(dlStatusText(x))}</div>
+        ${x.status !== "done" ? `<div class="seen"><i style="width:${dlPct(x)}%"></i></div>` : seenBar(x.item, x.n)}
+        <div class="acts">
+          ${x.status === "done" ? `<button class="btn ${phone === "no" ? "dim" : "primary"}" data-a="play">${ICON.play}Play</button>
+            ${navigator.canShare ? `<button class="btn" data-a="share" title="Open in VLC or another app">${ICON.vlc}Open in…</button>` : ""}`
+            : busy ? `<button class="btn" data-a="pause">${ICON.pause}Pause</button>` : `<button class="btn primary" data-a="resume">${ICON.dl}Resume</button>`}
+          <button class="btn" data-a="del">Delete</button>
+        </div>
+        ${x.status === "done" && phone === "no" ? `<div class="why">This ${IOS ? "iPhone" : "phone"} ${esc(phoneVerdict(x.v)[1])}: use Open in… for VLC.</div>` : ""}
+      </div></div>`;
+  }).join("") + (done.length > 1 ? `<button class="btn" id="dlAll" style="margin:6px 12px 20px">Delete all downloads</button>` : "");
+  $$(".dl", list).forEach(el => {
+    const key = el.dataset.key;
+    $$("[data-a]", el).forEach(b => b.onclick = () => dlAction(key, b.dataset.a));
+  });
+  const all = $("#dlAll");
+  if (all) all.onclick = async () => {
+    if (!confirm(`Delete all ${DL.list.length} downloads (${fmtSize(used)}) from this ${IOS ? "iPhone" : "phone"}?`)) return;
+    for (const x of [...DL.list]) await dlDelete(x.key);
+  };
+  dlPosters(list);
+}
+
+async function dlPosters(list) {
+  for (const img of $$("img[data-poster]", list)) {
+    const name = img.dataset.poster;
+    if (!name) continue;
+    S.posterUrls = S.posterUrls || {};
+    try {
+      if (!S.posterUrls[name]) S.posterUrls[name] = URL.createObjectURL(await dlFile(name));
+      img.src = S.posterUrls[name];
+    } catch { /* not saved */ }
+  }
+}
+
+async function dlAction(key, a) {
+  const x = DL.get(key);
+  if (!x) return;
+  if (a === "pause") return dlPause(key);
+  if (a === "resume") return dlResume(key);
+  if (a === "del") {
+    if (!confirm(`Delete ${x.title}${x.label ? ` (${x.label})` : ""} from this ${IOS ? "iPhone" : "phone"}?${x.status === "done" ? "" : " The part downloaded so far is deleted too."}`)) return;
+    await dlDelete(key); toast("Deleted"); return;
+  }
+  if (a === "share") {
+    try {
+      const f = await dlFile(x.file);
+      const file = new File([f], x.name || x.file, { type: f.type || "video/*" });
+      if (!navigator.canShare({ files: [file] })) throw new Error("This phone cannot hand the file to another app");
+      await navigator.share({ files: [file], title: x.title });
+    } catch (e) { if (e.name !== "AbortError") toast(e.message, true); }
+    return;
+  }
+  if (a === "play") return dlPlay(x);
+}
+
+async function dlPlay(x) {
+  let file;
+  try { file = await dlFile(x.file); } catch { toast("The downloaded file is gone; delete it and download again", true); return; }
+  if (x.size && file.size < x.size) { toast("The download is not complete", true); return; }
+  S.blobs = S.blobs || [];
+  const src = URL.createObjectURL(file);
+  S.blobs.push(src);
+  // English subtitles first, as on the title page
+  const subs = x.subs.filter(s => s.file);
+  let sub = subs.find(s => s.lang === "en" && !s.forced) || null, subSrc = null;
+  if (sub) {
+    try { subSrc = URL.createObjectURL(await dlFile(sub.file)); S.blobs.push(subSrc); } catch { sub = null; }
+  }
+  const t = { title: x.title, key: x.tkey, kind: x.kind };
+  const d = { id: x.item, season: /^S(\d+)/.exec(x.label || "")?.[1] };
+  S.playing = { t, d, v: { ...x.v, n: x.n, stream: src }, sub: sub && { ...sub, url: subSrc }, local: x };
+  location.hash = `#/play/${x.item}/${x.n}`;
+}
+
 /* ------------------------------------------------------------------ settings and install */
 
 function openSettings() {
@@ -520,6 +824,8 @@ async function route() {
   const h = location.hash.slice(1) || "/";
   const parts = h.split("/").filter(Boolean).map(decodeURIComponent);
   if (parts[0] !== "play" && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (parts[0] !== "play" && S.blobs) { S.blobs.forEach(u => URL.revokeObjectURL(u)); S.blobs = null; }
+  if (parts[0] === "downloads") return renderDownloads();
   if (parts[0] === "t") return renderTitle(parts[1], parts[2]);
   if (parts[0] === "play") return renderPlayer(parts[1], parts[2]);
   return renderList();
@@ -531,5 +837,9 @@ window.addEventListener("scroll", () => { if (!location.hash.startsWith("#/t") &
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/m/sw.js", { scope: "/m/" }).catch(() => {});
   try { S.config = await api("/api/m/config"); } catch { S.config = null; }
   loadCastSdk();
+  // downloads interrupted by closing the page carry on when the server answers
+  DL.list.forEach(x => { if (x.status === "downloading") x.status = "queued"; });
+  DL.save();
+  if (S.config) dlPump();
   route();
 })();

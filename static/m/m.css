@@ -101,6 +101,27 @@ details.extras summary { color: var(--muted); font-size: 13px; margin: 6px 0; }
 .sheet label.opt { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; font-size: 14px; }
 .sheet input[type=text], .sheet select { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; }
 
+/* downloads */
+#dlBtn { position: relative; color: var(--text); }
+#dlBtn[data-n]:not([data-n=""])::after { content: attr(data-n); position: absolute; top: -5px; right: -5px; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; font-weight: 700; border-radius: 999px; min-width: 17px; height: 17px; display: grid; place-items: center; padding: 0 4px; }
+#dlBtn.busy svg { animation: dl-bob 1.2s ease-in-out infinite; }
+@keyframes dl-bob { 50% { transform: translateY(3px); } }
+.btn.ok { color: var(--ok); border-color: rgba(125, 220, 159, .45); }
+.dl-list { padding: 8px 12px; }
+.dl { display: flex; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+.dl .dlp { width: 62px; flex: none; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; background: var(--panel-2); align-self: flex-start; }
+.dl .dlb { flex: 1; min-width: 0; }
+.dl .dlt { font-weight: 600; font-size: 14.5px; }
+.dl .dlt span { color: var(--faint); font-weight: 400; }
+.dl .dls { color: var(--muted); font-size: 12.5px; margin-top: 2px; word-break: break-word; }
+.dl .dls.st { color: var(--faint); }
+.dl.error .dls.st { color: var(--warn); }
+.dl.done .dls.st { color: var(--ok); }
+.dl .acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.dl .seen { height: 4px; background: var(--line); border-radius: 2px; margin-top: 7px; overflow: hidden; }
+.dl .seen i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.dl .why { color: var(--faint); font-size: 11.5px; margin-top: 6px; }
+
 #toast { position: fixed; left: 50%; bottom: calc(var(--bottom) + 110px); transform: translateX(-50%); z-index: 80; }
 #toast div { background: #2b3140; color: var(--text); padding: 9px 14px; border-radius: 10px; margin-top: 6px; font-size: 13.5px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
 #toast div.err { background: #4a2025; }

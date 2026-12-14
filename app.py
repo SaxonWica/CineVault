@@ -667,7 +667,7 @@ def list_items():
                 f"{SERIES_WITH}, f AS (SELECT {LIST_COLS}, {gkey} AS gkey {base}), "
                 "g AS (SELECT *, ROW_NUMBER() OVER w AS rn, COUNT(*) OVER p AS group_count, "
                 "  SUM(size_bytes) OVER p AS group_bytes, MIN(drive) OVER p AS group_drive_min, "
-                "  MAX(drive) OVER p AS group_drive_max, MIN(NULLIF(CAST(season AS INTEGER), 0)) OVER p AS group_season_min, "
+                "  MAX(drive) OVER p AS group_drive_max, GROUP_CONCAT(drive, '|') OVER p AS group_drive_all, MIN(NULLIF(CAST(season AS INTEGER), 0)) OVER p AS group_season_min, "
                 "  MAX(CAST(season AS INTEGER)) OVER p AS group_season_max FROM f "
                 "  WINDOW p AS (PARTITION BY gkey), "
                 "  w AS (PARTITION BY gkey ORDER BY CAST(season AS INTEGER), CAST(episodes AS INTEGER), id)), "
@@ -690,6 +690,8 @@ def list_items():
             for d in found:
                 d.pop("rn")
                 key = d.pop("gkey")
+                # every drive the entry's copies or seasons are on (the library marks those playable now)
+                d["group_drives"] = sorted({x for x in (d.pop("group_drive_all") or "").split("|") if x})
                 if d["group_count"] > 1 and key.startswith("f:"):
                     d["film_copies"] = versions.get(key, [])
                 elif d["group_count"] > 1:

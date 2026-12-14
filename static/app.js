@@ -162,16 +162,27 @@ const filmCopiesText = it => {
 };
 const groupDrives = it => it.group_drive_min === it.group_drive_max ? (it.group_drive_min || "") : `${it.group_drive_min} – ${it.group_drive_max}`;
 
+// Library: a title whose drive (any copy's or season's) is connected now can be played; it gets a green frame.
+// Cards and rows carry their drives in data-on-drives so the 30 s mounted check updates them.
+const itemDrives = it => it.film_copies ? [...new Set(it.film_copies.map(c => c.drive).filter(Boolean))]
+  : it.group_drives && it.group_drives.length ? it.group_drives : it.drive ? [it.drive] : [];
+function availAttr(it) {
+  if (!state.libAvail) return "";
+  const ds = itemDrives(it);
+  const on = ds.filter(d => (state.mounted || {})[d]);
+  return ` data-on-drives="${esc(ds.join("|"))}"${on.length ? ` data-avail="${esc(on.join(", "))}"` : ""}`;
+}
+
 function cardHtml(it) {
   const r = [];
   if (it.imdb_rating != null) r.push(`<span class="rate imdb">${it.imdb_rating.toFixed(1)}</span>`);
   if (it.rt_rating != null) r.push(`<span class="rate rt">${it.rt_rating}%</span>`);
-  if (it.series_key) return `<div class="card series-group" data-series="${esc(it.series_key)}" title="${esc(it.title)}: ${it.group_count} entries">
+  if (it.series_key) return `<div class="card series-group" data-series="${esc(it.series_key)}"${availAttr(it)} title="${esc(it.title)}: ${it.group_count} entries">
     ${posterHtml(it)}
     <div class="t">${esc(it.title)}</div>
     <div class="y"><span>${esc(groupSeasons(it))}</span>${r.join("")}</div>
   </div>`;
-  return `<div class="card" data-id="${it.id}" title="${esc(it.title)}">
+  return `<div class="card" data-id="${it.id}"${availAttr(it)} title="${esc(it.title)}">
     ${posterHtml(it)}
     <div class="t">${esc(it.title)}</div>
     <div class="y"><span>${it.season || it.episodes ? esc(seasonText(it)) : esc(it.year ?? "—")}${it.film_copies ? ` · ${filmCopiesText(it)}` : ""}</span>${r.join("")}</div>
@@ -212,6 +223,11 @@ function markMounted(root = document) {
     el.classList.toggle("mounted", !!at);
     if (at) el.title = `Connected at ${at}`;
     else if (el.title.startsWith("Connected at")) el.title = "";
+  });
+  $$("[data-on-drives]", root).forEach(el => {
+    const on = el.dataset.onDrives.split("|").filter(d => d && state.mounted[d]);
+    if (on.length) el.dataset.avail = on.join(", ");
+    else el.removeAttribute("data-avail");
   });
 }
 setInterval(() => { if (!document.hidden) loadMounted(); }, 30000);
@@ -675,6 +691,8 @@ const SHEET_COLS = [
 
 async function renderLibrary(container = view, params = parseHash().params, opts = {}) {
   const fixed = opts.fixed || {};
+  // the green "connected" frame only where titles of many drives are mixed (not on a drive's own page)
+  state.libAvail = !fixed.drive && !new URLSearchParams(params).get("drive");
   const basePath = opts.basePath || "library";
   const facets = await loadFacets();
   const p = new URLSearchParams(params);
@@ -820,11 +838,11 @@ async function renderLibrary(container = view, params = parseHash().params, opts
     }
   };
   const rowHtml = it => {
-    if (it.series_key) return `<tr class="group-row" data-series="${esc(it.series_key)}"><td></td>
+    if (it.series_key) return `<tr class="group-row" data-series="${esc(it.series_key)}"${availAttr(it)}><td></td>
       ${SHEET_COLS.map(c => `<td class="${c.cls || ""}">${groupCell(c, it)}</td>`).join("")}</tr>`;
     items.set(it.id, it);
     const on = selected.has(it.id);
-    return `<tr data-id="${it.id}" class="${on ? "sel" : ""}">
+    return `<tr data-id="${it.id}" class="${on ? "sel" : ""}"${availAttr(it)}>
       <td><input type="checkbox" data-sel="${it.id}" ${on ? "checked" : ""}></td>
       ${SHEET_COLS.map(c => `<td ${c.edit ? `data-f="${c.f}" class="ed ${c.cls || ""}"` : `class="${c.cls || ""}"`}>${c.show(it)}</td>`).join("")}
     </tr>`;
@@ -3837,6 +3855,7 @@ async function route() {
   const name = parts[0] || "home";
   $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || ((name === "organize" || name === "duplicates") && a.dataset.route === "tools")));
   renderSideDrives();
+  state.libAvail = false;
   // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
   document.body.classList.toggle("sensitive", name === "tools" && ["renamer", "foldernames", "sync"].includes(parts[1]));
   try {

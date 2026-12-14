@@ -104,6 +104,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `group=titles`, which also makes every copy of a film (IMDb id, else norm title + year; any version, any
   drive) one card with `film_copies` (quality, remark, drive per copy); the table view keeps `group=series`
   and lists each copy.
+- Library (not a drive's own page): cards and table rows of titles with a copy or season on a connected drive get a
+  gentle green frame (`availAttr`: `data-on-drives` / `data-avail`, updated by `markMounted` every 30 s; grouped
+  entries carry `group_drives`, every drive of the group).
 - Search (`q`): words of 3+ letters match anywhere, shorter words and numbers only whole words; apostrophes
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
 - Category folders: a folder inside the scanned one that holds separate titles ("Series", "Movies", "1080p TrueHD",
@@ -296,6 +299,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   iPhone (`IOS` in m.js, iPadOS too): Safari's own Play only for MP4/M4V/MOV, VLC for iOS through
   `vlc-x-callback://x-callback-url/stream?url=&sub=` (App Store sheet when VLC does not open in 2 s), no Cast SDK
   (AirPlay from the native player, `x-webkit-airplay`), Settings explains it plus Add to Home Screen; Apple web-app meta tags.
+  Downloads (`#/downloads`, top-bar button; a Download button per video): `static/m/dl-worker.js` saves the
+  video, its SRT/VTT subtitles (as VTT) and the poster into the page's private storage (OPFS, sync access handle in a
+  worker; Android Chrome and iPhone Safari), one at a time, in 16 MB Range chunks written where the last one ended,
+  so Pause, a lost connection or a closed page resume; a file that changed size on the drive starts again. The list
+  is in localStorage `cv.downloads`; a downloaded video plays from a blob URL with no connection (same playback
+  positions), or goes to VLC through the share sheet (`navigator.share`). Needs the https address; a wake lock keeps
+  the screen on while downloading because phones pause background pages. The service worker skips Range requests.
   Settings → Phone app shows `https://<server hostname>.<tailnet>.ts.net/m/` (tailnet `halfbeak-clownfish`,
   `app.TAILNET`, overridable by the `tailnet` setting). The user no longer uses the Excel workbook: Settings has no
   import panel (`importer.py` still exists).
