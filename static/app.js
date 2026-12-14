@@ -3327,7 +3327,8 @@ function renderItem(m, it) {
   const spec = (k, v) => v ? `<div><div class="k">${k}</div><div class="v">${v}</div></div>` : "";
   const location = `
     <div class="location">
-      <div class="where"><div class="k">Stored on</div><div class="drive">${esc(it.drive || "—")}</div>
+      <div class="where ${it.drive && (state.mounted || {})[it.drive] ? "on" : ""}" ${it.drive && (state.mounted || {})[it.drive] ? `title="Connected at ${esc(state.mounted[it.drive])}"` : ""}><div class="k">Stored on</div><div class="drive">${esc(it.drive || "—")}</div>
+        ${it.drive && (state.mounted || {})[it.drive] ? `<div class="conn">Connected at ${esc(state.mounted[it.drive])}</div>` : ""}
         <div class="inline">
           ${it.drive ? `<a class="btn small ghost" href="#/drive/${encodeURIComponent(it.drive)}" data-act="close">Open drive</a>` : ""}
           <button class="btn small" data-act="move" title="Plan a move to another drive, or record one you have made">Move to another drive…</button>

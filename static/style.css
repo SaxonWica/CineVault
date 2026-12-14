@@ -268,6 +268,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .location .where { text-align: center; padding-right: 20px; border-right: 1px solid var(--line); }
 .location .where .k { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
 .location .where .drive { font-size: 28px; font-weight: 800; color: var(--accent); margin-top: 2px; }
+.location .where.on { background: linear-gradient(160deg, rgba(79, 192, 141, .14), rgba(79, 192, 141, .05)); border-radius: 10px; padding: 10px 14px; box-shadow: inset 0 0 0 1px rgba(79, 192, 141, .35); }
+.location .where .conn { font-size: 11.5px; color: var(--ok); margin-top: 1px; }
 .specs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px 16px; }
 .specs .k { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
 .specs .v { margin-top: 2px; font-weight: 500; }
