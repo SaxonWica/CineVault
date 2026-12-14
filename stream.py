@@ -15,6 +15,7 @@ from subtitles import _Reader, _children, _uint, _text, mkv_sections, TRACKS, TR
     LANGUAGE, FLAG_DEFAULT
 
 MKV_VIDEO, MKV_AUDIO, MKV_HEIGHT, MKV_CHANNELS = 0xE0, 0xE1, 0xBA, 0x9F
+MKV_WIDTH = 0xB0
 
 MKV_CODECS = [("V_MPEG4/ISO/AVC", "h264"), ("V_MPEGH/ISO/HEVC", "hevc"), ("V_MPEG4/ISO/ASP", "mpeg4"),
               ("V_MS/VFW", "vfw"), ("V_VP9", "vp9"), ("V_VP8", "vp8"), ("V_AV1", "av1"), ("V_MPEG2", "mpeg2"),
@@ -43,7 +44,7 @@ def _mkv_codec(cid):
 
 
 def _probe_mkv(path):
-    out = {"video": None, "height": None, "audio": []}
+    out = {"video": None, "height": None, "width": None, "audio": []}
     with open(path, "rb") as f:
         r = _Reader(f)
         found = mkv_sections(r, (TRACKS,))
@@ -52,7 +53,8 @@ def _probe_mkv(path):
         for eid, esize, data in list(_children(r, *found[TRACKS])):
             if eid != TRACK_ENTRY:
                 continue
-            t = {"type": None, "codec": "", "lang": "eng", "default": True, "height": None, "channels": None}
+            t = {"type": None, "codec": "", "lang": "eng", "default": True, "height": None, "width": None,
+                 "channels": None}
             for kid, ksize, kdata in list(_children(r, data, esize)):
                 f.seek(kdata)
                 if kid == TRACK_TYPE:
@@ -68,10 +70,12 @@ def _probe_mkv(path):
                         f.seek(d2)
                         if k2 == MKV_HEIGHT:
                             t["height"] = _uint(f, s2)
+                        elif k2 == MKV_WIDTH:
+                            t["width"] = _uint(f, s2)
                         elif k2 == MKV_CHANNELS:
                             t["channels"] = _uint(f, s2)
             if t["type"] == 1 and not out["video"]:
-                out["video"], out["height"] = _mkv_codec(t["codec"]), t["height"]
+                out["video"], out["height"], out["width"] = _mkv_codec(t["codec"]), t["height"], t["width"]
             elif t["type"] == 2:
                 out["audio"].append({"codec": _mkv_codec(t["codec"]), "channels": t["channels"],
                                      "lang": t["lang"], "default": t["default"]})
@@ -80,17 +84,18 @@ def _probe_mkv(path):
 
 def _probe_mp4(path):
     moov = subtitles.read_moov(path)
-    out = {"video": None, "height": None, "audio": []}
+    out = {"video": None, "height": None, "width": None, "audio": []}
     for kind, a, b in subtitles._boxes(moov):
         if kind != b"trak":
             continue
         handler = fourcc = lang = None
-        height = channels = None
+        height = width = channels = None
         enabled = True
         for k2, a2, b2 in subtitles._boxes(moov, a, b):
             if k2 == b"tkhd":
                 enabled = bool(moov[a2 + 3] & 1)
                 height = int.from_bytes(moov[b2 - 4:b2 - 2], "big")
+                width = int.from_bytes(moov[b2 - 8:b2 - 6], "big")
             elif k2 == b"mdia":
                 for k3, a3, b3 in subtitles._boxes(moov, a2, b2):
                     if k3 == b"mdhd":
@@ -106,7 +111,7 @@ def _probe_mp4(path):
                             channels = int.from_bytes(moov[stsd + 36:stsd + 38], "big")
         codec = MP4_CODECS.get(fourcc, fourcc)
         if handler == b"vide" and not out["video"]:
-            out["video"], out["height"] = codec, height
+            out["video"], out["height"], out["width"] = codec, height, width
         elif handler == b"soun":
             out["audio"].append({"codec": codec, "channels": channels, "lang": lang, "default": enabled})
     return out
@@ -127,7 +132,7 @@ def probe(path):
         if key in _cache:
             return _cache[key]
     ext = os.path.splitext(path)[1].lower()
-    info = {"container": ext.lstrip("."), "video": None, "height": None, "audio": [], "error": None}
+    info = {"container": ext.lstrip("."), "video": None, "height": None, "width": None, "audio": [], "error": None}
     try:
         if ext in (".mkv", ".webm"):
             info.update(_probe_mkv(path))
@@ -138,6 +143,21 @@ def probe(path):
     with _lock:
         _cache[key] = info
     return info
+
+
+def quality_of(width, height):
+    """The catalogue's quality name for a picture size. Width decides first, since films are often cropped
+    (1920x800 is 1080p, 1280x536 is 720p); DVDs (720x576, 720x480) are 480p like the catalogue's SD copies."""
+    w, h = width or 0, height or 0
+    if not (w or h):
+        return None
+    if w >= 3200 or h >= 1900:
+        return "2160p"
+    if w >= 1800 or h >= 1000:
+        return "1080p"
+    if w >= 1200 or h >= 700:
+        return "720p"
+    return "480p"
 
 
 def main_audio(info):

@@ -53,6 +53,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
 | `jav.py` | CineVaultX: JAV release codes in folder/file names (`parse`, `tag_entries`) and the jav.guru look-up (`details`, `save`, `fetcher`) |
 | `sync.py` | Extra tools → Sync from server: copy another CineVault's database and posters onto this one |
+| `episodes.py` | A season's episode files (`items.files`, recorded by scans) and IMDb's episodes with ratings (OMDb season look-up) |
 | `filedelete.py` | Duplicates → Delete files: safety checks, Recycle Bin (SHFileOperation) or permanent delete |
 | `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
@@ -122,6 +123,16 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`scanner.name_flags`: "X [2022] KR NoSub"; the title part is never read) and runs `subtitles.check_entry`:
   English found -> `EN` (wins over NoSub). A rescan only fills blanks, replaces NoSub with a found `EN`, and keeps
   typed values. The library shows language and NoSub tags on posters, Lang/Subs columns and filters.
+- Episodes of a season (`episodes.py`, title window "Episodes", `GET /api/items/<id>/episodes`, `POST .../episodes/fetch`):
+  a scan records each series/anime season's video files in `items.files` (JSON: path inside the season folder, size,
+  episode, quality from the header's picture size via `stream.quality_of` (width first: 1920x800 = 1080p), else from
+  the name, `quality_from`, subtitle languages inside or beside it from `subtitles.check_entry`); the season's
+  `quality` becomes the most common header quality. A rescan reads the files of a season recorded without them
+  (`has_files` in `match_drive`), even when unchanged. Until then the `episodes` range ("1-12") stands in. IMDb's
+  episodes come from OMDb `?i=<series>&Season=<n>` (one request per season) into tables `episodes` /
+  `episode_seasons`: fetched when a matched season is first opened, by `refresh` (Refresh ratings), and by the bulk
+  fetch after matching (`BulkFetcher._fetch_episodes`, seasons never looked up). Episodes with no file show as missing;
+  qualities other than the season's are highlighted. Not in CineVaultX (`VAULT_OFFLINE`).
 - Scan imports store `scan_path`, `scan_name`, `scan_file` and `scanned_at` (what was found on disk), shown
   under "Found by folder scan" in the title window for troubleshooting.
 - Organize (`/api/organize`, `#/organize`, a card on Extra tools, not in the sidebar): groups by TMDB franchise (`titles.tmdb_collection*`, filled by the
@@ -131,7 +142,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   any format (720p/1080p, split into discs, differently spelled) is not moved. The plan is greedy (cheapest group first) and tracks free space
   (capacity minus catalogued sizes, keeping 1% free); a full target gets "make room" moves of unrelated titles.
   Buttons write "Move to <drive>" into `action_plan`, or record the move after the files were moved; hidden
-  groups are kept in the `organize_hidden` setting.
+  groups are kept in the `organize_hidden` setting. The page marks each move possible now when both its drives are connected
+  (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
+  sorts ready groups first, and can show only those ("Only what can be done now", localStorage `cv.orgnow`).
 - Discs page "Delete all discs" (`/api/discs/delete_all`) removes disc drives and their items and sets the
   `import_skip_series` setting, so `importer.py` skips the Series sheet unless run with `--only series`.
 - Doubtful matches (`metadata.suspicious_sql` / `doubt_reasons`): "Match is correct"
@@ -266,7 +279,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Remove for subtitles already next to the video (`/subtitles/check`). Only subtitle files starting with the video's
   name can be removed. A season offers "Keep, next episode".
 
-- Phone page (`/m/`, `static/m/`, Android only; all `/api/m/*` are `local_only("Streaming")`):
+- Phone page (`/m/`, `static/m/`, Android and iPhone; all `/api/m/*` are `local_only("Streaming")`):
   `/api/m/titles` lists titles on mounted drives with a `scan_path` (one entry per film with its `copies`, one per
   series with its seasons); `/api/m/item/<id>` lists the copy's videos (`subsearch.item_videos`) with
   `stream.probe` codecs (MKV Tracks, MP4 stsd; cached per file version), `cast` / `cast_hevc` verdicts for the
@@ -280,13 +293,17 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   The list filters by kind, genre (from IMDb genres, with counts) and minimum IMDb rating; filters, sort and
   playback positions live in the phone's localStorage. Nothing is converted: what neither the phone nor the
   Chromecast plays goes to VLC.
+  iPhone (`IOS` in m.js, iPadOS too): Safari's own Play only for MP4/M4V/MOV, VLC for iOS through
+  `vlc-x-callback://x-callback-url/stream?url=&sub=` (App Store sheet when VLC does not open in 2 s), no Cast SDK
+  (AirPlay from the native player, `x-webkit-airplay`), Settings explains it plus Add to Home Screen; Apple web-app meta tags.
   Settings → Phone app shows `https://<server hostname>.<tailnet>.ts.net/m/` (tailnet `halfbeak-clownfish`,
   `app.TAILNET`, overridable by the `tailnet` setting). The user no longer uses the Excel workbook: Settings has no
   import panel (`importer.py` still exists).
 
 - CineVaultX (a second, private catalogue): double-clicking the logo opens a small terminal (`openVaultPrompt`, bottom
   left); the phrase (case and spacing ignored; only its SHA-256 is in `app.py`) posts `/api/vault/unlock` and returns a
-  token kept only in the page's memory (`VAULT`), so reloading or revisiting the site is back in CineVault; double-
+  token kept only in the page's memory (`VAULT`); entering plays `vaultTransition` (glitch, vault doors, spinning dial,
+  "ACCESS GRANTED", about 3 s; the theme switches while the doors are shut; skipped with reduced motion), so reloading or revisiting the site is back in CineVault; double-
   clicking the CineVaultX logo locks it and reloads. `api()` sends `X-CineVaultX`; images and links use `?x=` (`vaultUrl`,
   `poster_src`). `choose_catalogue` (before_request) sets `db.set_vault(True)` for that request, so `db.connect()`,
   `db.poster_dir()` and `drivetag.tag_name()` use `data/vault/` and `.cvx-drive.json`; without a valid token everything

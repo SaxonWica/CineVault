@@ -20,6 +20,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 
 import db
 import drivetag
+import episodes
 import filedelete
 import health
 import jav
@@ -50,7 +51,7 @@ VAULT_READY = set()               # vault databases created / upgraded since sta
 
 # Requests that look titles up online: refused in CineVaultX (its titles are not on IMDb). Its own look-up is
 # jav.guru (jav.py): /api/metadata/bulk runs that one there, and /api/items/<id>/jav looks one title up.
-VAULT_OFFLINE = re.compile(r"^/api/(omdb/|items/\d+/(fetch|match|refresh)$|metadata/recheck$|posters/missing$|"
+VAULT_OFFLINE = re.compile(r"^/api/(omdb/|items/\d+/(fetch|match|refresh|episodes/fetch)$|metadata/recheck$|posters/missing$|"
                            r"organize/tmdb$|tools/(rename/tmdb|imdbtitles|foldernames)|m/|items/confirm_bulk$)")
 
 
@@ -736,6 +737,7 @@ def load_item(conn, item_id):
     item["can_open"] = has_request_context() and request_from_this_computer()   # "Open folder" in Explorer
     if item["kind"] == "jav":
         item["jav"] = jav.record(conn, item["title"])
+    item["has_files"] = bool(item.pop("files", None))      # the episode list: GET /api/items/<id>/episodes
     return item
 
 
@@ -1347,6 +1349,8 @@ def unchanged_since_last_scan(e):
     m = e.get("match")
     if not (m and e.get("status") == "same" and e.get("is_dir")):
         return False
+    if e.get("kind") in db.SERIES_KINDS and not m.get("has_files"):
+        return False                   # a season recorded before episode files were kept: read them now
     return bool((m.get("subtitle") or "").strip() or (m.get("scanned_at") or "") >= SUBS_CHECKED_SINCE)
 
 
@@ -1505,6 +1509,10 @@ def add_language_and_subs(entries, progress=None, cancelled=None):
                 f.cancel()
             raise
     for e, chk in zip(entries, checks):
+        try:
+            episodes.files_for_entry(e, chk)      # a season: each episode file, its quality and subtitles
+        except Exception:
+            pass
         lang, nosub = scanner.name_flags(e["name"].split(" / ")[0])
         e["audio"] = lang
         e["sub_status"] = chk["status"] if chk else None
@@ -1544,6 +1552,9 @@ def scan_import():
         for k, src in (("scan_path", "path"), ("scan_name", "name"), ("scan_file", "main_file")):
             v = e.get(src)
             item[k] = str(v)[:1000] if v else None
+        files = episodes.clean_files(e.get("files"))
+        if files:
+            item["files"] = files
         rows_in.append((item, e.get("match_id")))
     added = updated = removed = 0
     with db.connect() as conn:
@@ -1714,7 +1725,36 @@ def refresh_item(item_id):
         if not item["imdb_id"]:
             abort(400, "This item has no IMDb match yet")
         metadata.refresh_title(conn, item["imdb_id"])
+        if episodes.can_fetch(conn, item):        # a season: its episodes' ratings too
+            episodes.fetch_season(conn, metadata.api_key(conn), item["imdb_id"], episodes.season_number(item))
         return jsonify(load_item(conn, item_id))
+
+
+def _item_row(conn, item_id):
+    r = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if not r:
+        abort(404)
+    return dict(r)
+
+
+@app.get("/api/items/<int:item_id>/episodes")
+def item_episodes(item_id):
+    """A season's episodes: the files the last scan found (or its episode range) with IMDb's episode titles,
+    air dates and ratings, plus the IMDb episodes no file was found for."""
+    with db.connect() as conn:
+        return jsonify(episodes.view(conn, _item_row(conn, item_id)))
+
+
+@app.post("/api/items/<int:item_id>/episodes/fetch")
+@omdb_errors
+def fetch_item_episodes(item_id):
+    """Look up the season's episodes on OMDb (titles, air dates, IMDb ratings) and return the episode view."""
+    with db.connect() as conn:
+        item = _item_row(conn, item_id)
+        if not episodes.can_fetch(conn, item):
+            abort(400, "Episode ratings need a match with an IMDb series and a season number.")
+        episodes.fetch_season(conn, metadata.api_key(conn), item["imdb_id"], episodes.season_number(item))
+        return jsonify(episodes.view(conn, item))
 
 
 @app.post("/api/items/<int:item_id>/meta_status")

@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS items (
     scan_name   TEXT,  -- the folder or file name as found on disk
     scan_file   TEXT,  -- its main video file
     scanned_at  TEXT,
+    files       TEXT,  -- series seasons: JSON list of the episode files a scan found (path, size, episode, quality, subs)
     meta_tried_at TEXT,  -- when automatic matching last tried it (not_found titles are tried again after a while)
     created_at  TEXT DEFAULT (datetime('now')),
     updated_at  TEXT DEFAULT (datetime('now'))
@@ -133,6 +134,25 @@ CREATE INDEX IF NOT EXISTS idx_items_collection ON items(collection);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
+);
+
+-- IMDb episodes of a series season, from OMDb's season look-up (imdb_id is the series')
+CREATE TABLE IF NOT EXISTS episodes (
+    imdb_id     TEXT NOT NULL,
+    season      INTEGER NOT NULL,
+    episode     INTEGER NOT NULL,
+    title       TEXT,
+    released    TEXT,
+    rating      REAL,
+    episode_imdb_id TEXT,
+    PRIMARY KEY (imdb_id, season, episode)
+);
+CREATE TABLE IF NOT EXISTS episode_seasons (
+    imdb_id     TEXT NOT NULL,
+    season      INTEGER NOT NULL,
+    fetched_at  TEXT,
+    found       INTEGER,   -- episodes OMDb listed (0: OMDb has no such season)
+    PRIMARY KEY (imdb_id, season)
 );
 
 -- CineVaultX: what jav.guru says about a JAV release code (lists as JSON arrays)
@@ -205,7 +225,7 @@ def init_db():
         for col, ddl in (("tmdb_collection_id", "INTEGER"), ("tmdb_collection", "TEXT"), ("tmdb_checked_at", "TEXT")):
             if col not in have_t:
                 conn.execute(f"ALTER TABLE titles ADD COLUMN {col} {ddl}")
-        for col in ("scan_path", "scan_name", "scan_file", "scanned_at", "meta_tried_at"):
+        for col in ("scan_path", "scan_name", "scan_file", "scanned_at", "meta_tried_at", "files"):
             if col not in have:
                 conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
         # The edition is just "TrueHD", with or without Atmos.

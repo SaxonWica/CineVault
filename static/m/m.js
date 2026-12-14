@@ -1,4 +1,5 @@
-/* CineVault mobile: the titles on drives connected now; play them in the phone, in VLC, or on a Chromecast.
+/* CineVault mobile: the titles on drives connected now; play them in the phone, in VLC, or on a Chromecast
+   (Android) / with AirPlay (iPhone: Safari plays MP4/MOV only, VLC for iOS opens the rest, no Chromecast).
    Hash routes: #/ (list), #/t/<key>[/<item id>] (title), #/play/<item id>/<video n>. */
 "use strict";
 
@@ -18,6 +19,10 @@ const ICON = {
   rew: `<svg viewBox="0 0 24 24"><path d="M11 6v12l-8.5-6zm9 0v12l-8.5-6z"/></svg>`,
   fwd: `<svg viewBox="0 0 24 24"><path d="M13 6v12l8.5-6zM4 6v12l8.5-6z"/></svg>`,
 };
+
+// iPhone / iPad (iPadOS says "Macintosh" but has a touch screen)
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const STANDALONE = window.navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem("cv." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -65,7 +70,7 @@ const supported = (kind, codec) => {
 };
 // (yes | maybe | no, reason) for this phone's own player
 function phoneVerdict(v) {
-  if (!["mp4", "m4v", "mov", "mkv", "webm"].includes(v.container)) return ["no", `can't play ${String(v.container).toUpperCase()} files`];
+  if (!(IOS ? ["mp4", "m4v", "mov"] : ["mp4", "m4v", "mov", "mkv", "webm"]).includes(v.container)) return ["no", `can't play ${String(v.container).toUpperCase()} files`];
   if (!v.video) return ["maybe", "the video format could not be read"];
   if (!supported("video", v.video)) return ["no", `can't play ${v.video_name} video`];
   if (v.audio && !supported("audio", v.audio)) return ["no", `can't play ${v.audio_name} sound`];
@@ -279,7 +284,7 @@ function renderPlayer(id, n) {
   const label = `${t.title}${v.episode != null ? ` · S${d.season || "?"}E${v.episode}` : ""}`;
   app.innerHTML = `<div class="player">
     <div class="bar"><a class="icon-btn" href="javascript:history.back()" aria-label="Back">${ICON.back}</a><div class="t">${esc(label)}</div></div>
-    <video controls autoplay playsinline preload="metadata" src="${esc(v.stream)}">
+    <video controls autoplay playsinline x-webkit-airplay="allow" preload="metadata" src="${esc(v.stream)}">
       ${sub ? `<track kind="subtitles" src="${esc(sub.url)}" srclang="${esc(sub.lang)}" label="${esc(sub.label)}" default>` : ""}
     </video></div>`;
   const video = $("video", app), key = `pos.${d.id}.${v.n}`;
@@ -306,7 +311,7 @@ function renderPlayer(id, n) {
   video.addEventListener("error", () => {
     const box = document.createElement("div");
     box.className = "err";
-    box.innerHTML = `<p>This phone could not play the file (${esc(v.format)}).</p><button class="btn primary">${ICON.vlc}Open in VLC</button>`;
+    box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the file (${esc(v.format)}).</p><button class="btn primary">${ICON.vlc}Open in VLC</button>`;
     $(".player", app).appendChild(box);
     $("button", box).onclick = () => openVlc(t, d, v, sub);
   });
@@ -320,6 +325,27 @@ function renderPlayer(id, n) {
 /* ------------------------------------------------------------------ VLC */
 
 const VLC_STORE = "https://play.google.com/store/apps/details?id=org.videolan.vlc";
+const VLC_APPSTORE = "https://apps.apple.com/app/vlc-media-player/id650377962";
+// VLC for iOS: x-callback URL with the stream and an optional subtitle file. When VLC is not installed Safari
+// stays on the page (and may say the address is invalid), so offer the App Store after a moment.
+function openVlcIos(url, sub) {
+  let left = false;
+  const gone = () => { left = true; };
+  document.addEventListener("visibilitychange", gone, { once: true });
+  location.href = `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}${sub ? `&sub=${encodeURIComponent(sub)}` : ""}`;
+  setTimeout(() => {
+    document.removeEventListener("visibilitychange", gone);
+    if (left || document.hidden) return;
+    const el = document.createElement("div");
+    el.className = "sheet";
+    el.innerHTML = `<div class="in"><h2>VLC did not open</h2><p>Install VLC for iOS from the App Store, then tap VLC again.</p>
+      <a class="btn primary" href="${VLC_APPSTORE}" style="width:100%;justify-content:center;margin-top:8px">Get VLC</a>
+      <button class="btn" id="vlcNo" style="width:100%;justify-content:center;margin-top:8px">Close</button></div>`;
+    document.body.appendChild(el);
+    $("#vlcNo", el).onclick = () => el.remove();
+    el.onclick = e => { if (e.target === el) el.remove(); };
+  }, 2000);
+}
 function vlcIntent(url, type, extras) {
   const u = new URL(url);
   const ex = Object.entries(extras).filter(([, v]) => v != null).map(([k, v]) => `S.${k}=${encodeURIComponent(v)};`).join("");
@@ -328,10 +354,12 @@ function vlcIntent(url, type, extras) {
 }
 function openVlc(t, d, v, sub) {
   const title = `${t.title}${v.episode != null ? ` S${String(d.season || "").padStart(2, "0")}E${String(v.episode).padStart(2, "0")}` : ""}`;
+  if (IOS) return openVlcIos(absUrl(v.stream), sub ? absUrl(sub.raw) : null);
   location.href = vlcIntent(absUrl(v.stream), "video/*", { title, subtitles_location: sub ? absUrl(sub.raw) : null });
 }
 function openVlcPlaylist(t, d) {
   const url = absUrl(`/api/m/playlist/${d.id}.m3u?base=${encodeURIComponent(location.origin)}`);
+  if (IOS) return openVlcIos(url, null);
   location.href = vlcIntent(url, "audio/x-mpegurl", { title: `${t.title} season ${d.season || ""}` });
 }
 
@@ -339,6 +367,7 @@ function openVlcPlaylist(t, d) {
 
 function loadCastSdk() {
   if (!window.isSecureContext) return;               // Chrome only casts from https pages
+  if (IOS) return;                                   // the Cast SDK does not run on iOS: AirPlay instead
   window.__onGCastApiAvailable = ok => {
     if (!ok || !window.cast) return;
     const ctx = cast.framework.CastContext.getInstance();
@@ -447,19 +476,23 @@ function openSettings() {
     <h2>Settings</h2>
     <div class="label">Connected drives</div>
     <p>${S.drives.length ? S.drives.map(esc).join(", ") : "None"}</p>
-    <div class="label">Chromecast</div>
+    ${IOS ? `<div class="label">iPhone</div>
+    <p>Play works for MP4 and MOV files; MKV, AVI and the rest open in VLC for iOS (<a href="${VLC_APPSTORE}">App Store</a>).
+      To watch on a TV, start Play and tap AirPlay in the player (Apple TV or an AirPlay TV). Chromecast cannot be used from an iPhone page; VLC for iOS can cast to one from its own player.</p>
+    ${STANDALONE ? "" : `<p>Install: in Safari tap Share (the square with an arrow), then <b>Add to Home Screen</b>.</p>`}` : `<div class="label">Chromecast</div>
     ${window.isSecureContext ? "" : `<p style="color:var(--warn)">Casting needs the secure address (https://…ts.net through Tailscale). This page was opened at ${esc(location.origin)}.</p>`}
     <label class="opt"><input type="checkbox" id="hevc" ${S.castHevc ? "checked" : ""}>
       <span>My Chromecast plays 4K and HEVC (x265)<br><small style="color:var(--faint)">Chromecast Ultra or Chromecast with Google TV. Leave off for a regular (1080p) Chromecast.</small></span></label>
     <p style="margin-bottom:6px">The Chromecast fetches videos from the server on the home network at:</p>
     <select id="base">${(cfg.lan || []).map(u => `<option ${u === (base || cfg.cast_base) ? "selected" : ""}>${esc(u)}</option>`).join("")}
       <option value="custom" ${base && !(cfg.lan || []).includes(base) ? "selected" : ""}>Other address…</option></select>
-    <input type="text" id="baseCustom" placeholder="http://192.168.1.10:5000" value="${esc(base && !(cfg.lan || []).includes(base) ? base : "")}" style="margin-top:6px" ${base && !(cfg.lan || []).includes(base) ? "" : "hidden"}>
+    <input type="text" id="baseCustom" placeholder="http://192.168.1.10:5000" value="${esc(base && !(cfg.lan || []).includes(base) ? base : "")}" style="margin-top:6px" ${base && !(cfg.lan || []).includes(base) ? "" : "hidden"}>`}
     <div class="label">Other</div>
     <p><a href="/">Open the full CineVault</a></p>
     <button class="btn primary" id="done" style="width:100%;justify-content:center;margin-top:8px">Done</button></div>`;
   document.body.appendChild(el);
   const close = () => {
+    if (IOS) { el.remove(); return; }
     S.castHevc = $("#hevc", el).checked; store.set("castHevc", S.castHevc);
     const sel = $("#base", el).value;
     const val = sel === "custom" ? $("#baseCustom", el).value.trim().replace(/\/$/, "") : sel;
@@ -467,7 +500,7 @@ function openSettings() {
     el.remove();
     S.details = {};
   };
-  $("#base", el).onchange = e => { $("#baseCustom", el).hidden = e.target.value !== "custom"; };
+  if ($("#base", el)) $("#base", el).onchange = e => { $("#baseCustom", el).hidden = e.target.value !== "custom"; };
   $("#done", el).onclick = close;
   el.onclick = e => { if (e.target === el) close(); };
 }

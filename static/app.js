@@ -1841,8 +1841,8 @@ const ORG_STATUS = {
 async function renderOrganize() {
   view.innerHTML = `<div class="loading">Analysing your drives…</div>`;
   const kind = localStorage.getItem("cv.orgkind") || "all";
-  let data = await api(`/api/organize?kind=${kind}`);
-  let filter = "", showHidden = false, poll = null;
+  let [data] = await Promise.all([api(`/api/organize?kind=${kind}`), loadMounted()]);
+  let filter = "", showHidden = false, poll = null, onlyNow = localStorage.getItem("cv.orgnow") === "1";
 
   view.innerHTML = `
     <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
@@ -1862,6 +1862,8 @@ async function renderOrganize() {
       </div>
       <input type="search" class="plain" id="orgFilter" placeholder="Filter by name" style="width:220px">
       <label class="inline faint"><input type="checkbox" id="orgHidden"> Show hidden groups</label>
+      <label class="inline faint" title="Only groups with at least one move whose two drives are both connected now"><input type="checkbox" id="orgNow" ${onlyNow ? "checked" : ""}> Only what can be done now</label>
+      <button class="btn small ghost" id="orgRecheck" title="Check again which drives are connected">Recheck drives</button>
       <span class="spacer"></span>
       <button class="btn small ghost" id="orgPlanAll" title="Write every recommended move into the action plan (asks first)">Add all to action plan…</button>
     </div>
@@ -1875,12 +1877,23 @@ async function renderOrganize() {
   };
 
   const movesOf = g => [...(g.make_room || []), ...(g.moves || [])];
+  // Can a move be done now? Only when both its drives are connected to the computer running CineVault.
+  const online = d => !!(state.mounted || {})[d];
+  const canMove = m => online(m.drive) && online(m.to);
+  const readiness = g => {
+    const all = g.hidden || g.status === "no_room" ? [] : movesOf(g);
+    const now = all.filter(canMove).length;
+    const offline = [...new Set(all.flatMap(m => [m.drive, m.to]).filter(d => !online(d)))].sort();
+    return { all: all.length, now, offline, state: !all.length ? "none" : now === all.length ? "ready" : now ? "partly" : "later" };
+  };
+  const RANK = { ready: 0, partly: 1, later: 2, none: 3 };
   const planned = g => movesOf(g).length && movesOf(g).every(m => m.action_plan === `Move to ${m.to}`);
   const what = m => [m.year, m.season ? seasonText(m) : "", m.quality, m.remark].filter(Boolean).map(esc).join(" · ");
 
-  const moveRows = (list, room) => list.map(m => `<tr>
-      <td><a href="#" class="open-link" data-open="${m.id}">${esc(m.title)}</a> <span class="faint">${what(m)}</span></td>
-      <td class="drive-cell">${esc(m.drive)}</td><td class="faint">→</td><td class="drive-cell">${esc(m.to)}</td>
+  const driveCell = d => `<td class="drive-cell ${online(d) ? "org-on" : "org-off"}" title="${online(d) ? `Connected at ${esc(state.mounted[d])}` : "Not connected"}">${esc(d)}</td>`;
+  const moveRows = (list, room) => list.map(m => `<tr class="${canMove(m) ? "org-can" : ""}">
+      <td><span class="org-dot ${canMove(m) ? "on" : ""}" title="${canMove(m) ? "Both drives are connected: this move can be done now" : "Connect both drives to do this move"}"></span><a href="#" class="open-link" data-open="${m.id}">${esc(m.title)}</a> <span class="faint">${what(m)}</span></td>
+      ${driveCell(m.drive)}<td class="faint">→</td>${driveCell(m.to)}
       <td class="num">${fmtBytes(m.size)}</td>
       <td>${m.action_plan === `Move to ${m.to}` ? `<span class="chip">In action plan</span>` : room ? `<span class="chip warn">to make room</span>` : ""}</td></tr>`).join("");
 
@@ -1896,7 +1909,11 @@ async function renderOrganize() {
         title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) onto it.`;
     else proposal = `<span class="org-rec">Recommendation</span> Move ${g.moves.length} title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) to <b>${esc(g.target)}</b>
         <span class="faint">· ${fmtBytes(g.target_free)} free there</span>`;
-    return `<div class="org-card ${g.hidden ? "hidden-group" : ""}" data-key="${esc(g.key)}">
+    const r = readiness(g);
+    const ready = r.state === "ready" ? `<div class="org-ready ready">Can be done now: ${r.all === 1 ? "both drives are" : "every drive involved is"} connected</div>`
+      : r.state === "partly" ? `<div class="org-ready partly">${r.now} of ${r.all} moves can be done now · connect ${r.offline.map(esc).join(", ")} for the rest</div>`
+      : r.state === "later" ? `<div class="org-ready later">Not possible now: connect ${r.offline.map(esc).join(", ")}</div>` : "";
+    return `<div class="org-card ${g.hidden ? "hidden-group" : ""} org-st-${r.state}" data-key="${esc(g.key)}">
       <div class="org-head">
         <h3>${esc(g.name)}</h3>
         ${g.signals.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
@@ -1909,9 +1926,9 @@ async function renderOrganize() {
           ${total && g.status !== "no_room" ? `<button class="btn small ghost" data-org="moved" title="After moving the files: record the titles on their new drives (asks first)">Mark as moved…</button>` : ""}
           <button class="btn small ghost" data-org="hide" title="Leave this group out of the plan">Hide</button>`}
       </div>
-      <div class="org-drives">${g.drives.map(d => `<span class="org-drive ${d.drive === g.target ? "target" : ""}">
+      <div class="org-drives">${g.drives.map(d => `<span class="org-drive ${d.drive === g.target ? "target" : ""} ${online(d.drive) ? "on" : ""}" title="${online(d.drive) ? "Connected" : "Not connected"}">
           <b>${esc(d.drive)}</b> ${d.titles} ${d.titles === 1 ? "entry" : "entries"} · ${fmtBytes(d.bytes)}</span>`).join("")}</div>
-      <div class="org-proposal">${proposal}</div>
+      <div class="org-proposal">${proposal}</div>${ready}
       ${!g.hidden && total ? `<table class="org-moves"><tbody>${moveRows(g.make_room || [], true)}${moveRows(g.moves || [], false)}</tbody></table>` : ""}
       <details class="org-members"><summary>All ${g.entries} entries</summary>
         <table class="org-moves"><tbody>${g.members.map(m => `<tr>
@@ -1964,11 +1981,17 @@ async function renderOrganize() {
       <div class="tile"><div class="k">Spread groups</div><div class="v">${fmtInt(s.groups)}</div><div class="s">on more than one drive</div></div>
       <div class="tile"><div class="k">Moves recommended</div><div class="v">${fmtInt(s.moves)}</div><div class="s">${fmtBytes(s.move_bytes)} to copy</div></div>
       <div class="tile"><div class="k">Can be brought together</div><div class="v">${fmtInt(s.movable)}</div><div class="s">${s.no_room ? `${s.no_room} do not fit anywhere` : "all of them fit"}</div></div>
+      <div class="tile"><div class="k">Can be done now</div><div class="v">${fmtInt(data.groups.filter(g => readiness(g).state === "ready").length)}</div><div class="s">${(() => { const p = data.groups.filter(g => readiness(g).state === "partly").length; return `${p ? `${fmtInt(p)} partly · ` : ""}${fmtInt(Object.keys(state.mounted || {}).length)} drives connected`; })()}</div></div>
       <div class="tile"><div class="k">Hidden</div><div class="v">${fmtInt(s.hidden)}</div><div class="s">left out of the plan</div></div>`;
     drawTmdb(data.tmdb);
     const f = filter.toLowerCase();
+    // what can be done now first (all moves, then some), then the rest in the plan's own order
     const list = [...data.groups, ...(showHidden ? data.hidden : [])]
-      .filter(g => !f || g.name.toLowerCase().includes(f) || g.members.some(m => m.title.toLowerCase().includes(f)));
+      .filter(g => !f || g.name.toLowerCase().includes(f) || g.members.some(m => m.title.toLowerCase().includes(f)))
+      .filter(g => !onlyNow || ["ready", "partly"].includes(readiness(g).state))
+      .map((g, i) => ({ g, i, r: readiness(g) }))
+      .sort((a, b) => RANK[a.r.state] - RANK[b.r.state] || (b.r.now - a.r.now) || a.i - b.i)
+      .map(x => x.g);
     $("#orgList").innerHTML = list.length ? list.map(card).join("")
       : `<div class="empty"><h2>${data.groups.length ? "Nothing matches" : "Everything is together"}</h2>
           <p>${data.groups.length ? "Try another name." : "No franchise or series is spread over more than one drive."}</p></div>`;
@@ -1978,6 +2001,8 @@ async function renderOrganize() {
   if (data.tmdb.running) watchTmdb();
 
   $("#orgFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $("#orgNow").onchange = e => { onlyNow = e.target.checked; localStorage.setItem("cv.orgnow", onlyNow ? "1" : ""); draw(); };
+  $("#orgRecheck").onclick = async e => { e.target.disabled = true; await loadMounted(); draw(); e.target.disabled = false; toast(`${Object.keys(state.mounted || {}).length} drives connected`, "ok"); };
   $("#orgHidden").onchange = e => { showHidden = e.target.checked; draw(); };
   $$("#orgKind button").forEach(b => b.onclick = () => { localStorage.setItem("cv.orgkind", b.dataset.k); renderOrganize(); });
 
@@ -2562,7 +2587,7 @@ function renderScanConfirm(scan, drives, facets) {
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
           size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null,
           audio: e.audio || null, subtitle: e.subtitle || null,
-          path: e.path, name: e.name, main_file: e.main_file || null,
+          path: e.path, name: e.name, main_file: e.main_file || null, files: e.files || null,
           match_id: isRescan && e.match ? e.match.id : undefined })),
         remove_ids: rm,
         path: scan.path, mark_disk: !!scan.markDisk,
@@ -3305,6 +3330,7 @@ function renderItem(m, it) {
         ${spec("Note", esc(it.note))}
       </div>
     </div>
+    ${isSeriesKind(it.kind) && (it.season || it.episodes || it.has_files) ? `<div class="ep-box" id="epBox"><div class="faint">Loading episodes…</div></div>` : ""}
     ${it.scan_path ? `<details class="scan-origin"><summary>Found by folder scan${it.scanned_at ? `, ${esc(friendlyDate(it.scanned_at.replace(" ", "T") + "Z"))}` : ""}</summary>
       <dl>
         <dt>Name on disk</dt><dd>${esc(it.scan_name)}</dd>
@@ -3385,6 +3411,7 @@ function renderItem(m, it) {
     </div>`);
 
   $$("[data-copy]", m.el).forEach(el => el.onclick = () => openItem(Number(el.dataset.copy)));
+  if ($("#epBox", m.el)) loadEpisodes($("#epBox", m.el), it);
 
   const busy = async (btn, fn) => {
     if (btn) btn.disabled = true;
@@ -3442,6 +3469,62 @@ function renderItem(m, it) {
       route();
     } catch (e) { toast(e.message, "err"); }
   });
+}
+
+// A season's episodes in the title window: each file the last scan found (quality from the file's header,
+// size, subtitles) next to IMDb's episode title, air date and rating; IMDb episodes with no file are listed as
+// missing. The ratings are looked up once (one OMDb request per season) when the season is first opened.
+async function loadEpisodes(box, it, fetchNow = false) {
+  let v;
+  try {
+    v = await api(`/api/items/${it.id}/episodes`);
+    if (v.can_fetch && (fetchNow || !v.fetched)) {
+      box.innerHTML = `<div class="faint">Looking up the episodes on IMDb…</div>`;
+      v = await api(`/api/items/${it.id}/episodes/fetch`, { method: "POST" }).catch(e => { toast(e.message, "err"); return v; });
+    }
+  } catch (e) { box.innerHTML = `<div class="faint">Episodes could not be read: ${esc(e.message)}</div>`; return; }
+  if (!box.isConnected) return;
+  const rows = v.rows;
+  if (!rows.length) {
+    box.innerHTML = `<h2>Episodes</h2><div class="faint">No episode list yet.${it.scan_path ? ` Rescan ${esc(it.drive)} to record this season's files.` : ""}</div>`;
+    return;
+  }
+  const files = rows.filter(r => r.file);
+  const qmix = Object.entries(v.qualities).sort((a, b) => b[1] - a[1]);
+  const best = Math.max(...rows.map(r => r.imdb?.rating ?? -1));
+  const showImdb = v.has_imdb || v.can_fetch;
+  const subName = s => s === "en" ? "EN" : (Object.entries(LANG_NAMES).find(([, n]) => n === s)?.[0] || s);
+  const rating = r => r == null ? "" : `<span class="ep-rate ${r >= 8 ? "hi" : r < 6.5 ? "lo" : ""}">${r.toFixed(1)}</span>${r === best && best > 0 ? ` <span class="ep-best" title="Best rated episode of the season">★</span>` : ""}`;
+  const summary = [
+    files.length ? `${files.length} file${files.length === 1 ? "" : "s"}` : v.source === "range" ? `Episodes ${esc(it.episodes)}` : "",
+    qmix.length > 1 ? `<span class="ep-mixed" title="Not every episode has the same quality">${qmix.map(([q, n]) => `${esc(q)} ×${n}`).join(", ")}</span>` : qmix.length ? esc(qmix[0][0]) : "",
+    v.average != null ? `IMDb average ${v.average.toFixed(1)}` : "",
+    v.missing ? `<span class="ep-miss">${v.missing} missing</span>` : "",
+  ].filter(Boolean).join(" · ");
+  box.innerHTML = `
+    <div class="ep-head"><h2>Episodes</h2><span class="muted">${summary}</span>
+      ${v.can_fetch ? `<button class="btn small ghost lookup" data-ep="fetch" title="Look up this season's episodes on IMDb again${v.fetched ? ` (last ${esc(friendlyDate(v.fetched.fetched_at.replace(" ", "T") + "Z"))})` : ""}">${v.fetched ? "Refresh episode ratings" : "Fetch episode ratings"}</button>` : ""}</div>
+    ${v.source === "range" ? `<div class="faint ep-note">Only the episode range is recorded for this season. Rescan ${esc(it.drive)} to record each file with its quality, size and subtitles.</div>` : ""}
+    ${v.fetched && !v.fetched.found ? `<div class="faint ep-note">OMDb has no episode list for season ${esc(v.season)} of this series.</div>` : ""}
+    <div class="ep-scroll"><table class="ep-table"><thead><tr><th>Ep</th>${showImdb ? `<th>IMDb episode</th><th>Aired</th><th>IMDb</th>` : ""}
+      ${v.source === "scan" ? `<th>File</th><th>Quality</th><th>Subs</th><th class="num">Size</th>` : ""}</tr></thead><tbody>
+      ${rows.map(r => {
+        const f = r.file, i = r.imdb;
+        const odd = f?.quality && v.main_quality && f.quality !== v.main_quality;
+        const dims = f?.width && f?.height ? `${f.width}×${f.height}` : "";
+        return `<tr class="${r.missing ? "missing" : ""}">
+          <td class="num">${r.episode ?? "?"}</td>
+          ${showImdb ? `<td>${i ? (i.episode_imdb_id ? `<a href="https://www.imdb.com/title/${esc(i.episode_imdb_id)}/" target="_blank" rel="noopener">${esc(i.title || "")}</a>` : esc(i.title || "")) : ""}</td>
+          <td class="faint">${esc(i?.released || "")}</td>
+          <td>${rating(i?.rating)}</td>` : ""}
+          ${v.source === "scan" ? (f ? `
+          <td class="ep-file" title="${esc(f.path)}">${esc(f.path.split(/[\\/]/).pop())}</td>
+          <td><span class="${odd ? "ep-odd" : ""}" title="${esc(dims ? `${dims}, from the file` : f.quality_from === "name" ? "From the file name" : "")}">${esc(f.quality || "?")}</span></td>
+          <td>${f.subs?.length ? esc(f.subs.map(subName).join(", ")) : `<span class="faint">none</span>`}</td>
+          <td class="num faint">${fmtBytes(f.size)}</td>` : `<td colspan="4" class="ep-miss">Not on ${esc(it.drive)}</td>`) : ""}
+        </tr>`;
+      }).join("")}</tbody></table></div>`;
+  $("[data-ep=fetch]", box)?.addEventListener("click", e => { e.target.disabled = true; loadEpisodes(box, it, true); });
 }
 
 // Move one title to another drive: either write "Move to <drive>" in its action plan (nothing changes on
@@ -3823,6 +3906,45 @@ function enterVault(token) {
   watchJobs();
 }
 
+// Entering CineVaultX: the screen glitches, two vault doors slam shut, a crimson dial spins and unlocks while the
+// theme changes behind it ("swap" runs when the doors are closed), then the doors slide open. About 2.8 s.
+function vaultTransition(swap) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { swap(); return Promise.resolve(); }
+  const ticks = Array.from({ length: 60 }, (_, i) => {
+    const a = i * 6 * Math.PI / 180, r1 = i % 5 ? 92 : 86;
+    return `<line x1="${100 + r1 * Math.sin(a)}" y1="${100 - r1 * Math.cos(a)}" x2="${100 + 97 * Math.sin(a)}" y2="${100 - 97 * Math.cos(a)}"/>`;
+  }).join("");
+  const fx = document.createElement("div");
+  fx.className = "cvx-fx";
+  fx.innerHTML = `<div class="cvx-door l"><i></i></div><div class="cvx-door r"><i></i></div>
+    <div class="cvx-seam"></div>
+    <div class="cvx-dial">
+      <svg viewBox="0 0 200 200" aria-hidden="true">
+        <g class="ring r1">${ticks}</g>
+        <circle class="ring r2" cx="100" cy="100" r="78"/>
+        <circle class="ring r3" cx="100" cy="100" r="66"/>
+        <g class="ring r4">${[0, 60, 120, 180, 240, 300].map(d => `<rect x="96" y="22" width="8" height="18" rx="2" transform="rotate(${d} 100 100)"/>`).join("")}</g>
+      </svg>
+      <div class="cvx-emb"><img src="/logox.jpeg" alt=""></div>
+    </div>
+    <div class="cvx-msg"></div>
+    <div class="cvx-scan"></div>`;
+  document.body.appendChild(fx);
+  document.body.classList.add("cvx-glitch");
+  const msg = $(".cvx-msg", fx), text = "ACCESS GRANTED";
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  return (async () => {
+    await wait(380); document.body.classList.remove("cvx-glitch");
+    await wait(380);                                  // doors shut
+    swap();
+    for (let i = 1; i <= text.length; i++) { msg.textContent = text.slice(0, i); await wait(45); }
+    await wait(650);
+    fx.classList.add("open");                         // dial unlocks, doors part
+    await wait(1000);
+    fx.remove();
+  })();
+}
+
 function leaveVault(why) {
   if (!VAULT) return;
   const token = VAULT;
@@ -3862,7 +3984,7 @@ function openVaultPrompt() {
     try {
       const r = await api("/api/vault/unlock", { method: "POST", body: { phrase } });
       say("I solemnly swear…", "cvx-ok");
-      setTimeout(() => { close(); enterVault(r.token); toast("Welcome to CineVaultX", "ok"); }, 700);
+      setTimeout(() => { close(); vaultTransition(() => enterVault(r.token)).then(() => toast("Welcome to CineVaultX", "ok")); }, 700);
     } catch (err) {
       say(err.message, "cvx-err");
       input.disabled = false;

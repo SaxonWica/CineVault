@@ -974,6 +974,8 @@ class BulkFetcher:
                         submit_next()
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
+            if not self.stop_flag.is_set():
+                self._fetch_episodes(key, drive, only_ids)
             self._set(message="Stopped." if self.stop_flag.is_set() else "Finished.")
         except QuotaExceeded as e:
             self._set(message=f"Stopped: OMDb's request limit was reached ({e}). Start again later; progress is saved.")
@@ -983,6 +985,27 @@ class BulkFetcher:
             self._set(message=f"Stopped by an unexpected error: {e!r}")
         finally:
             self._set(running=False, current="")
+
+    def _fetch_episodes(self, key, drive, only_ids):
+        """Episode titles and ratings for every matched series season not looked up yet (one OMDb request
+        per season). Counted in the same progress as the titles."""
+        import episodes
+        with db.connect() as conn:
+            todo = episodes.seasons_to_fetch(conn, drive, only_ids)
+        if not todo:
+            return
+        with self.lock:
+            self.state["total"] += len(todo)
+            self.state["message"] = "Fetching episode ratings…"
+        for imdb_id, season, title in todo:
+            if self.stop_flag.is_set():
+                return
+            self._set(current=f"{title} season {season}")
+            with db.connect() as conn:
+                found = episodes.fetch_season(conn, key, imdb_id, season)
+            with self.lock:
+                self.state["matched" if found else "not_found"] += 1
+                self.state["done"] += 1
 
     @staticmethod
     def _matched_by_year():

@@ -521,6 +521,7 @@ def match_drive(conn, drive, entries, scanned=None):
     rows = [dict(r) for r in conn.execute(
         "SELECT i.id, i.title, i.year, i.kind, i.season, i.episodes, i.size_bytes, i.quality, i.container, "
         "i.remark, i.collection, i.action_plan, i.imdb_id, i.scan_path, i.subtitle, i.audio, i.scanned_at, "
+        "i.files IS NOT NULL AS has_files, "
         "t.title AS imdb_title FROM items i "
         "LEFT JOIN titles t ON t.imdb_id = i.imdb_id WHERE i.drive = ? ORDER BY i.id", (drive,))]
     scope = _rel(scanned) if scanned else ""
