@@ -3470,7 +3470,9 @@ function renderItem(m, it) {
       if (r.playlist) {
         // another computer: save the playlist (videos stream from CineVault); VLC opens .m3u files
         const a = document.createElement("a");
-        a.href = r.playlist; a.download = "";
+        // the links inside point at the address this page was opened at (behind Tailscale's https the server
+        // itself only sees http://127.0.0.1 or an http name nothing answers on)
+        a.href = `${r.playlist}&base=${encodeURIComponent(location.origin)}`; a.download = "";
         document.body.appendChild(a); a.click(); a.remove();
         toast("Playlist downloaded: open it to play in VLC", "ok");
       } else toast(r.played > 1 ? `VLC is playing ${r.played} videos` : "Playing in VLC", "ok");
