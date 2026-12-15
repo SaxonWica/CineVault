@@ -2208,10 +2208,20 @@ def mobile_item(item_id):
     with ThreadPoolExecutor(6) as pool:
         infos = list(pool.map(stream.probe, fulls))
     out = []
+    from urllib.parse import quote
     for n, (v, full, info) in enumerate(zip(videos, fulls, infos)):
-        from urllib.parse import quote
         name = os.path.basename(full)
         a = stream.main_audio(info)
+        files = [{**s, "url": f"/api/m/subs/{item_id}/{n}/{quote(s['file'])}.vtt",
+                  "raw": f"/api/m/subfile/{item_id}/{n}/{quote(s['file'])}"} for s in stream.text_subs(full, v["subs"])]
+        inner = stream.inner_subs(info)
+        inside = [{**s, "inner": True, "url": f"/api/m/isubs/{item_id}/{n}/{s['track']}.vtt", "raw": None,
+                   "ready": stream.inner_state(full, s["track"])["ready"]} for s in inner if s["text"]]
+        # English first, a file next to the video before a track inside it (a file is usually added on purpose)
+        subs = sorted(files + inside, key=lambda s: (s["forced"], s["lang"] != "en", bool(s.get("inner"))))
+        first = next((s for s in subs if not s["forced"]), None)
+        if first and first.get("inner") and n < 3:
+            stream.prepare_inner(full, first["track"])    # usually read by the time Play is pressed
         out.append({"n": n, "file": v["file"], "name": name, "size": v["size"], "season": v["season"],
                     "episode": v["episode"], "format": stream.describe(info), "container": info["container"],
                     "video": info["video"], "height": info["height"], "audio": a and a["codec"],
@@ -2220,9 +2230,7 @@ def mobile_item(item_id):
                     "audio_tracks": len(info["audio"]),
                     "cast": stream.cast_verdict(info), "cast_hevc": stream.cast_verdict(info, hevc=True),
                     "stream": f"/api/m/stream/{item_id}/{n}/{quote(name)}",
-                    "subs": [{**s, "url": f"/api/m/subs/{item_id}/{n}/{quote(s['file'])}.vtt",
-                              "raw": f"/api/m/subfile/{item_id}/{n}/{quote(s['file'])}"}
-                             for s in stream.text_subs(full, v["subs"])]})
+                    "subs": subs, "picture_subs": sum(1 for s in inner if not s["text"])})
     meta = item.get("meta") or {}
     return jsonify({"id": item["id"], "title": meta.get("title") or item["title"], "year": meta.get("year") or item["year"],
                     "kind": item["kind"], "season": item["season"], "episodes": item["episodes"],
@@ -2271,6 +2279,35 @@ def mobile_subs(item_id, n, name):
     except OSError as e:
         abort(404, str(e))
     return _cors(Response(text, mimetype="text/vtt"))
+
+
+def _m_inner(item_id, n, track):
+    item, path = _m_item(item_id)
+    v, full = _m_video(item, path, n)
+    if not any(s["track"] == track and s["text"] for s in stream.inner_subs(stream.probe(full))):
+        abort(404, "No such subtitle track")
+    return full
+
+
+@app.get("/api/m/isubs/<int:item_id>/<int:n>/<int:track>.vtt")
+def mobile_inner_subs(item_id, n, track):
+    """A text subtitle track inside the video (MKV) as WebVTT. The first request reads it out of the file, which
+    takes up to a minute or two for files whose index does not list subtitle lines; then it is cached."""
+    local_only("Streaming")
+    full = _m_inner(item_id, n, track)
+    from flask import Response
+    try:
+        cues = stream.inner_cues(full, track)
+    except (OSError, ValueError, EOFError) as e:
+        abort(404, f"Could not read the subtitles: {e}")
+    return _cors(Response(stream.cues_to_vtt(cues), mimetype="text/vtt"))
+
+
+@app.get("/api/m/isubs/<int:item_id>/<int:n>/<int:track>/state")
+def mobile_inner_subs_state(item_id, n, track):
+    """Whether a track inside the video is read yet, and how far the reading is."""
+    local_only("Streaming")
+    return jsonify(stream.inner_state(_m_inner(item_id, n, track), track))
 
 
 @app.get("/api/m/subfile/<int:item_id>/<int:n>/<path:name>")

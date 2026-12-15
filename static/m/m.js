@@ -226,6 +226,14 @@ async function renderTitle(key, itemId) {
   drawDetail(t, d);
 }
 
+// The subtitle chosen at first: English (not forced; the server lists it first), else the first unnamed one
+// when that is all there is (a track of unknown language in a foreign film is nearly always English).
+function defaultSub(subs) {
+  const i = subs.findIndex(s => s.lang === "en" && !s.forced);
+  if (i >= 0) return i;
+  return subs.length && subs.every(s => s.lang === "und") ? subs.findIndex(s => !s.forced) : -1;
+}
+
 function seenBar(id, n) {
   const p = store.get(`pos.${id}.${n}`, null);
   return p && p.d ? `<div class="seen"><i style="width:${Math.min(100, p.t / p.d * 100)}%"></i></div>` : "";
@@ -235,8 +243,9 @@ function videoHtml(t, d, v) {
   const [phone, phoneWhy] = phoneVerdict(v);
   const [cast, castWhy] = castVerdict(v);
   const ep = v.episode != null ? `<b>E${String(v.episode).padStart(2, "0")}</b>` : "";
+  const pick = defaultSub(v.subs);
   const subs = v.subs.length ? `<select class="subsel" data-subs="${v.n}">
-      <option value="-1">No subtitles</option>${v.subs.map((s, i) => `<option value="${i}" ${i === 0 && s.lang === "en" && !s.forced ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select>` : "";
+      <option value="-1">No subtitles</option>${v.subs.map((s, i) => `<option value="${i}" ${i === pick ? "selected" : ""}>${esc(s.label)}${s.inner && v.subs.some(o => !o.inner && o.lang === s.lang) ? " (in the video)" : ""}</option>`).join("")}</select>` : "";
   const why = [phone !== "yes" && `This phone ${phoneWhy}`, cast !== "yes" && S.castReady && `Chromecast ${castWhy}`].filter(Boolean);
   return `<div class="video" data-n="${v.n}">
     <div class="name">${ep}${esc(v.name)}</div>
@@ -247,6 +256,7 @@ function videoHtml(t, d, v) {
       ${S.castReady ? `<button class="btn ${cast === "yes" ? "" : "dim"}" data-act="cast">${ICON.cast}Cast</button>` : ""}
       <span class="dlslot">${dlButtonHtml(d, v)}</span>
       ${subs}
+      ${v.picture_subs && !v.subs.length ? `<div class="why">Its subtitles are pictures (Blu-ray/DVD style), which only VLC shows.</div>` : ""}
       ${why.length ? `<div class="why">${why.map(esc).join(". ")}. VLC plays it.</div>` : ""}
     </div>${seenBar(d.id, v.n)}</div>`;
 }
@@ -302,6 +312,7 @@ function renderPlayer(id, n) {
       ${sub ? `<track kind="subtitles" src="${esc(sub.url)}" srclang="${esc(sub.lang)}" label="${esc(sub.label)}" default>` : ""}
     </video></div>`;
   const video = $("video", app), key = `pos.${d.id}.${v.n}`;
+  if (sub && sub.inner && !sub.ready && !p.local) watchInnerSub(sub, $("track", video));
   const saved = store.get(key, null);
   let last = 0;
   video.addEventListener("loadedmetadata", () => {
@@ -338,6 +349,32 @@ function renderPlayer(id, n) {
   }, { once: true });
 }
 
+// A subtitle track inside the video is read out of the file on first use (up to a minute or two for older
+// files): show how far that is, until the track has loaded.
+function watchInnerSub(sub, track) {
+  const note = document.createElement("div");
+  note.className = "subnote";
+  note.textContent = "Reading the subtitles from the video…";
+  $(".player", app).appendChild(note);
+  let done = false;
+  const finish = text => {
+    done = true;
+    clearInterval(timer);
+    if (!text) return note.remove();
+    note.textContent = text;
+    setTimeout(() => note.remove(), 4000);
+  };
+  track.addEventListener("load", () => finish(""));
+  track.addEventListener("error", () => finish("The subtitles could not be read from the video. VLC shows them."));
+  const timer = setInterval(async () => {
+    if (done || !note.isConnected) return clearInterval(timer);
+    try {
+      const st = await fetch(sub.url.replace(/\.vtt$/, "/state")).then(r => r.json());
+      if (!done && st.percent != null) note.textContent = `Reading the subtitles from the video… ${st.percent}%`;
+    } catch {}
+  }, 2000);
+}
+
 /* ------------------------------------------------------------------ VLC */
 
 const VLC_STORE = "https://play.google.com/store/apps/details?id=org.videolan.vlc";
@@ -370,8 +407,10 @@ function vlcIntent(url, type, extras) {
 }
 function openVlc(t, d, v, sub) {
   const title = `${t.title}${v.episode != null ? ` S${String(d.season || "").padStart(2, "0")}E${String(v.episode).padStart(2, "0")}` : ""}`;
-  if (IOS) return openVlcIos(absUrl(v.stream), sub ? absUrl(sub.raw) : null);
-  location.href = vlcIntent(absUrl(v.stream), "video/*", { title, subtitles_location: sub ? absUrl(sub.raw) : null });
+  // a track inside the video needs no subtitle file: VLC shows it itself
+  const raw = sub && sub.raw ? absUrl(sub.raw) : null;
+  if (IOS) return openVlcIos(absUrl(v.stream), raw);
+  location.href = vlcIntent(absUrl(v.stream), "video/*", { title, subtitles_location: raw });
 }
 function openVlcPlaylist(t, d) {
   const url = absUrl(`/api/m/playlist/${d.id}.m3u?base=${encodeURIComponent(location.origin)}`);

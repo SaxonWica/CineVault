@@ -125,3 +125,4 @@ details.extras summary { color: var(--muted); font-size: 13px; margin: 6px 0; }
 #toast { position: fixed; left: 50%; bottom: calc(var(--bottom) + 110px); transform: translateX(-50%); z-index: 80; }
 #toast div { background: #2b3140; color: var(--text); padding: 9px 14px; border-radius: 10px; margin-top: 6px; font-size: 13.5px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
 #toast div.err { background: #4a2025; }
+.player .subnote { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); background: rgba(20, 22, 28, .88); color: #ddd; padding: 8px 14px; border-radius: 18px; font-size: 13px; pointer-events: none; white-space: nowrap; }

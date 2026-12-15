@@ -212,7 +212,10 @@ def mkv_sections(r, wanted):
     for target, pos in seeks.items():
         if target not in found:
             f.seek(seg + pos)
-            tid, tsize, tdata = r.element()
+            try:
+                tid, tsize, tdata = r.element()
+            except (EOFError, ValueError):           # points past the end (a cut-off file)
+                continue
             if tid == target:
                 found[tid] = (tdata, tsize)
     return found

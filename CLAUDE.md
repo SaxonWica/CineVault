@@ -293,6 +293,14 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `stream.probe` codecs (MKV Tracks, MP4 stsd; cached per file version), `cast` / `cast_hevc` verdicts for the
   default Chromecast receiver (H.264 [+HEVC], AAC/MP3/Opus/Vorbis/FLAC default audio track, MP4/MKV/WebM, 1080p
   unless HEVC) and SRT/VTT subtitles. The phone decides its own Play from `MediaSource.isTypeSupported`.
+  Text subtitle tracks inside MKV files (SRT/ASS/WebVTT, zlib or header-stripped) are offered too (`inner: true`,
+  `/api/m/isubs/<id>/<n>/<track>.vtt`, `.../state`; `stream.inner_subs` from `probe`, `read_inner_subs`): when the
+  Cues list the track's blocks (mkvmerge) only those are read; otherwise every Cluster is walked (reads about
+  the whole file, 1 MB pieces) and all text tracks are kept. Results go to `data/subcache/` (per path+size+mtime,
+  last 1,000); opening a title queues its likely track (`prepare_inner`, one background worker) and the player
+  shows "Reading the subtitles…" with a percentage until the track loads. English first, a file before a track
+  inside; only unknown-language subtitles: the first is picked. Picture subtitles (PGS, VobSub) are left to VLC
+  (`picture_subs`), which shows tracks inside the file itself (no `subtitles_location`).
   `/api/m/stream/<id>/<n>/<name>` is the file with Range (`send_file(conditional=True)`, CORS for the Chromecast),
   `/api/m/subs/.../<file>.vtt` converts SRT, `/api/m/subfile/...` is the raw file for VLC, `/api/m/playlist/<id>.m3u`
   a season for VLC. VLC opens through an Android `intent://` with `S.title` / `S.subtitles_location`. Casting uses
