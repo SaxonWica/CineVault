@@ -114,6 +114,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   name, no film of its own, no season/episode/part sub-folders, sub-folders mostly titles; seasons of one show with
   different release suffixes stay a series). Its quality/edition pass to the titles inside, and a "... Collection" /
   trilogy / saga name becomes their collection. So scanning a drive root gives the same titles as its main folder.
+  A "[PACK] X" folder is a collection of titles, unless most of what it holds are episode-numbered videos
+  (`scanner._pack_is_one_series`: "[PACK] Band of Brothers" with E01...E10), then it is one series.
 - The subtitle check calls a `tick` before every file: Stop (`job["cancel"]`) works inside a title with many files,
   and a 5 ms pause per file keeps the server answering during big scans. The rescan page asks before scanning a
   folder other than the drive's last scanned one.

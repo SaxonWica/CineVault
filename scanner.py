@@ -398,6 +398,8 @@ def _entries_of(e, report, depth=0):
     """The scan entries of one item of a folder: a title, a [PACK] collection's titles, a series' seasons, or the
     titles inside a category folder ("Series", "Movies", "1080p TrueHD"), which is looked through."""
     is_dir = e.is_dir(follow_symlinks=False)
+    if is_dir and e.name.upper().startswith("[PACK]") and _pack_is_one_series(e.path):
+        return series_entries(e.path, e.name[6:].strip() or e.name)   # "[PACK] Band of Brothers": E01...E10
     if is_dir and e.name.upper().startswith("[PACK]"):
         coll = e.name[6:].strip() or None
         out = []
@@ -429,6 +431,19 @@ def _entries_of(e, report, depth=0):
         if ent["videos"] or ent["size_bytes"]:
             return [ent]
     return []
+
+
+def _pack_is_one_series(path):
+    """A "[PACK]" folder that holds the episodes of one show (at least two episode-numbered videos, and they are
+    most of what it holds) is that series, not a collection of separate titles."""
+    try:
+        items = [c for c in _listdir(path) if c.name.lower() not in SKIP_DIRS and not c.name.startswith(".")
+                 and not (c.is_dir() and PART_DIR_RX.match(c.name))]
+    except ValueError:
+        return False
+    titles = [c for c in items if c.is_dir() or os.path.splitext(c.name)[1].lower() in VIDEO_EXT]
+    episodes = [c for c in titles if not c.is_dir() and episode_info(c.name)[1] is not None]
+    return len(episodes) >= 2 and len(episodes) * 2 > len(titles)
 
 
 CATEGORY_MAX_DEPTH = 3
