@@ -1693,7 +1693,9 @@ def omdb_search():
     with db.connect() as conn:
         key, tkey = metadata.api_key(conn), metadata.tmdb_key(conn)
     year = request.args.get("year") or None
-    results = metadata.search(key, request.args.get("q", ""), year, request.args.get("type") or None, tmdb=tkey)
+    title = request.args.get("title") or None       # the item's own title, for an IMDb ID nobody knows yet
+    results = metadata.search(key, request.args.get("q", ""), year, request.args.get("type") or None, tmdb=tkey,
+                              title=title)
     if not results and year:  # retry without the year
         results = metadata.search(key, request.args.get("q", ""), None, request.args.get("type") or None, tmdb=tkey)
     return jsonify(results)
@@ -1776,7 +1778,7 @@ def match_item(item_id):
     with db.connect() as conn:
         if not conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone():
             abort(404)
-        metadata.refresh_title(conn, imdb_id)
+        metadata.refresh_title(conn, imdb_id, data.get("tmdb_id"), data.get("tmdb_type"))
         metadata.link_item(conn, item_id, imdb_id, data.get("apply_to_copies", True), source="manual")
         return jsonify(load_item(conn, item_id))
 

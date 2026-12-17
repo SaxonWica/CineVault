@@ -69,7 +69,7 @@ def test_key(key):
     return bool(data)
 
 
-def search(key, query, year=None, kind=None, tmdb=None):
+def search(key, query, year=None, kind=None, tmdb=None, title=None):
     """Candidates for a manual match. Returns a list of {imdb_id, title, year, type, poster}.
 
     With a TMDB key, TMDB's results are added: TMDB also knows original and alternative titles,
@@ -81,6 +81,10 @@ def search(key, query, year=None, kind=None, tmdb=None):
         rec = tmdb_record(tmdb, m.group(1))
         if rec:
             return [{**_brief(rec), "via": "TMDB"}]
+        if title:
+            # A new IMDb page neither OMDb nor TMDB links to yet ("Lamaran" 2015, tt40713807): offer TMDB's films
+            # of that title, to take their details under the IMDb ID typed.
+            return tmdb_unlinked(tmdb, m.group(1), title, year, kind)
     if tmdb and not m and (query or "").strip():
         seen = {r["imdb_id"] for r in out}
         for c in tmdb_candidates(tmdb, query, year, kind):
@@ -658,7 +662,37 @@ def tmdb_record(key, imdb_id):
         hit, tv = found["tv_results"][0], True
     if not hit:
         return None
-    d = _tmdb_get(key, f"/{'tv' if tv else 'movie'}/{hit['id']}", append_to_response="credits")
+    return tmdb_record_by_id(key, hit["id"], imdb_id, tv)
+
+
+def tmdb_unlinked(key, imdb_id, title, year=None, kind=None, limit=6):
+    """TMDB's films (or series) called `title`, offered for an IMDb ID that neither OMDb nor TMDB knows: each as a
+    match candidate carrying the typed IMDb ID plus `tmdb_id` / `tmdb_type`. Results TMDB links to another IMDb ID
+    are a different film and are left out."""
+    out = []
+    kinds = ["tv"] if kind == "series" else ["movie"] if kind in ("movie", "episode") else ["movie", "tv"]
+    for k in kinds:
+        params = {"query": title.strip()}
+        res = _tmdb_get(key, f"/search/{k}", **params).get("results", [])
+        if year:          # the right year first, without dropping the rest (a disc's year is often off)
+            res.sort(key=lambda r: abs(int(((r.get("release_date") or r.get("first_air_date") or "0")[:4]) or 0) - int(year)))
+        for r in res[:limit]:
+            linked = _tmdb_get(key, f"/{k}/{r['id']}/external_ids").get("imdb_id")
+            if linked and linked != imdb_id:
+                continue
+            date = r.get("first_air_date" if k == "tv" else "release_date") or ""
+            name, orig = r.get("name" if k == "tv" else "title"), r.get("original_name" if k == "tv" else "original_title")
+            out.append({"imdb_id": imdb_id, "tmdb_id": r["id"], "tmdb_type": k,
+                        "title": name if not orig or orig == name else f"{name} / {orig}",
+                        "year": date[:4] or None, "type": "series" if k == "tv" else "movie",
+                        "poster": TMDB_IMG.format(r["poster_path"]) if r.get("poster_path") else None,
+                        "via": "TMDB", "pair": True})
+    return out
+
+
+def tmdb_record_by_id(key, tmdb_id, imdb_id, tv=False):
+    """The OMDb-shaped record of TMDB film (or series) `tmdb_id`, under the IMDb ID given."""
+    d = _tmdb_get(key, f"/{'tv' if tv else 'movie'}/{tmdb_id}", append_to_response="credits")
     if not d:
         return None
     crew = (d.get("credits") or {}).get("crew") or []
@@ -690,7 +724,7 @@ def tmdb_record(key, imdb_id):
         "Country": names([c.get("name") for c in d.get("production_countries") or []]),
         "Poster": TMDB_IMG.format(d["poster_path"]) if d.get("poster_path") else None,
         "totalSeasons": str(d["number_of_seasons"]) if tv and d.get("number_of_seasons") else None,
-        "Ratings": [], "_source": "TMDB",
+        "Ratings": [], "_source": "TMDB", "_tmdb_id": d.get("id"), "_tmdb_type": "tv" if tv else "movie",
     }
 
 
@@ -815,9 +849,20 @@ def fetch_for_item(conn, item_id):
     return imdb_id
 
 
-def refresh_title(conn, imdb_id):
-    """Fetch a title again; from TMDB when OMDb does not have it (yet)."""
+def refresh_title(conn, imdb_id, tmdb_id=None, tmdb_type=None):
+    """Fetch a title again; from TMDB when OMDb does not have it (yet). A title paired by hand with a TMDB entry
+    that TMDB does not link to the IMDb ID (`tmdb_id`, or the one stored with it) is read from that entry."""
     data = _call(api_key(conn), i=imdb_id, plot="full") or tmdb_record(tmdb_key(conn), imdb_id)
+    if not data:
+        if not tmdb_id:
+            r = conn.execute("SELECT raw_json FROM titles WHERE imdb_id = ?", (imdb_id,)).fetchone()
+            try:
+                old = json.loads(r["raw_json"]) if r and r["raw_json"] else {}
+            except ValueError:
+                old = {}
+            tmdb_id, tmdb_type = old.get("_tmdb_id"), old.get("_tmdb_type")
+        if tmdb_id and tmdb_key(conn):
+            data = tmdb_record_by_id(tmdb_key(conn), int(tmdb_id), imdb_id, tmdb_type == "tv")
     if not data:
         raise OmdbError(f"{imdb_id} was found neither on OMDb nor on TMDB")
     return save_title(conn, data)

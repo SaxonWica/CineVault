@@ -3787,14 +3787,18 @@ function openMatch(it, onDone) {
     const res = $("#mres", m.el);
     res.innerHTML = `<div class="loading">Searching…</div>`;
     try {
-      const q = new URLSearchParams({ q: $("#mq", m.el).value, year: $("#my", m.el).value, type: $("#mt", m.el).value });
+      const q = new URLSearchParams({ q: $("#mq", m.el).value, year: $("#my", m.el).value, type: $("#mt", m.el).value, title: it.title });
       const list = await api(`/api/omdb/search?${q}`);
-      res.innerHTML = list.length ? list.map(r => `
-        <div class="match-row" data-imdb="${esc(r.imdb_id)}">
+      const paired = list.some(r => r.pair);
+      res.innerHTML = (paired ? `<div class="match-pair-note">Neither OMDb nor TMDB knows <b>${esc(list[0].imdb_id)}</b> yet (a new IMDb page).
+          TMDB has these titles called “${esc(it.title)}” without an IMDb ID: pick the right one to use its details under ${esc(list[0].imdb_id)}.
+          IMDb ratings follow once OMDb has the page (Refresh ratings).</div>` : "")
+        + (list.length ? list.map(r => `
+        <div class="match-row" data-imdb="${esc(r.imdb_id)}" ${r.tmdb_id ? `data-tmdb="${r.tmdb_id}" data-tmdb-type="${esc(r.tmdb_type)}"` : ""}>
           ${r.poster ? `<img src="${esc(r.poster)}" alt="" onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<div class="noimg"></div>`}
           <div style="flex:1"><b>${esc(r.title)}</b><div class="muted">${esc(r.year)} · ${esc(r.type)} · ${esc(r.imdb_id)}${r.via ? ` · <span title="Found on TMDB, which also knows original and alternative titles. IMDb may list it under another name.">via ${esc(r.via)}</span>` : ""}</div></div>
           <span class="btn small">Use this</span></div>`).join("")
-        : `<div class="empty" style="padding:30px">No results. Try a shorter title, or remove the year.</div>`;
+        : `<div class="empty" style="padding:30px">No results. Try a shorter title, or remove the year.${/^\s*tt\d+\s*$/.test($("#mq", m.el).value) ? " Neither OMDb nor TMDB knows this IMDb ID, and TMDB has nothing called “" + esc(it.title) + "”." : ""}</div>`);
     } catch (e) { res.innerHTML = `<div class="empty" style="padding:30px">${esc(e.message)}</div>`; }
   };
   m.on("search", search);
@@ -3804,7 +3808,8 @@ function openMatch(it, onDone) {
     if (!row) return;
     row.style.opacity = .5;
     try {
-      let fresh = await api(`/api/items/${it.id}/match`, { method: "POST", body: { imdb_id: row.dataset.imdb, apply_to_copies: $("#mcopies", m.el).checked } });
+      let fresh = await api(`/api/items/${it.id}/match`, { method: "POST", body: { imdb_id: row.dataset.imdb, apply_to_copies: $("#mcopies", m.el).checked,
+        tmdb_id: row.dataset.tmdb ? Number(row.dataset.tmdb) : undefined, tmdb_type: row.dataset.tmdbType } });
       m.close();
       toast("Matched", "ok");
       fresh = await offerImdbNames(fresh);

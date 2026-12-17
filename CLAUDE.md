@@ -184,7 +184,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   that answer when it is the title plus a meaningful word (`metadata.adds_word`) and goes on to TMDB.
 - New releases are on IMDb weeks before OMDb has them. `metadata.tmdb_record` builds an OMDb-shaped record from
   TMDB (no ratings or votes; `_source: TMDB`, shown as `meta.from_tmdb`), used by the match search for an IMDb
-  ID, `refresh_title` and the TMDB matching step when OMDb returns nothing. Library search for `tt…` or an IMDb
+  ID, `refresh_title` and the TMDB matching step when OMDb returns nothing.
+  An IMDb ID neither knows yet (a brand-new IMDb page: "Lamaran" tt40713807) makes the match window list TMDB's
+  titles of the item's name that TMDB links to no other IMDb ID (`metadata.tmdb_unlinked`, `/api/omdb/search?title=`);
+  picking one saves `tmdb_record_by_id` under the typed IMDb ID (`/match` with `tmdb_id` / `tmdb_type`, kept in
+  `raw_json` as `_tmdb_id` so `refresh_title` can read it again until OMDb has the page). Library search for `tt…` or an IMDb
   link lists the titles matched to that ID.
 - Copies of an item (`metadata.copies_sql`): same norm title and year, or for a series every season with the same
   norm title whatever its year. Matching by hand (`link_item`) moves the copies that are unmatched or share the
