@@ -116,6 +116,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   trilogy / saga name becomes their collection. So scanning a drive root gives the same titles as its main folder.
   A "[PACK] X" folder is a collection of titles, unless most of what it holds are episode-numbered videos
   (`scanner._pack_is_one_series`: "[PACK] Band of Brothers" with E01...E10), then it is one series.
+- Disc images: a folder of ISO/NRG/IMG files of at least two different titles (4TB-A `Movies DVD`) is a category
+  (`scanner.is_disc_image_shelf`), so each image is one title with its format (`ISO`, `NRG`) as `container`. A disc
+  type in front of the name becomes the edition (`MEDIA_PREFIX_RX`: "DVD5 - Bravo.iso" -> Bravo, remark DVD5; DVD9,
+  VCD...), a bracketed remark of a disc image goes to `note` ("Jomblo (Incomplete)"), and "Arisan Disc 1" becomes
+  "Arisan - Disc 1" (discs stay separate titles, so they are never each other's duplicates).
 - The subtitle check calls a `tick` before every file: Stop (`job["cancel"]`) works inside a title with many files,
   and a 5 ms pause per file keeps the server answering during big scans. The rescan page asks before scanning a
   folder other than the drive's last scanned one.

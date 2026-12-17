@@ -2604,7 +2604,7 @@ function renderScanConfirm(scan, drives, facets) {
         entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
           size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null,
-          audio: e.audio || null, subtitle: e.subtitle || null,
+          audio: e.audio || null, subtitle: e.subtitle || null, note: e.note || null,
           path: e.path, name: e.name, main_file: e.main_file || null, files: e.files || null,
           match_id: isRescan && e.match ? e.match.id : undefined })),
         remove_ids: rm,

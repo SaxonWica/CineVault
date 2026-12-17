@@ -28,6 +28,7 @@ REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half[ -]?sbs)\b"), ("3D-FULLSBS", r"\b(f
              ("WebRip", r"\bweb[ ._-]?(rip|dl|hd)\b|\bwebr\b")]
 # Any web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is catalogued as WebRip and named "WebR" by the renamer.
 # A bare "web" only counts after the title ("Charlotte's Web" is a title, "Avedon 2026 1080p WEB" a release).
+QUALITY_RX_ANY = re.compile("|".join(rx for _, rx in QUALITY_RX), re.I)
 WEB_RX = re.compile(r"\bweb(?:[ ._-]?(?:rip|dl|hd|r))?\b", re.I)
 # Release-name words that mark the end of the title part.
 TAG_RX = re.compile(r"\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|web-?dl|web-?rip|webrip|webr|web-?hd|"
@@ -37,6 +38,13 @@ YEAR_RX = re.compile(r"[\[(\s._-]((?:19[0-9]|20[0-9])[0-9])(?=[\])\s._-]|$)")
 SEASON_RX = re.compile(r"\b(?:s(\d{1,2})(?:e\d{1,3})?|season[ ._-]?(\d{1,2}))\b", re.I)
 # A download site's name in front: "www.UIndex.org    -    Backrooms 2026 ...", "[ www.Site.com ] - Title"
 SITE_PREFIX_RX = re.compile(r"^\s*\[?\s*(?:www\.[\w.-]+|[\w-]+\.(?:org|com|net|to|cc|xyz))\s*\]?\s*-\s+", re.I)
+# Disc images named by their disc type in front: "DVD5 - Arisan Disc 1.iso", "VCD - Selendang Rocker 1.nrg"
+MEDIA_PREFIX_RX = re.compile(r"^\s*(DVD5|DVD9|DVD|SVCD|VCD|BD25|BD50)\s*-\s+", re.I)
+DISC_IMAGE_EXT = {".iso", ".nrg", ".img"}
+# A remark in brackets after the title: "Jomblo (Incomplete)", "Oshin (Not Original)" (a year is not a remark)
+NOTE_RX = re.compile(r"\s*[(\[]\s*([^()\[\]]*?[A-Za-z][^()\[\]]*?)\s*[)\]]\s*$")
+# "Arisan Disc 1" -> "Arisan - Disc 1", so matching can try the title without the disc number
+DISC_NO_RX = re.compile(r"(?i)\s*-?\s*\b(disc|disk|cd|dvd)[ ._-]?(\d{1,2})$")
 
 
 # The film's language as the collection writes it after the year: "Emergency Declaration [2022] KR TrueHD".
@@ -75,6 +83,17 @@ def parse_name(name):
     if os.path.splitext(name)[1].lower() in VIDEO_EXT:
         base = os.path.splitext(name)[0]
     base = SITE_PREFIX_RX.sub("", base) or base
+    media = None
+    pm = MEDIA_PREFIX_RX.match(base)
+    if pm and base[pm.end():].strip():
+        media = pm.group(1).upper()
+        base = base[pm.end():]
+    note = None
+    nm = NOTE_RX.search(base)
+    if nm and (media or os.path.splitext(name)[1].lower() in DISC_IMAGE_EXT) and not YEAR_RX.search(" " + nm.group(0)) and nm.start() > 0 and not TAG_RX.search(nm.group(1)) \
+            and not QUALITY_RX_ANY.search(nm.group(1)):
+        note = nm.group(1).strip()
+        base = base[:nm.start()]
     text = base
     if text.count(" ") < 2 and (text.count(".") >= 2 or text.count("_") >= 2):
         text = re.sub(r"[._]", " ", text)
@@ -108,7 +127,13 @@ def parse_name(name):
     web = bool(re.search(REMARK_RX[-1][1], low) or WEB_RX.search(low[cut:]))
     if not remark:
         remark = next((r for r, rx in REMARK_RX[4:-1] if re.search(rx, low)), None) or ("WebRip" if web else None)
-    return {"title": title, "year": year, "quality": quality, "remark": remark, "season": season, "web": web}
+    if media:
+        remark = remark or media
+        d = DISC_NO_RX.search(title)
+        if d and d.start() > 0:
+            title = f"{title[:d.start()].rstrip(' -')} - {d.group(1).capitalize()} {int(d.group(2))}"
+    return {"title": title, "year": year, "quality": quality, "remark": remark, "season": season, "web": web,
+            "note": note}
 
 
 def _walk(path):
@@ -161,7 +186,7 @@ def _entry(path, name, is_dir, collection=None):
         "path": path, "name": name, "is_dir": is_dir, "size_bytes": size, "videos": videos,
         "title": info["title"], "year": info["year"], "quality": info["quality"], "remark": info["remark"],
         "container": container, "kind": kind, "season": info["season"], "episodes": episodes,
-        "collection": collection, "main_file": main,
+        "collection": collection, "main_file": main, "note": info.get("note"),
     }
 
 
@@ -465,6 +490,8 @@ def is_category(path, name):
         items = list(os.scandir(path))
     except OSError:
         return False
+    if is_disc_image_shelf(items):
+        return True
     subs = []
     for i in items:
         try:
@@ -497,6 +524,27 @@ def is_category(path, name):
                 or d.name.upper().startswith("[PACK]") or _holds_video(d.path) or looks_like_series(d.path, d.name, nested=False):
             titled += 1
     return titled >= 2 and titled * 2 >= len(subs)
+
+
+def is_disc_image_shelf(items):
+    """A folder of disc images, each a title of its own ("Movies DVD": "DVD5 - Arisan Disc 1.iso", "DVD5 - Bravo.iso",
+    ...): at least two images of at least two different titles, and its big videos are mostly images. The discs of
+    one film (only "X Disc 1" and "X Disc 2") stay one title."""
+    images, other, titles = 0, 0, set()
+    for i in items:
+        try:
+            ext = os.path.splitext(i.name)[1].lower()
+            if not i.is_file() or ext not in VIDEO_EXT or i.stat().st_size < BIG_VIDEO:
+                continue
+        except OSError:
+            continue
+        if ext in DISC_IMAGE_EXT:
+            images += 1
+            t = parse_name(i.name)["title"]
+            titles.add(db.norm(DISC_NO_RX.sub("", re.sub(r"(?i)\s*-?\s*\bpart[ ._-]?\d{1,2}$", "", t))))
+        else:
+            other += 1
+    return images >= 2 and len(titles) >= 2 and images > other
 
 
 def _holds_video(path):
