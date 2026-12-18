@@ -1191,6 +1191,15 @@ def organize_move_stop():
     return jsonify({"dropped": dropped, **mover.job.status()})
 
 
+@app.delete("/api/organize/move/<int:item_id>")
+def organize_move_drop(item_id):
+    """Cancel one waiting title of the Move files queue (not the one being copied: stop the job for that)."""
+    local_only("Moving files")
+    if not mover.job.drop(item_id):
+        abort(409, "That title is not waiting any more: it is being moved now, or has been.")
+    return jsonify(mover.job.status())
+
+
 @app.get("/api/tools/collections")
 def collections_plan():
     """Extra tools → Update Collection: film franchises with titles together on one drive that have no collection."""
@@ -2645,7 +2654,7 @@ def _git_fetch_with_progress(log):
     return code, "\n".join(out)
 
 
-def _run_update():
+def _run_update(force=False):
     log = []
 
     def publish():
@@ -2701,7 +2710,12 @@ def _run_update():
         else:
             log.append("\nrequirements.txt did not change: no libraries to install.")
 
-        if SUPERVISED:
+        if SUPERVISED and not force and _move_running():     # a move started while updating: leave it be
+            log.append("\nFiles are being moved (Organize → Move files), so the server was not restarted.")
+            _update_state(running=False, done=True, ok=True, restarting=False, percent=100,
+                          label="Updated. Restart the server when the move has finished to use the new version.",
+                          output="\n".join(log).strip())
+        elif SUPERVISED:
             log.append("\nRestarting the server…")
             _update_state(running=False, done=True, ok=True, restarting=True, step="restart", percent=85,
                           label="Restarting the server", output="\n".join(log).strip())
@@ -2720,17 +2734,43 @@ def system_update_status():
         return jsonify(dict(UPDATE))
 
 
+def _move_running():
+    """What Organize → Move files is doing, when it is: {title, queued, percent}; else None. A restart stops it."""
+    s = mover.job.status()
+    if not s.get("running") or not (s.get("current") or s.get("queue")):
+        return None
+    total = s.get("total_bytes") or 0
+    return {"title": (s.get("current") or {}).get("name"), "queued": len(s.get("queue") or []),
+            "percent": round(100 * (s.get("done_bytes") or 0) / total) if total else None}
+
+
+def _refuse_during_move(what):
+    """409 with the move's details unless the request says force: the page asks the user first."""
+    if (request.get_json(silent=True) or {}).get("force"):
+        return None
+    move = _move_running()
+    if not move:
+        return None
+    return jsonify({"error": f"Files are being moved (Organize → Move files). {what} would stop the move.",
+                    "move": move}), 409
+
+
 @app.post("/api/system/update")
 def system_update():
-    """Start the update: git fetch + fast-forward, install requirements if they changed, restart."""
+    """Start the update: git fetch + fast-forward, install requirements if they changed, restart.
+    While files are being moved it answers 409 with the move, unless {force: true}."""
     local_only("Updating the server")
+    busy = _refuse_during_move("Updating restarts the server, which")
+    if busy:
+        return busy
+    force = bool((request.get_json(silent=True) or {}).get("force"))
     with UPDATE_LOCK:
         if UPDATE.get("running"):
             abort(409, "An update is already running.")
         UPDATE.clear()
         UPDATE.update(running=True, done=False, ok=None, updated=False, restarting=False, changes=[],
                       step="check", label="Starting the update", percent=0, output="")
-    threading.Thread(target=_run_update, daemon=True).start()
+    threading.Thread(target=_run_update, args=(force,), daemon=True).start()
     return system_update_status()
 
 
@@ -2739,6 +2779,9 @@ def system_restart():
     local_only("Restarting the server")
     if not SUPERVISED:
         abort(400, "This server was not started with `python app.py`, so it cannot restart itself. Restart it by hand.")
+    busy = _refuse_during_move("Restarting")
+    if busy:
+        return busy
     schedule_restart()
     return jsonify({"restarting": True})
 

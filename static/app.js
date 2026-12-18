@@ -1162,7 +1162,7 @@ const TOOLS = [
   { id: "imdbtitles", lookup: true, name: "IMDb titles", icon: "🎞",
     text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
   { id: "collections", name: "Update Collection", icon: "▤",
-    text: "Film franchises with titles together on one drive get the franchise's name as their collection (\"Harry Potter\"), where they have none. You tick which franchises and can edit the name, and can undo it. Also lists the films of each franchise you are missing (TMDB)." },
+    text: "Film franchises with all their titles together on one drive get the franchise's name as their collection (\"Harry Potter\"), where they have none. You tick which franchises and can edit the name, and can undo it. Also lists the films of each franchise you are missing (TMDB)." },
   { id: "sync", name: "Sync from server", icon: "⟳",
     text: "Copy the home server's catalogue onto this computer: its database (drives, titles, matches) and posters. Replaces what is here (a backup is kept). Video files are not copied." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
@@ -1177,14 +1177,14 @@ async function loadMissing(cid) {
 function missingHtml(r, { all = false } = {}) {
   if (r.error) return `<div class="danger-text">${esc(r.error)}</div>`;
   const show = r.parts.filter(p => all || !p.owned);
-  const head = r.missing || r.coming
-    ? `${r.missing ? `<b class="miss-n">${r.missing} missing</b>` : "Nothing missing"}${r.coming ? ` · ${r.coming} not released yet` : ""} · you have ${r.parts.length - r.missing - r.coming} of ${r.parts.length}`
+  const head = r.missing
+    ? `<b class="miss-n">${r.missing} missing</b> · you have ${r.parts.length - r.missing} of ${r.parts.length}`
     : `<span class="ok-text">Complete: you have all ${r.parts.length} films</span>`;
   return `<div class="miss-head">${head}</div>
-    ${show.length ? `<div class="miss-parts">${show.map(p => `<div class="miss-part ${p.owned ? "owned" : p.released ? "missing" : "coming"}">
+    ${show.length ? `<div class="miss-parts">${show.map(p => `<div class="miss-part ${p.owned ? "owned" : "missing"}">
         <img loading="lazy" src="${esc(p.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
         <div><div class="t">${p.owned ? `<a href="#" data-open="${p.item_id}">${esc(p.title)}</a>` : esc(p.title)}</div>
-          <div class="faint">${esc(p.year || "no date")}${p.owned ? " · you have it" : p.released ? " · missing" : ` · ${p.date ? `comes out ${esc(p.date)}` : "announced"}`}</div>
+          <div class="faint">${esc(p.year || "no date")}${p.owned ? " · you have it" : " · missing"}</div>
           <div class="miss-links"><a href="https://www.themoviedb.org/movie/${p.tmdb_id}" target="_blank" rel="noopener">TMDB</a>${p.imdb_id ? ` <a href="https://www.imdb.com/title/${esc(p.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}</div></div>
       </div>`).join("")}</div>` : ""}`;
 }
@@ -1213,7 +1213,7 @@ async function renderMissingFilms(body) {
   const draw = () => {
     const fs = shown(), checked = fs.filter(f => f.result), missing = checked.filter(f => f.result.missing);
     $("#mfSum").textContent = `${fs.length} franchises · ${checked.length} checked · ${missing.length} with missing films (${missing.reduce((n, f) => n + f.result.missing, 0)} films)`;
-    $("#mfList").innerHTML = fs.filter(f => !onlyMissing || !f.result || f.result.missing || f.result.coming || f.result.error).map(f => `
+    $("#mfList").innerHTML = fs.filter(f => !onlyMissing || !f.result || f.result.missing || f.result.error).map(f => `
       <div class="miss-card" data-cid="${f.cid}">
         <div class="uc-head"><b>${esc(f.name)}</b><span class="faint">you have ${f.owned}</span><span class="spacer" style="flex:1"></span>
           ${f.result ? "" : `<button class="btn small" data-check="${f.cid}">Check</button>`}</div>
@@ -1255,7 +1255,7 @@ async function renderMissingFilms(body) {
   draw();
 }
 
-/* Update Collection: film franchises with titles together on one drive get the franchise name as collection. */
+/* Update Collection: film franchises with all their titles together on one drive get the franchise name as collection. */
 async function renderCollections(params) {
   const tab = params?.get("tab") === "missing" ? "missing" : "set";
   view.innerHTML = `
@@ -1265,12 +1265,14 @@ async function renderCollections(params) {
       <button class="${tab === "missing" ? "on" : ""}" onclick="location.hash='#/tools/collections?tab=missing'">Missing films</button></div>
     ${tab === "missing" ? `<div class="page-head"><div><h1>Missing films</h1>
       <div class="sub">For every TMDB franchise you have films of, the films of it you do not have on any drive, in any version. Released films you are
-        missing are listed first; films not released yet are shown as coming. Found by title and year, or by IMDb ID. Nothing is changed.</div></div></div>
+        missing are listed; films not released yet are left out. Found by title and year, or by IMDb ID. Nothing is changed.</div></div></div>
       <div id="mfBody"></div>` : `<div class="page-head"><div><h1>Update Collection</h1>
-      <div class="sub">Film franchises with two or more titles together on one drive, where some of them have no collection yet. Ticked
+      <div class="sub">Film franchises whose titles (two or more, in one resolution) are all together on one drive, where some of them have no
+        collection yet; a franchise still spread over drives waits until Organize has brought it together. Ticked
         franchises give those titles the franchise's name as collection ("Harry Potter"); titles that already have a collection keep it.
         Franchises are found as on the Organize page (TMDB franchise, your collections, similar names) and each resolution separately.
-        Franchises found only by similar names are not ticked for you. Only the catalogue changes, and you can undo it afterwards.</div></div></div>
+        Press Set next to a name to set that franchise now, or tick several and set them together; nothing is ticked at first.
+        Only the catalogue changes, and you can undo it afterwards.</div></div></div>
     <div id="ucBody"><div class="loading">Looking for franchises…</div></div>`}`;
   if (tab === "missing") return renderMissingFilms($("#mfBody"));
   let plan;
@@ -1284,7 +1286,8 @@ async function renderCollections(params) {
     body.innerHTML = `${tmdbNote}<div class="empty"><h2>Nothing to update</h2><p>Every franchise's titles that are together on one drive already have a collection.</p></div>`;
     return;
   }
-  const ticked = new Set(list.filter(g => g.likely).map(g => g.key));
+  const ticked = new Set();          // nothing ticked at first: the user picks, or presses Set on one card
+  const doneSet = {};                // key -> {changed, undo} for cards set one at a time
   let filter = "";
   body.innerHTML = `${tmdbNote}
     <div class="toolbar rv-tools">
@@ -1299,23 +1302,31 @@ async function renderCollections(params) {
     <div class="bulkbar scan-foot"><b id="ucCount"></b><span class="spacer" style="flex:1"></span>
       <button class="btn primary" id="ucGo"></button></div>`;
   const shown = () => list.filter(g => !filter || db_norm(`${g.name} ${g.members.map(m => m.title).join(" ")}`).includes(db_norm(filter)));
-  const todo = () => list.filter(g => ticked.has(g.key) && g.name.trim());
+  const todo = () => list.filter(g => ticked.has(g.key) && g.name.trim() && !doneSet[g.key]);
   const count = () => {
     const gs = todo(), n = gs.reduce((a, g) => a + g.fill, 0);
-    $("#ucCount").textContent = `${gs.length} of ${list.length} franchises ticked`;
+    $("#ucCount").textContent = `${gs.length} of ${list.filter(g => !doneSet[g.key]).length} franchises ticked`;
     $("#ucGo").textContent = `Set the collection of ${n} title${n === 1 ? "" : "s"}…`;
     $("#ucGo").disabled = !n;
   };
   const draw = () => {
-    $("#ucList").innerHTML = shown().map(g => `
+    $("#ucList").innerHTML = shown().map(g => doneSet[g.key] ? `
+      <div class="uc-card done" data-key="${esc(g.key)}">
+        <div class="uc-head"><span class="uc-ok">✓</span><b>${esc(g.name.trim())}</b>
+          <span class="org-res">${esc(g.res)}</span><span class="drive-cell">${esc(g.drive)}</span>
+          <span class="faint">set as the collection of ${doneSet[g.key].changed} title${doneSet[g.key].changed === 1 ? "" : "s"}</span>
+          <span class="spacer" style="flex:1"></span>
+          ${doneSet[g.key].undo ? `<button class="btn small" data-undo="1">Undo</button>` : ""}</div>
+      </div>` : `
       <div class="uc-card ${ticked.has(g.key) ? "on" : ""}" data-key="${esc(g.key)}">
         <div class="uc-head">
           <input type="checkbox" class="uc-tick" ${ticked.has(g.key) ? "checked" : ""} aria-label="Tick">
           <input type="text" class="uc-name" value="${esc(g.name)}" title="The collection name to give; edit it if you like">
+          <button class="btn small primary" data-set="1" title="Give this franchise's titles without a collection this name now">Set</button>
           ${g.own ? `<span class="faint" title="Titles of this franchise on ${esc(g.drive)} already use this collection name">your name</span>` : ""}
           <span class="org-res">${esc(g.res)}</span>
           <span class="drive-cell">${esc(g.drive)}</span>
-          <span class="faint">${g.titles === g.of ? `all ${g.of} titles` : `${g.titles} of ${g.of} titles`} on this drive</span>
+          <span class="faint">all ${g.of} titles on this drive</span>
           ${g.signals.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
           ${g.cid ? `<span class="spacer" style="flex:1"></span><button class="btn small ghost" data-miss="${g.cid}" title="Which films of this franchise you do not have (TMDB)">Check missing</button>` : ""}
         </div>
@@ -1337,11 +1348,38 @@ async function renderCollections(params) {
   ucList.addEventListener("input", e => {
     if (!e.target.matches(".uc-name")) return;
     list.find(g => g.key === e.target.closest(".uc-card").dataset.key).name = e.target.value;
+    e.target.parentElement.querySelector("[data-set]").disabled = !e.target.value.trim();
     count();
   });
   ucList.addEventListener("click", async e => {
     const a = e.target.closest("[data-open]");
     if (a) { e.preventDefault(); return openItem(Number(a.dataset.open)); }
+    const card = e.target.closest(".uc-card"), g = card && list.find(x => x.key === card.dataset.key);
+    const set = e.target.closest("[data-set]");
+    if (set && g) {             // this franchise only, right away (undo on the card)
+      set.disabled = true; set.textContent = "Setting…";
+      try {
+        const res = await api("/api/tools/collections/apply", { method: "POST",
+          body: { groups: [{ name: g.name.trim(), drive: g.drive, ids: g.members.filter(x => !x.collection).map(x => x.id) }] } });
+        doneSet[g.key] = res;
+        ticked.delete(g.key);
+        refreshAfterChange();
+        draw();
+      } catch (err) { toast(err.message, "err"); set.disabled = false; set.textContent = "Set"; }
+      return;
+    }
+    const u = e.target.closest("[data-undo]");
+    if (u && g) {
+      u.disabled = true;
+      try {
+        const r = await api("/api/tools/collections/undo", { method: "POST", body: { token: doneSet[g.key].undo } });
+        toast(`Restored ${r.restored} title${r.restored === 1 ? "" : "s"}`, "ok");
+        delete doneSet[g.key];
+        refreshAfterChange();
+        draw();
+      } catch (err) { toast(err.message, "err"); u.disabled = false; }
+      return;
+    }
     const b = e.target.closest("[data-miss]");
     if (!b) return;
     b.disabled = true; b.textContent = "Checking…";
@@ -1352,6 +1390,7 @@ async function renderCollections(params) {
   $("#ucFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
   $$("[data-uc]", body).forEach(b => b.onclick = () => {
     for (const g of shown()) {
+      if (doneSet[g.key]) continue;
       if (b.dataset.uc === "all" || (b.dataset.uc === "likely" && g.likely)) ticked.add(g.key); else ticked.delete(g.key);
     }
     draw();
@@ -3057,18 +3096,48 @@ async function setupServerPanel() {
     if (r.restarting) waitForRestart();
   };
 
+  // A restart stops Organize → Move files: the server answers 409 with the move, and the user decides.
+  const moveGuard = async (path, what, verb) => {
+    try { return await api(path, { method: "POST" }); }
+    catch (e) {
+      const m = e.status === 409 && e.data?.move;
+      if (!m) throw e;
+      const ok = await new Promise(res => {
+        const d = modal(`<div class="modal-body">
+            <h2>Files are being moved</h2>
+            <p>Organize → Move files is copying <b>${esc(m.title || "a title")}</b>${m.percent != null ? ` (${m.percent}% of the job done)` : ""}${m.queued ? `, with ${m.queued} more title${m.queued === 1 ? "" : "s"} waiting` : ""}.</p>
+            <p>${esc(what)} stops it. Nothing is lost: the original is only deleted after its copy checks out, and pressing Move files
+              again afterwards carries on where the copy stopped. The waiting titles have to be queued again.</p>
+            <p class="faint">Best to wait until the move has finished (see the move chip in the top bar).</p></div>
+          <div class="modal-foot"><button class="btn" data-act="no">Wait</button>
+            <button class="btn danger" data-act="yes">${esc(verb)} anyway</button></div>`,
+          { narrow: true, onClose: () => res(false) });
+        d.el.classList.add("danger-modal");
+        d.on("no", () => d.close());
+        d.on("yes", () => { res(true); d.close(); });
+      });
+      if (!ok) return null;
+      return api(path, { method: "POST", body: { force: true } });
+    }
+  };
   $("#srvUpdate").onclick = async () => {
     btns.forEach(b => b.disabled = true);
     out.hidden = true;
     setProgress(0, "Starting the update");
-    try { await api("/api/system/update", { method: "POST" }); followUpdate(); }
+    try {
+      if (!await moveGuard("/api/system/update", "Updating", "Update")) { setProgress(0, "Not updated: files are being moved."); return enable(); }
+      followUpdate();
+    }
     catch (e) { setProgress(100, e.message, "err"); toast(e.message, "err"); enable(); }
   };
   $("#srvRestart").onclick = async () => {
     if (!confirm("Restart the CineVault server now?")) return;
     btns.forEach(b => b.disabled = true);
     out.hidden = true;
-    try { await api("/api/system/restart", { method: "POST" }); waitForRestart(); }
+    try {
+      if (!await moveGuard("/api/system/restart", "Restarting", "Restart")) return enable();
+      waitForRestart();
+    }
     catch (e) { setProgress(100, e.message, "err"); toast(e.message, "err"); enable(); }
   };
 
@@ -3336,6 +3405,7 @@ async function watchMoves() {
       for (const r of s.results.filter(r => r.error)) toast(`${r.name}: ${r.error}`, "err");
       for (const r of s.results.filter(r => r.warning)) toast(`${r.name}: ${r.warning}`, "err");
       if (location.hash.startsWith("#/organize")) renderOrganize();
+      if (location.hash.startsWith("#/moves")) renderMoves();
     }
     const all = s.results.length + s.queue.length + (s.current ? 1 : 0);
     if (s.running) {
@@ -3343,7 +3413,7 @@ async function watchMoves() {
       const left = s.speed ? (s.total_bytes - s.done_bytes) / s.speed : null;
       chip.hidden = false;
       chip.className = "job-chip running move";
-      chip.innerHTML = `<a href="#/organize" title="${esc(s.current ? `${s.current.name}: ${s.current.from} → ${s.current.to}` : "")}"><span class="job-dot"></span>
+      chip.innerHTML = `<a href="#/moves" title="${esc(s.current ? `${s.current.name}: ${s.current.from} → ${s.current.to}` : "")}"><span class="job-dot"></span>
           <span>Moving <b>${Math.min(s.results.length + 1, all)}</b> / ${all}${s.current ? ` · ${esc(s.current.name)}` : ""}</span>
           <span class="job-bar"><i style="width:${Math.max(2, pct).toFixed(1)}%"></i></span>
           <span class="faint">${s.phase === "check" ? "checking · " : ""}${s.speed ? `${fmtBytes(s.speed)}/s` : ""}${left != null ? ` · ${left < 90 ? `${Math.max(1, Math.round(left))} s` : left < 5400 ? `${Math.round(left / 60)} min` : `${(left / 3600).toFixed(1)} h`} left` : ""}</span></a>
@@ -3357,7 +3427,7 @@ async function watchMoves() {
       const bad = s.results.filter(r => r.error || r.warning);
       chip.hidden = false;
       chip.className = `job-chip ${bad.length ? "move-bad" : "done"}`;
-      chip.innerHTML = `<a href="#/organize" title="${esc(bad.map(r => `${r.name}: ${r.error || r.warning}`).join("\n"))}"><span>Move files: ${esc(s.message || "")}</span></a>
+      chip.innerHTML = `<a href="#/moves" title="${esc(bad.map(r => `${r.name}: ${r.error || r.warning}`).join("\n"))}"><span>Move files: ${esc(s.message || "")}</span></a>
         <button class="job-stop" aria-label="Hide">✕</button>`;
       $(".job-stop", chip).onclick = () => { moveDoneUntil = 0; chip.hidden = true; };
     } else chip.hidden = true;
@@ -3366,6 +3436,74 @@ async function watchMoves() {
   moveTimer = setTimeout(watchMoves, moveLast?.running ? 1500 : Date.now() < moveDoneUntil ? 5000 : 60000);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) watchMoves(); });
+
+// The Move files page (#/moves, opened from the top-bar chip): the title being copied, the waiting ones (each can be
+// cancelled) and what has been done in this job. Redrawn every 1.5 s while open.
+let movesPageTimer = null;
+async function renderMoves() {
+  clearTimeout(movesPageTimer);
+  view.innerHTML = `
+    <a class="back-link" href="#/organize"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Organize</a>
+    <div class="page-head"><div><h1>Moving files</h1>
+      <div class="sub">Titles are moved one at a time: copied to their new drive, spot-checked against the original, recorded there,
+        and then the original is deleted for good. Waiting titles can be cancelled; they stay where they are.</div></div></div>
+    <div id="mvBody"><div class="loading">Loading…</div></div>`;
+  const body = $("#mvBody");
+  const left = (bytes, speed) => {
+    if (!speed) return "";
+    const t = bytes / speed;
+    return t < 90 ? `${Math.max(1, Math.round(t))} s` : t < 5400 ? `${Math.round(t / 60)} min` : `${(t / 3600).toFixed(1)} h`;
+  };
+  const draw = async () => {
+    if (!location.hash.startsWith("#/moves") || !body.isConnected) return;
+    let s;
+    try { s = await api("/api/organize/move"); }
+    catch (e) { body.innerHTML = `<div class="empty"><h2>Not available</h2><p>${esc(e.message)}</p></div>`; return; }
+    const c = s.current, waiting = s.queue, res = s.results;
+    const waitBytes = waiting.reduce((n, q) => n + q.size, 0);
+    const row = (q, extra = "") => `<td><b>${esc(q.name)}</b>${q.along?.length ? ` <span class="faint">with ${q.along.length} more season${q.along.length === 1 ? "" : "s"} in its folder</span>` : ""}${extra}</td>
+        <td class="drive-cell">${esc(q.from)} → ${esc(q.to)}</td><td class="num">${fmtBytes(q.size)}</td>`;
+    body.innerHTML = !s.running && !res.length ? `<div class="empty"><h2>Nothing is being moved</h2>
+        <p>Start moving titles with Move files on the <a href="#/organize" style="color:var(--accent)">Organize page</a>.</p></div>` : `
+      ${s.running ? `<div class="toolbar rv-tools"><span class="faint">${fmtBytes(s.done_bytes)} of ${fmtBytes(s.total_bytes)} done${s.speed ? ` · ${fmtBytes(s.speed)}/s · ${left(s.total_bytes - s.done_bytes, s.speed)} left in all` : ""}</span>
+        <span class="spacer" style="flex:1"></span>
+        ${waiting.length ? `<button class="btn small" id="mvDropAll">Cancel all ${waiting.length} waiting</button>` : ""}
+        <button class="btn small danger-ghost" id="mvStop">Stop moving</button></div>` : `<div class="org-note" style="margin-bottom:12px">Finished: ${esc(s.message || "")}</div>`}
+      ${c ? `<h3 class="mv-h">Now</h3><table class="org-moves mv-plan"><tbody><tr>${row(c, `
+          <div class="job-bar mv-bar"><i style="width:${Math.max(2, Math.min(100, (s.current_done || 0) / (c.size || 1) * 100)).toFixed(1)}%"></i></div>
+          <div class="faint">${s.phase === "check" ? "Checking the copy" : "Copying"} · ${fmtBytes(Math.min(s.current_done || 0, c.size))} of ${fmtBytes(c.size)}${s.speed && s.phase !== "check" ? ` · ${left(c.size - (s.current_done || 0), s.speed)} left` : ""}</div>`)}
+          <td></td></tr></tbody></table>` : ""}
+      ${waiting.length ? `<h3 class="mv-h">Waiting <span class="faint">${waiting.length} title${waiting.length === 1 ? "" : "s"} · ${fmtBytes(waitBytes)}</span></h3>
+        <table class="org-moves mv-plan"><tbody>${waiting.map((q, i) => `<tr>${row(q, ` <span class="faint">#${i + 1}</span>`)}
+          <td><button class="btn small" data-drop="${q.id}" title="Take it out of the queue; its files stay where they are">Cancel</button></td></tr>`).join("")}</tbody></table>` : ""}
+      ${res.length ? `<h3 class="mv-h">Done in this job</h3><table class="org-moves mv-plan"><tbody>${res.slice().reverse().map(r => `<tr>
+          ${row(r, `<div class="${r.error || r.warning ? "danger-text" : "faint"}">${r.ok ? `✓ Moved${r.path ? ` to <code>${esc(r.path)}</code>` : ""}` : r.stopped ? "Stopped: the original stays; it carries on next time" : ""}${r.error ? esc(r.error) : ""}${r.warning ? ` ${esc(r.warning)}` : ""}</div>`)}
+          <td></td></tr>`).join("")}</tbody></table>` : ""}`;
+    $$("[data-drop]", body).forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { await api(`/api/organize/move/${b.dataset.drop}`, { method: "DELETE" }); watchMoves(); draw(); }
+      catch (e) { toast(e.message, "err"); draw(); }
+    });
+    const all = $("#mvDropAll");
+    if (all) all.onclick = async () => {
+      if (!confirm(`Take all ${waiting.length} waiting titles out of the queue? The title being copied now carries on.`)) return;
+      all.disabled = true;
+      for (const q of waiting) await api(`/api/organize/move/${q.id}`, { method: "DELETE" }).catch(() => {});
+      watchMoves(); draw();
+    };
+    const stop = $("#mvStop");
+    if (stop) stop.onclick = async () => {
+      if (!confirm("Stop moving? The title being copied keeps its original (the copy carries on next time) and the waiting titles are dropped.")) return;
+      stop.disabled = true;
+      await api("/api/organize/move", { method: "DELETE" }).catch(() => {});
+      toast("Stopping. The original of the title being copied stays where it is.");
+      draw();
+    };
+    clearTimeout(movesPageTimer);
+    if (s.running) movesPageTimer = setTimeout(draw, 1500);
+  };
+  await draw();
+}
 
 // Confirm moving these titles' files (checked by the server first), in a pulsing red window.
 async function moveFilesDialog(moves, label) {
@@ -4235,7 +4373,7 @@ async function openEdit(it, onDone) {
 async function route() {
   const { parts, params } = parseHash();
   const name = parts[0] || "home";
-  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || ((name === "organize" || name === "duplicates") && a.dataset.route === "tools")));
+  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === name || ((name === "drive" || name === "discs") && a.dataset.route === "drives") || ((name === "organize" || name === "moves" || name === "duplicates") && a.dataset.route === "tools")));
   renderSideDrives();
   state.libAvail = false;
   // the renamer changes real folders: a pulsing red frame shows that this page is not just a catalogue view
@@ -4248,6 +4386,7 @@ async function route() {
     else if (name === "drive") await renderDrive(parts[1]);
     else if (name === "duplicates") await renderDuplicates(params);
     else if (name === "organize") await renderOrganize();
+    else if (name === "moves") await renderMoves();
     else if (name === "tools") await renderTools(parts, params);
     else if (name === "review") await renderReview();
     else if (name === "scan") await renderScan(params);

@@ -169,7 +169,7 @@ class MoveJob:
         self.cancel = False
         self._window = []                            # (time, bytes) of the last seconds, for the speed
         self.state = {"running": False, "queue": [], "results": [], "done_bytes": 0, "total_bytes": 0,
-                      "current": None, "phase": None, "speed": 0, "message": None}
+                      "current": None, "current_done": 0, "phase": None, "speed": 0, "message": None}
 
     def status(self):
         with self.lock:
@@ -217,6 +217,16 @@ class MoveJob:
             self.thread.start()
         return {"queued": len(added), "errors": errors}
 
+    def drop(self, item_id):
+        """Take a title that is still waiting out of the queue (the one being copied cannot be). True when it was."""
+        with self.lock:
+            keep = [q for q in self.state["queue"] if q["id"] != item_id]
+            if len(keep) == len(self.state["queue"]):
+                return False
+            self.state["total_bytes"] -= sum(q["size"] for q in self.state["queue"] if q["id"] == item_id)
+            self.state["queue"] = keep
+        return True
+
     def stop(self):
         self.cancel = True
         with self.lock:
@@ -232,7 +242,7 @@ class MoveJob:
                     if not self.state["queue"] or self.cancel:
                         break
                     q = self.state["queue"].pop(0)
-                    self.state.update(current=q, phase="copy")
+                    self.state.update(current=q, current_done=0, phase="copy")
                 result = {"id": q["id"], "name": q["name"], "from": q["from"], "to": q["to"], "size": q["size"]}
                 try:
                     with db.connect() as conn:
@@ -273,6 +283,7 @@ class MoveJob:
         with self.lock:
             if done:
                 self.state["done_bytes"] += n
+                self.state["current_done"] += n
             if not io:
                 return
             now = time.time()

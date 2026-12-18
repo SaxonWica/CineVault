@@ -461,8 +461,9 @@ _coll_lock = threading.Lock()
 
 
 def collection_plan(conn):
-    """Film franchises (grouped as Organize groups them, one resolution at a time) with two or more of their titles
-    together on one drive, where some of those titles have no collection yet. One entry per franchise and drive."""
+    """Film franchises (grouped as Organize groups them, one resolution at a time) with all of their titles (two or
+    more) together on one drive, where some of those titles have no collection yet. One entry per franchise and drive.
+    A franchise still spread over drives is left for Organize to bring together first."""
     items, _ = _load(conn)
     out = []
     for g in _groups(items).values():
@@ -474,8 +475,8 @@ def collection_plan(conn):
             for c in copies:
                 per_drive.setdefault(c["drive"], {}).setdefault(uid, []).append(c)
         for drive, by_unit in per_drive.items():
-            if len(by_unit) < 2:
-                continue
+            if len(by_unit) < 2 or len(by_unit) < len(units):
+                continue     # only once every title of the franchise (in this resolution) is on this drive
             members = sorted((c for cs in by_unit.values() for c in cs), key=_order)
             todo = [c for c in members if not (c["collection"] or "").strip()]
             if not todo:
@@ -559,7 +560,7 @@ def missing_in_franchise(conn, cid):
     """The films of a TMDB franchise and which of them the catalogue has (any drive, any version): owned films are
     found by title and year (IMDb's, the original title, or the catalogued one), else by IMDb ID (one TMDB request
     for each film not found by name). {cid, name, parts: [{tmdb_id, title, year, date, released, owned, item_id,
-    imdb_id, poster}], missing, coming} or {error}."""
+    imdb_id, poster}], missing} or {error}. Films not released yet are left out unless you have them."""
     key = metadata.tmdb_key(conn)
     if not key:
         return {"error": "Set a TMDB key in Settings first."}
@@ -587,6 +588,8 @@ def missing_in_franchise(conn, cid):
         date = p.get("release_date") or ""
         year = date[:4] or None
         o = by_name(p.get("title"), p.get("original_title"), year)
+        if not o and not (date and date <= today):
+            continue     # not released yet (or no date): left out, as the user wants
         imdb_id = o["imdb_id"] if o else None
         if not o:
             if p["id"] not in _imdb_of_tmdb:
@@ -610,8 +613,7 @@ def missing_in_franchise(conn, cid):
     parts.sort(key=lambda x: (x["date"] or "9999", x["title"] or ""))
     name = re.sub(r"\s+Collection$", "", data.get("name") or "")
     return {"cid": cid, "name": name, "parts": parts,
-            "missing": sum(1 for x in parts if not x["owned"] and x["released"]),
-            "coming": sum(1 for x in parts if not x["owned"] and not x["released"])}
+            "missing": sum(1 for x in parts if not x["owned"])}
 
 # ---------------------------------------------------------------- TMDB franchise look-up
 

@@ -23,7 +23,9 @@ Command-line options `--host`, `--port` and `--allow-remote` (alias `--allow-rem
 again when the child exits with code 75. Settings → Server uses that: `/api/system/update` runs `git pull --ff-only`
 (plus `py -m pip install` when requirements.txt changed) and restarts; `/api/system/restart` just restarts. The
 child exits when the supervisor dies. Settings → Server → Change log (`/api/system/changelog`) lists `git log` by day with build
-numbers; `check=1` runs `git fetch` and lists what an update would bring (`pending`). `run_cmd` decodes output as UTF-8. `--no-supervisor` runs the server directly. When testing a restart, kill only
+numbers; `check=1` runs `git fetch` and lists what an update would bring (`pending`). `run_cmd` decodes output as UTF-8. `--no-supervisor` runs the server directly. While Organize → Move files runs, restart and update answer 409 with the
+move (`_move_running`) and the page asks first ("… anyway" posts `force`); an update that finds a move started meanwhile
+does not restart. When testing a restart, kill only
 the test server's processes, never the user's.
 
 The user runs it on saxonnuc (Windows, Bitdefender) with the python.org Python and no virtual environment:
@@ -182,7 +184,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (no Recycle Bin, as the user chose). Seasons sharing one folder move together or not at all; a folder holding
   another catalogued title that is not moving, a disk root, an existing target, or too little free space (1% kept)
   is refused. One title at a time in a background job (`mover.job`; top-bar `#moveChip`, `watchMoves`: speed, time
-  left, Stop). Files are written as `*.cvpart` with a `.cvmove.json` marker, so a stopped or interrupted move
+  left, Stop). The chip opens `#/moves` (`renderMoves`): the title being copied with its own progress
+  (`current_done`), the waiting titles, each with Cancel (`DELETE /api/organize/move/<id>`, `mover.job.drop`; not the one
+  being copied), Cancel all waiting, Stop moving, and this job's results. Files are written as `*.cvpart` with a `.cvmove.json` marker, so a stopped or interrupted move
   resumes (the copied part is hashed from the original again); the original is untouched until its copy checks out.
 - Discs page "Delete all discs" (`/api/discs/delete_all`) removes disc drives and their items and sets the
   `import_skip_series` setting, so `importer.py` skips the Series sheet unless run with `--only series`.
@@ -294,8 +298,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   no files, no `local_only`; undo tokens in memory like the Renamer's.
 - Extra tools → Update Collection (`#/tools/collections`, `/api/tools/collections`, `/apply`, `/undo`;
   `organize.collection_plan` / `collection_apply` / `collection_undo`): film franchises grouped as Organize does (one
-  resolution at a time) with 2+ titles together on one drive where some have no collection; one entry per franchise
-  and drive, its name editable, ticked unless found only by similar names. Sets the name on titles without a
+  resolution at a time) with all its titles (2+) together on one drive where some have no collection (spread franchises wait for Organize); one entry per franchise
+  and drive, its name editable, nothing ticked at first; a Set button beside the name sets that one at once (Undo on the card). Sets the name on titles without a
   collection (typed ones are kept). A collection already used by the franchise's titles on that drive is suggested
   instead of TMDB's name (`own`; `fill_collection` does the same for moves: "Asterix Collection", not "Asterix and
   Obelix (Animation)"). Catalogue only; undo tokens in memory.
@@ -303,8 +307,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `organize.franchise_list` / `missing_in_franchise`) lists every TMDB franchise you have films of (filter: you have
   1+/2+/3+) and, per franchise (Check, or Check all four at a time in the browser), TMDB's `/collection/<id>` parts you
   do not have on any drive in any version: owned by title (IMDb's, original or catalogued) and year ±1, else by IMDb id
-  (`/movie/<id>/external_ids`, cached in memory), else an unmatched copy with that norm title and year. Unreleased
-  parts show as coming. Set-collection cards of TMDB franchises (`cid`) have "Check missing". Read-only.
+  (`/movie/<id>/external_ids`, cached in memory), else an unmatched copy with that norm title and year. Parts not
+  released yet (future or no release date) are left out unless owned. Set-collection cards of TMDB franchises (`cid`) have "Check missing". Read-only.
 - Extra tools → Sync from server (`#/tools/sync`, `local_only` on both sides; `sync.py`): makes this computer's
   catalogue a copy of a server's (default `http://saxonnuc:5000`, remembered in localStorage `cv.syncSource`). The
   source answers `/api/sync/manifest` (posters with sizes, database size, a per-process `instance` id so a server
