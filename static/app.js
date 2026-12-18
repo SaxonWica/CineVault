@@ -980,6 +980,7 @@ function mountBulkbar(bar, selected, facets, onClear) {
     <button class="btn small primary" data-b="move">Move</button>
     <button class="btn small" data-b="plan">Clear action plan</button>
     <select data-b="kind"><option value="">Set kind…</option>${facets.kinds.map(k => `<option value="${k}">${KIND_LABEL[k]}</option>`).join("")}</select>
+    <select data-b="meta" class="lookup"><option value="">Movie info…</option><option value="ignored">Don't fetch (not on IMDb)</option><option value="pending">Fetch again</option></select>
     <button class="btn small danger" data-b="remove">Delete</button>
     <span class="spacer" style="flex:1"></span>
     <button class="btn small ghost" data-b="none">Clear selection</button></div>`;
@@ -995,6 +996,15 @@ function mountBulkbar(bar, selected, facets, onClear) {
   };
   $("[data-b=plan]", bar).onclick = () => apply({ action_plan: null }, "Action plans cleared");
   $("[data-b=kind]", bar).onchange = e => e.target.value && apply({ kind: e.target.value }, `Set ${n} ${word} to ${KIND_LABEL[e.target.value]}`);
+  $("[data-b=meta]", bar).onchange = async e => {
+    const status = e.target.value;
+    if (!status) return;
+    if (status === "ignored" && !confirm(`Stop fetching movie info for ${n} ${word}?\n\nUse this for demos, home videos and other things that are not on IMDb. They keep their name, drive and details and are no longer looked up; any IMDb match they have is removed. You can undo it with Movie info → Fetch again.`)) { e.target.value = ""; return; }
+    try {
+      await api("/api/items/bulk_meta", { method: "POST", body: { ids: [...selected], status } });
+      finish(status === "ignored" ? `${n} ${word} will not be fetched` : `${n} ${word} will be fetched again on the next movie info fetch`);
+    } catch (err) { toast(err.message, "err"); }
+  };
   $("[data-b=remove]", bar).onclick = async () => {
     if (!confirm(`Delete ${n} ${word} from the catalogue?\n\nThis removes the catalogue entries only. Nothing on the drives is touched.`)) return;
     try {

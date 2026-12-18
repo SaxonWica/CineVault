@@ -70,6 +70,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   then the outcome for 20 s); it is started from Settings or a drive page (`startFetch`; the drive page's button
   always retries that drive's no-match titles; a fetch with nothing to do says so). `match_source='manual'` marks hand-made
   matches; the re-check of doubtful matches never touches those.
+  The library table's selection bar sets many at once (Movie info… -> `POST /api/items/bulk_meta`: `ignored` drops
+  any match and stops look-ups, for demos and home videos; `pending` fetches unmatched ones again).
 - `items.source`: `HDD` / `Series` (spreadsheet sheets), `scan` (folder scan) or app-added. `importer.py --replace`
   deletes and re-inserts only that sheet's rows, keeping IMDb matches by (norm title, year).
 - `drives.media`: `hdd` or `disc`. Discs (`S001`..., from the Series sheet) are kept out of the sidebar and the

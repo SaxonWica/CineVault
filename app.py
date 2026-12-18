@@ -1074,6 +1074,26 @@ def bulk_update():
     return jsonify({"updated": len(ids)})
 
 
+@app.post("/api/items/bulk_meta")
+def bulk_meta_status():
+    """Movie info for several items at once: {ids, status}. 'ignored' = don't fetch (demos, home videos: nothing on
+    IMDb; a match they had is dropped), 'pending' = fetch again on the next movie info fetch (keeps a match)."""
+    data = request.get_json(force=True)
+    ids = [int(i) for i in data.get("ids", [])]
+    status = data.get("status")
+    if not ids or status not in ("pending", "ignored"):
+        abort(400, "ids and a status of pending or ignored are required")
+    marks = ",".join("?" * len(ids))
+    with db.connect() as conn:
+        if status == "ignored":
+            conn.execute(f"UPDATE items SET meta_status = 'ignored', imdb_id = NULL, match_source = NULL, "
+                         f"updated_at = datetime('now') WHERE id IN ({marks})", ids)
+        else:
+            conn.execute(f"UPDATE items SET meta_status = 'pending', meta_tried_at = NULL, updated_at = datetime('now') "
+                         f"WHERE id IN ({marks}) AND meta_status != 'matched'", ids)
+    return jsonify({"updated": len(ids)})
+
+
 # ---------------------------------------------------------------- organize (keep franchises together)
 
 
