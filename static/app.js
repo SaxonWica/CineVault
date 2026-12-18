@@ -1204,12 +1204,26 @@ document.addEventListener("click", async e => {
   } catch (err) { toast(err.message, "err"); b.disabled = false; }
 });
 
+// Where a wished film should go so its franchise stays together (wishlist.placement).
+function placeHtml(w) {
+  const p = w.place;
+  if (!p) return w.franchise ? `<div class="wish-place faint">No film of ${esc(w.franchise)} is on a drive yet: any drive will do.</div>` : "";
+  const tight = p.free != null && p.free < 20e9;
+  return `<div class="wish-place" title="${esc(`${p.films} of the ${p.total} ${w.franchise} film${p.total === 1 ? "" : "s"} you have are on ${p.drive}`)}">
+      Put on <a href="#/drive/${encodeURIComponent(p.drive)}"><b>${esc(p.drive)}</b></a>${p.res ? ` · ${esc(p.res)}` : ""}
+      <span class="faint">· ${p.films} of ${p.total} there${p.free != null ? ` · <span class="${tight ? "over-note" : ""}">${fmtBytes(Math.max(0, p.free))} free</span>` : ""}</span>
+      ${p.folder && p.folder.toLowerCase() !== (p.res || "").toLowerCase() ? `<div class="faint wish-folder">in <code>${esc(p.folder)}</code></div>` : ""}
+      ${p.others.length ? `<div class="faint">Also on ${p.others.map(o => `${esc(o.drive)} (${o.films})`).join(", ")}: <a href="#/organize">Organize</a> can bring them together</div>` : ""}
+    </div>`;
+}
+
 async function renderWishlist() {
   view.innerHTML = `
     <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
     <div class="page-head"><div><h1>Wish List</h1>
       <div class="sub">Films to look for. Add them from <a href="#/tools/collections?tab=missing" style="color:var(--accent)">Update Collection → Missing films</a>.
-        A film leaves this list by itself once a scan of a drive (or a movie info fetch) finds it in the catalogue, in any version.</div></div></div>
+        A film leaves this list by itself once a scan of a drive (or a movie info fetch) finds it in the catalogue, in any version.
+        Each film says which drive to put it on to keep its franchise together.</div></div></div>
     <div id="wlBody"><div class="loading">Loading…</div></div>`;
   let r;
   try { r = await api("/api/wishlist"); }
@@ -1233,6 +1247,7 @@ async function renderWishlist() {
           <div><div class="t">${esc(w.title)}</div>
             <div class="faint">${esc(w.year || "")}${w.franchise ? ` · ${esc(w.franchise)}` : ""}</div>
             ${w.original_title && db_norm(w.original_title) !== db_norm(w.title) ? `<div class="faint">${esc(w.original_title)}</div>` : ""}
+            ${placeHtml(w)}
             <div class="miss-links">${w.tmdb_id ? `<a href="https://www.themoviedb.org/movie/${w.tmdb_id}" target="_blank" rel="noopener">TMDB</a>` : ""}${w.imdb_id ? ` <a href="https://www.imdb.com/title/${esc(w.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}</div>
             <div class="acts"><button class="btn small" data-copy="${w.id}" title="Copy “title year” to search for it">Copy title</button>
               <button class="btn small ghost" data-remove="${w.id}">Remove</button></div>

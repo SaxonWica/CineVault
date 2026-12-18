@@ -322,7 +322,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   original title, year, poster, franchise). `wishlist.prune` removes wishes the catalogue now has (IMDb id; or TMDB or
   original title with year ±1; or a catalogued title ending in the wished one, same year): after `/api/scan/import`
   (answers `wish_found`, the scan page toasts it), after a movie info fetch, and on every `GET /api/wishlist`. The page has
-  Copy title / Copy the list (title + year) and Remove.
+  Copy title / Copy the list (title + year) and Remove. Each wish has `place` (`wishlist.placement`): the active hard
+  drive holding most of its franchise's films (TMDB franchise name with or without " Collection", or the items'
+  collection; regular versions first, as Organize), the resolution and folder most of them have there, its free space,
+  and the other drives holding some.
 - Extra tools → Sync from server (`#/tools/sync`, `local_only` on both sides; `sync.py`): makes this computer's
   catalogue a copy of a server's (default `http://saxonnuc:5000`, remembered in localStorage `cv.syncSource`). The
   source answers `/api/sync/manifest` (posters with sizes, database size, a per-process `instance` id so a server
