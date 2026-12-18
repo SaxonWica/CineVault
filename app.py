@@ -52,7 +52,7 @@ VAULT_READY = set()               # vault databases created / upgraded since sta
 # Requests that look titles up online: refused in CineVaultX (its titles are not on IMDb). Its own look-up is
 # jav.guru (jav.py): /api/metadata/bulk runs that one there, and /api/items/<id>/jav looks one title up.
 VAULT_OFFLINE = re.compile(r"^/api/(omdb/|items/\d+/(fetch|match|refresh|episodes/fetch)$|metadata/recheck$|posters/missing$|"
-                           r"organize/tmdb$|tools/(rename/tmdb|imdbtitles|foldernames)|m/|items/confirm_bulk$)")
+                           r"organize/tmdb$|tools/(rename/tmdb|imdbtitles|foldernames)|items/confirm_bulk$)")
 
 
 def vault_phrase_ok(phrase):
@@ -2162,7 +2162,7 @@ def _mounted_labels(phone=False):
     with db.connect() as conn:
         drives = [dict(r) for r in conn.execute("SELECT label, disk_id, last_root FROM drives WHERE media = 'hdd'")]
     mounted = drivetag.mounted_drives(drives)
-    if phone:                      # CineVaultX's disks stay off the phone page
+    if phone and not db.in_vault():          # CineVaultX's disks stay off the normal phone page
         vds = _vault_drives()
         mounted = {label: root for label, root in mounted.items() if not is_vault_disk(root, vds)}
     return mounted
@@ -2177,6 +2177,7 @@ def mobile_titles():
     if not mounted:
         return jsonify({"titles": [], "drives": []})
     marks = ",".join("?" * len(mounted))
+    kinds = M_KINDS + (("jav",) if db.in_vault() else ())
     with db.connect() as conn:
         rs = conn.execute(
             SERIES_WITH + f"SELECT i.id, i.title, i.year, i.kind, i.season, i.episodes, i.quality, i.remark, i.drive, "
@@ -2184,8 +2185,8 @@ def mobile_titles():
             "t.title AS imdb_title, t.year AS imdb_year, t.imdb_rating, t.genre, t.runtime, "
             "t.poster_local, t.poster_url, i.poster_file "
             "FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id" + SERIES_JOIN +
-            f" WHERE i.drive IN ({marks}) AND i.scan_path IS NOT NULL AND i.kind IN ({','.join('?' * len(M_KINDS))})",
-            list(mounted) + list(M_KINDS)).fetchall()
+            f" WHERE i.drive IN ({marks}) AND i.scan_path IS NOT NULL AND i.kind IN ({','.join('?' * len(kinds))})",
+            list(mounted) + list(kinds)).fetchall()
     groups = {}
     for r in rs:
         d = dict(r)
@@ -2219,7 +2220,7 @@ def _m_item(item_id):
     with db.connect() as conn:
         item = load_item(conn, item_id)
         loc = item_location(conn, item_id)
-    if not loc.get("exists") or is_vault_disk(loc.get("root")):
+    if not loc.get("exists") or (not db.in_vault() and is_vault_disk(loc.get("root"))):
         abort(404, loc.get("error") or "The title's folder was not found")
     return item, loc["path"]
 
@@ -2237,6 +2238,7 @@ def mobile_item(item_id):
     local_only("Streaming")
     item, path = _m_item(item_id)
     videos = subsearch.item_videos(item, path)
+    xq = _m_xq()
     from concurrent.futures import ThreadPoolExecutor
     fulls = [subsearch.video_path(path, v["file"]) for v in videos]
     with ThreadPoolExecutor(6) as pool:
@@ -2246,10 +2248,10 @@ def mobile_item(item_id):
     for n, (v, full, info) in enumerate(zip(videos, fulls, infos)):
         name = os.path.basename(full)
         a = stream.main_audio(info)
-        files = [{**s, "url": f"/api/m/subs/{item_id}/{n}/{quote(s['file'])}.vtt",
-                  "raw": f"/api/m/subfile/{item_id}/{n}/{quote(s['file'])}"} for s in stream.text_subs(full, v["subs"])]
+        files = [{**s, "url": f"/api/m/subs/{item_id}/{n}/{quote(s['file'])}.vtt{xq}",
+                  "raw": f"/api/m/subfile/{item_id}/{n}/{quote(s['file'])}{xq}"} for s in stream.text_subs(full, v["subs"])]
         inner = stream.inner_subs(info)
-        inside = [{**s, "inner": True, "url": f"/api/m/isubs/{item_id}/{n}/{s['track']}.vtt", "raw": None,
+        inside = [{**s, "inner": True, "url": f"/api/m/isubs/{item_id}/{n}/{s['track']}.vtt{xq}", "raw": None,
                    "ready": stream.inner_state(full, s["track"])["ready"]} for s in inner if s["text"]]
         # English first, a file next to the video before a track inside it (a file is usually added on purpose)
         subs = sorted(files + inside, key=lambda s: (s["forced"], s["lang"] != "en", bool(s.get("inner"))))
@@ -2263,7 +2265,7 @@ def mobile_item(item_id):
                     "audio_name": a and stream.NAMES.get(a["codec"], a["codec"]),
                     "audio_tracks": len(info["audio"]),
                     "cast": stream.cast_verdict(info), "cast_hevc": stream.cast_verdict(info, hevc=True),
-                    "stream": f"/api/m/stream/{item_id}/{n}/{quote(name)}",
+                    "stream": f"/api/m/stream/{item_id}/{n}/{quote(name)}{xq}",
                     "subs": subs, "picture_subs": sum(1 for s in inner if not s["text"])})
     meta = item.get("meta") or {}
     return jsonify({"id": item["id"], "title": meta.get("title") or item["title"], "year": meta.get("year") or item["year"],
@@ -2272,6 +2274,13 @@ def mobile_item(item_id):
                     "poster": item.get("poster"), "plot": meta.get("plot"), "rating": meta.get("imdb_rating"),
                     "runtime": meta.get("runtime"), "genre": meta.get("genre"), "actors": meta.get("actors"),
                     "director": meta.get("director"), "imdb_id": item.get("imdb_id"), "videos": out})
+
+
+def _m_xq():
+    """In CineVaultX the phone's player, VLC and the Chromecast open these addresses without the page's header:
+    they carry the token instead."""
+    from urllib.parse import quote
+    return f"?x={quote(vault_token())}" if db.in_vault() else ""
 
 
 def _cors(resp):
@@ -2363,6 +2372,7 @@ def mobile_playlist(item_id):
         abort(400, "Bad base address")
     item, path = _m_item(item_id)
     videos, main = main_videos(item, path)
+    xq = _m_xq()
     lines = ["#EXTM3U"]
     for n, v in enumerate(videos):
         if v not in main:
@@ -2374,8 +2384,8 @@ def mobile_playlist(item_id):
         lines.append(f"#EXTINF:-1,{label}")
         subs = stream.text_subs(full, v["subs"])
         if subs:
-            lines.append(f"#EXTVLCOPT:input-slave={base}/api/m/subfile/{item_id}/{n}/{quote(subs[0]['file'])}")
-        lines.append(f"{base}/api/m/stream/{item_id}/{n}/{quote(name)}")
+            lines.append(f"#EXTVLCOPT:input-slave={base}/api/m/subfile/{item_id}/{n}/{quote(subs[0]['file'])}{xq}")
+        lines.append(f"{base}/api/m/stream/{item_id}/{n}/{quote(name)}{xq}")
     resp = _cors(Response("\n".join(lines) + "\n", mimetype="audio/x-mpegurl"))
     if request.args.get("download"):
         # the library's "Play in VLC" on another computer: a file the browser saves and VLC opens

@@ -126,3 +126,114 @@ details.extras summary { color: var(--muted); font-size: 13px; margin: 6px 0; }
 #toast div { background: #2b3140; color: var(--text); padding: 9px 14px; border-radius: 10px; margin-top: 6px; font-size: 13.5px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
 #toast div.err { background: #4a2025; }
 .player .subnote { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); background: rgba(20, 22, 28, .88); color: #ddd; padding: 8px 14px; border-radius: 18px; font-size: 13px; pointer-events: none; white-space: nowrap; }
+
+/* ---------- CineVaultX: crimson theme, terminal prompt, entering and leaving (same as the desktop page) ---------- */
+body.vaultx {
+  --bg: #0f0709; --bg-2: #160a0d; --panel: #1d0e12; --panel-2: #271318; --line: #3d1c23;
+  --text: #f1e6e8; --muted: #b39aa0; --faint: #7d6268; --accent: #dc143c; --accent-ink: #fff;
+}
+body.vaultx .top { background: rgba(15, 7, 9, .94); }
+body.vaultx .brand img { box-shadow: 0 0 16px rgba(220, 20, 60, .5); object-fit: cover; }
+.brand { user-select: none; -webkit-user-select: none; }
+.tile .p img.sleeve { object-position: 100% 50%; }
+.cvx-term {
+  position: fixed; left: 12px; right: 12px; top: calc(var(--top) + 62px); z-index: 200;
+  background: #0a0a0a; border: 1px solid #333; border-radius: 8px; box-shadow: 0 16px 40px rgba(0,0,0,.6);
+  font: 14px/1.5 ui-monospace, Menlo, "Roboto Mono", "Courier New", monospace; color: #c8c8c8;
+}
+.cvx-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid #222; color: #777; }
+.cvx-bar > span { width: 9px; height: 9px; border-radius: 50%; background: #333; }
+.cvx-bar b { flex: 1; font-weight: 400; margin-left: 6px; }
+.cvx-bar button { background: none; border: 0; color: #777; cursor: pointer; padding: 0 2px; }
+.cvx-bar button:hover { color: #ddd; }
+.cvx-out { max-height: 160px; overflow: auto; padding: 6px 12px 0; }
+.cvx-out:empty { display: none; }
+.cvx-echo { color: #888; }
+.cvx-err { color: #e5484d; }
+.cvx-ok { color: #dc143c; font-style: italic; }
+.cvx-line { display: flex; gap: 8px; align-items: center; padding: 8px 12px 10px; cursor: text; }
+.cvx-ps { color: #4fc08d; }
+.cvx-line { margin: 0; }
+.cvx-line input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: #e8e8e8; font: inherit; font-size: 16px; caret-color: #e8e8e8;
+  letter-spacing: .08em; }
+
+/* Entering CineVaultX (vaultTransition) */
+body.cvx-glitch #app { animation: cvx-glitch .38s steps(2, end) both; }
+@keyframes cvx-glitch {
+  0% { filter: none; transform: none; }
+  20% { filter: hue-rotate(-40deg) saturate(2.5); transform: translate(-6px, 2px) skewX(-2deg); }
+  40% { filter: drop-shadow(4px 0 0 rgba(220, 20, 60, .9)) drop-shadow(-4px 0 0 rgba(0, 220, 255, .6)); transform: translate(5px, -1px); }
+  60% { filter: invert(.15) hue-rotate(120deg); transform: translate(-3px, 0) skewX(3deg); }
+  80% { filter: drop-shadow(-6px 0 0 rgba(220, 20, 60, .9)); transform: translate(2px, 1px); }
+  100% { filter: none; transform: none; }
+}
+/* Leaving CineVaultX: the whole page collapses to a bright line like an old TV switching off, then the fresh
+   CineVault page flashes in (.cv-back). */
+html.cvx-leaving { background: #000; overflow: hidden; }
+html.cvx-leaving body { pointer-events: none; overflow: hidden; height: 100vh; transform-origin: 50% 50%;
+  animation: cvx-tv-off .3s cubic-bezier(.6, 0, .9, .4) both; }
+@keyframes cvx-tv-off {
+  0% { transform: none; filter: none; }
+  55% { transform: scale(1, .015); filter: brightness(4) saturate(0); }
+  100% { transform: scale(0, .004); filter: brightness(8) saturate(0); }
+}
+.cv-back { position: fixed; inset: 0; z-index: 1000; pointer-events: none; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #ffe9b8 35%, rgba(240, 180, 76, .55) 65%, rgba(13, 15, 20, 0) 100%);
+  animation: cv-back-flash .7s ease-out both; }
+.cv-back-line { width: 100vw; height: 2px; background: #fff; box-shadow: 0 0 24px 6px rgba(240, 180, 76, .9);
+  animation: cv-back-line .45s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes cv-back-flash { 0% { opacity: 1; } 25% { opacity: .95; } 100% { opacity: 0; } }
+@keyframes cv-back-line { 0% { transform: scaleY(1); opacity: 1; } 100% { transform: scaleY(400); opacity: 0; } }
+html:has(body.cv-back-in) { overflow: hidden; }
+body.cv-back-in > :not(.cv-back) { animation: cv-back-settle .7s ease-out both; }
+@keyframes cv-back-settle { 0% { transform: scale(1.04); filter: brightness(1.8) blur(3px); } 100% { transform: none; filter: none; } }
+.cvx-fx { position: fixed; inset: 0; z-index: 1000; pointer-events: all; overflow: hidden; animation: cvx-shake .3s .72s; }
+.cvx-door { position: absolute; top: 0; bottom: 0; width: 50.5vw;
+  background: repeating-linear-gradient(0deg, rgba(220, 20, 60, .05) 0 1px, transparent 1px 46px),
+    radial-gradient(120% 80% at 100% 50%, #2a0c13 0%, #0c0507 70%);
+  animation: cvx-shut .42s .3s cubic-bezier(.7, 0, .9, .4) both; }
+.cvx-door.l { left: 0; --from: -101%; border-right: 2px solid #dc143c; box-shadow: inset -30px 0 60px rgba(220, 20, 60, .18); }
+.cvx-door.r { right: 0; --from: 101%; border-left: 2px solid #dc143c; transform: scaleX(-1);
+  box-shadow: inset -30px 0 60px rgba(220, 20, 60, .18); }
+.cvx-door.r { animation-name: cvx-shut-r; }
+.cvx-door i { position: absolute; right: 22px; top: 50%; width: 14px; height: 140px; margin-top: -70px; border-radius: 7px;
+  background: linear-gradient(90deg, #3b0f18, #dc143c 50%, #3b0f18); box-shadow: 0 0 18px rgba(220, 20, 60, .5); }
+@keyframes cvx-shut { from { transform: translateX(var(--from)); } to { transform: none; } }
+@keyframes cvx-shut-r { from { transform: translateX(var(--from)) scaleX(-1); } to { transform: scaleX(-1); } }
+@keyframes cvx-shake { 0%, 100% { transform: none; } 25% { transform: translate(-7px, 2px); } 50% { transform: translate(6px, -2px); } 75% { transform: translate(-3px, 1px); } }
+.cvx-seam { position: absolute; left: 50%; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: #ff4d6d;
+  box-shadow: 0 0 40px 12px rgba(220, 20, 60, .8); opacity: 0; animation: cvx-flash .5s .72s ease-out both; }
+@keyframes cvx-flash { 0% { opacity: 1; } 100% { opacity: 0; } }
+.cvx-dial { position: absolute; left: 50%; top: 50%; width: min(340px, 70vmin); aspect-ratio: 1; transform: translate(-50%, -50%) scale(.4);
+  opacity: 0; animation: cvx-dial-in .45s .72s cubic-bezier(.2, 1.4, .4, 1) both; filter: drop-shadow(0 0 24px rgba(220, 20, 60, .55)); }
+.cvx-dial svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cvx-dial .ring { transform-origin: 100px 100px; fill: none; stroke: #dc143c; }
+.cvx-dial .r1 { stroke-width: 1.6; animation: cvx-spin 2.4s .72s cubic-bezier(.3, 0, .2, 1) both; }
+.cvx-dial .r2 { stroke-width: 3; stroke-dasharray: 26 10; animation: cvx-spin-back 2.4s .72s cubic-bezier(.3, 0, .2, 1) both; }
+.cvx-dial .r3 { stroke-width: 1; stroke: rgba(220, 20, 60, .6); }
+.cvx-dial .r4 { fill: #dc143c; stroke: none; animation: cvx-spin 1.2s .72s ease-in-out both; }
+.cvx-emb { position: absolute; left: 50%; top: 50%; width: 52%; aspect-ratio: 1; border-radius: 50%; overflow: hidden;
+  transform: translate(-50%, -50%); border: 2px solid #dc143c; box-shadow: 0 0 30px rgba(220, 20, 60, .6); background: #0c0507; }
+.cvx-emb img { position: absolute; width: var(--emb-w, 135%); left: 50%; top: var(--emb-top, 65%); transform: translate(-50%, -50%); }
+@keyframes cvx-dial-in { to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+@keyframes cvx-spin { from { transform: rotate(-200deg); } to { transform: rotate(0); } }
+@keyframes cvx-spin-back { from { transform: rotate(240deg); } to { transform: rotate(0); } }
+.cvx-msg { position: absolute; left: 0; right: 0; top: calc(50% + min(190px, 39vmin)); text-align: center; color: #ff4d6d;
+  font: 600 15px/1 Consolas, "Cascadia Mono", monospace; letter-spacing: .5em; text-shadow: 0 0 12px rgba(220, 20, 60, .9); }
+.cvx-scan { position: absolute; inset: 0; pointer-events: none; opacity: .35;
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, .5) 0 1px, transparent 1px 3px); }
+/* unlock: the dial flies apart, the doors part */
+.cvx-fx.open .cvx-dial { animation: cvx-dial-out .5s ease-in both; }
+.cvx-fx.open .cvx-msg { transition: opacity .3s; opacity: 0; }
+.cvx-fx.open .cvx-door.l { animation: cvx-part-l .75s .2s cubic-bezier(.6, 0, .2, 1) both; }
+.cvx-fx.open .cvx-door.r { animation: cvx-part-r .75s .2s cubic-bezier(.6, 0, .2, 1) both; }
+.cvx-fx.open .cvx-scan { transition: opacity .6s .3s; opacity: 0; }
+@keyframes cvx-dial-out { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(0); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.9) rotate(90deg); filter: blur(4px); } }
+@keyframes cvx-part-l { from { transform: none; } to { transform: translateX(-101%); } }
+@keyframes cvx-part-r { from { transform: scaleX(-1); } to { transform: translateX(101%) scaleX(-1); } }
+
+.grid > .empty { grid-column: 1 / -1; }
+
+/* the CineVaultX phrase: a text field shown as dots, so password managers leave it alone */
+input.masked { -webkit-text-security: disc; text-security: disc; }

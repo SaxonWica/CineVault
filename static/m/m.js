@@ -38,10 +38,17 @@ const S = {
   details: {}, castReady: false, castHevc: store.get("castHevc", false),
 };
 
-async function api(path) {
-  const r = await fetch(path, { headers: { Accept: "application/json" } });
+let VAULT = null;            // CineVaultX token (memory only: a reload is back in CineVault)
+const posKey = (id, n) => `${VAULT ? "xpos" : "pos"}.${id}.${n}`;
+
+async function api(path, { method = "GET", body } = {}) {
+  const headers = { Accept: "application/json" };
+  if (VAULT) headers["X-CineVaultX"] = VAULT;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   let data = null;
   try { data = await r.json(); } catch { /* not JSON */ }
+  if (VAULT && data && data.vault_locked) leaveVault("CineVaultX was locked (the server restarted, or it sat unused for 8 hours).");
   if (!r.ok) throw new Error((data && data.error) || `${r.status} ${r.statusText}`);
   return data;
 }
@@ -116,21 +123,21 @@ function genreOptions() {
 function tileHtml(t) {
   const seasons = isSeriesKind(t.kind) ? t.copies.filter(c => c.season).length : 0;
   return `<a class="tile" href="#/t/${encodeURIComponent(t.key)}">
-    <div class="p"><img loading="lazy" src="${esc(t.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
+    <div class="p"><img loading="lazy" ${/\/posters\/jav-(?!FC2)/.test(t.poster || "") ? 'class="sleeve"' : ""} src="${esc(t.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
       ${seasons ? `<span class="badge">${seasons} season${seasons > 1 ? "s" : ""}</span>` : t.copies.length > 1 ? `<span class="badge">${t.copies.length} copies</span>` : ""}
       ${t.rating != null ? `<span class="badge r">★ ${t.rating.toFixed(1)}</span>` : ""}</div>
     <div class="t">${esc(t.title)}</div><div class="y">${esc(t.year || "")}${t.genre ? ` · ${esc(t.genre.split(",")[0])}` : ""}</div></a>`;
 }
 
 async function renderList() {
-  document.title = "CineVault";
+  document.title = VAULT ? "CineVaultX" : "CineVault";
   if (!$(".top", app)) {
     app.innerHTML = `
       <div class="top">
         <div class="row">
-          <div class="brand"><img src="/m/icon-192.png" alt=""><span>Cine<b>Vault</b></span></div>
+          <div class="brand" id="brand">${brandHtml()}</div>
           <button class="icon-btn" id="install" hidden title="Install">⤓</button>
-          <a class="icon-btn" id="dlBtn" href="#/downloads" aria-label="Downloads">${ICON.dlTop}</a>
+          <a class="icon-btn" id="dlBtn" href="#/downloads" aria-label="Downloads" ${VAULT ? "hidden" : ""}>${ICON.dlTop}</a>
           <button class="icon-btn" id="reload" aria-label="Refresh">${ICON.refresh}</button>
           <button class="icon-btn" id="settings" aria-label="Settings">${ICON.gear}</button>
         </div>
@@ -165,6 +172,7 @@ async function renderList() {
     $("#clearF").onclick = () => { S.genre = ""; S.minRating = 0; $("#genre").value = ""; $("#rating").value = "0"; setF(); };
     $("#reload").onclick = async () => { S.titles = null; $("#summary").textContent = "Looking for connected drives…"; await refreshList(true); };
     $("#settings").onclick = openSettings;
+    onDoubleTap($("#brand"), () => VAULT ? leaveVault() : openVaultPrompt());
     showInstall();
     dlChanged();
   }
@@ -235,7 +243,7 @@ function defaultSub(subs) {
 }
 
 function seenBar(id, n) {
-  const p = store.get(`pos.${id}.${n}`, null);
+  const p = store.get(posKey(id, n), null);
   return p && p.d ? `<div class="seen"><i style="width:${Math.min(100, p.t / p.d * 100)}%"></i></div>` : "";
 }
 
@@ -311,7 +319,7 @@ function renderPlayer(id, n) {
     <video controls autoplay playsinline x-webkit-airplay="allow" preload="metadata" src="${esc(v.stream)}">
       ${sub ? `<track kind="subtitles" src="${esc(sub.url)}" srclang="${esc(sub.lang)}" label="${esc(sub.label)}" default>` : ""}
     </video></div>`;
-  const video = $("video", app), key = `pos.${d.id}.${v.n}`;
+  const video = $("video", app), key = p.local ? `pos.${d.id}.${v.n}` : posKey(d.id, v.n);
   if (sub && sub.inner && !sub.ready && !p.local) watchInnerSub(sub, $("track", video));
   const saved = store.get(key, null);
   let last = 0;
@@ -369,7 +377,7 @@ function watchInnerSub(sub, track) {
   const timer = setInterval(async () => {
     if (done || !note.isConnected) return clearInterval(timer);
     try {
-      const st = await fetch(sub.url.replace(/\.vtt$/, "/state")).then(r => r.json());
+      const st = await fetch(sub.url.replace(/\.vtt(?=\?|$)/, "/state")).then(r => r.json());
       if (!done && st.percent != null) note.textContent = `Reading the subtitles from the video… ${st.percent}%`;
     } catch {}
   }, 2000);
@@ -413,7 +421,7 @@ function openVlc(t, d, v, sub) {
   location.href = vlcIntent(absUrl(v.stream), "video/*", { title, subtitles_location: raw });
 }
 function openVlcPlaylist(t, d) {
-  const url = absUrl(`/api/m/playlist/${d.id}.m3u?base=${encodeURIComponent(location.origin)}`);
+  const url = absUrl(`/api/m/playlist/${d.id}.m3u?base=${encodeURIComponent(location.origin)}${VAULT ? `&x=${encodeURIComponent(VAULT)}` : ""}`);
   if (IOS) return openVlcIos(url, null);
   location.href = vlcIntent(url, "audio/x-mpegurl", { title: `${t.title} season ${d.season || ""}` });
 }
@@ -471,9 +479,9 @@ async function castVideo(t, d, v, sub) {
     info.textTrackStyle.edgeColor = "#000000FF";
     req.activeTrackIds = [1];
   }
-  const saved = store.get(`pos.${d.id}.${v.n}`, null);
+  const saved = store.get(posKey(d.id, v.n), null);
   if (saved && saved.t > 60 && confirm(`Resume from ${clock(saved.t)}?`)) req.currentTime = saved.t;
-  S.casting = { key: `pos.${d.id}.${v.n}`, title: meta.title };
+  S.casting = { key: posKey(d.id, v.n), title: meta.title };
   try {
     await session.loadMedia(req);
     toast(`Playing on ${session.getCastDevice().friendlyName}`);
@@ -663,6 +671,7 @@ function dlStatusText(x) {
 
 // the Download button on a video, and what it says once the video is in the list
 function dlButtonHtml(d, v) {
+  if (VAULT) return "";                 // CineVaultX videos are never saved on the phone
   const x = DL.get(dlKey(d.id, v.n));
   if (!CAN_DL && !x) return "";
   if (!x) return `<button class="btn" data-act="dl">${ICON.dl}Download</button>`;
@@ -857,6 +866,146 @@ function showInstall() {
   b.onclick = async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; b.hidden = true; };
 }
 
+/* ------------------------------------------------------------------ CineVaultX
+   Double-tap the logo: the phrase opens CineVaultX (its own catalogue and disks, crimson theme). The token lives
+   only in this page's memory; double-tapping the CineVaultX logo locks it and reloads into CineVault. Its playback
+   positions are kept apart ("xpos.") and its videos cannot be downloaded into the app. */
+
+function brandHtml() {
+  return VAULT ? `<img src="/logox.jpeg" alt=""><span>Cine<b>VaultX</b></span>` : `<img src="/m/icon-192.png" alt=""><span>Cine<b>Vault</b></span>`;
+}
+
+// two taps within 400 ms (dblclick is unreliable on phones)
+function onDoubleTap(el, fn) {
+  let last = 0;
+  el.addEventListener("click", e => {
+    const now = Date.now();
+    if (now - last < 400) { last = 0; e.preventDefault(); fn(); } else last = now;
+  });
+}
+
+function openVaultPrompt() {
+  if ($("#cvxTerm")) return $("#cvxTerm input").focus();
+  const box = document.createElement("div");
+  box.id = "cvxTerm";
+  box.className = "cvx-term";
+  box.innerHTML = `<div class="cvx-bar"><span></span><span></span><span></span><b>cmd</b><button type="button" aria-label="Close">✕</button></div>
+    <div class="cvx-out"></div>
+    <div class="cvx-line"><span class="cvx-ps">&gt;</span><input type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" class="masked" enterkeyhint="go" aria-label="Command"></div>`;
+  document.body.appendChild(box);
+  const out = $(".cvx-out", box), input = $("input", box);
+  const say = (text, cls = "") => {
+    const line = document.createElement("div");
+    line.className = cls;
+    line.textContent = text;
+    out.appendChild(line);
+    out.scrollTop = out.scrollHeight;
+  };
+  const close = () => box.remove();
+  $(".cvx-bar button", box).onclick = close;
+  // no <form> and no password field: password managers (1Password, Android autofill) do not offer to save it
+  input.onkeydown = async e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const phrase = input.value;
+    input.value = "";
+    if (!phrase.trim()) return;
+    say("> " + "•".repeat(Math.min(phrase.length, 24)), "cvx-echo");
+    input.disabled = true;
+    try {
+      const r = await api("/api/vault/unlock", { method: "POST", body: { phrase } });
+      say("I solemnly swear…", "cvx-ok");
+      input.blur();
+      setTimeout(() => { close(); vaultTransition(() => enterVault(r.token)).then(() => toast("Welcome to CineVaultX")); }, 700);
+    } catch (err) {
+      say(err.message, "cvx-err");
+      input.disabled = false;
+      input.focus();
+    }
+  };
+  input.focus();
+}
+
+function enterVault(token) {
+  VAULT = token;
+  Object.assign(S, { titles: null, drives: [], details: {}, q: "", genre: "", minRating: 0, listScroll: 0, shown: null, playing: null });
+  document.body.classList.add("vaultx");
+  $('meta[name="theme-color"]').content = "#0f0709";
+  app.innerHTML = "";
+  window.scrollTo(0, 0);
+  if (location.hash && location.hash !== "#/") location.hash = "#/";
+  else route();
+}
+
+// Entering CineVaultX: the screen glitches, two vault doors slam shut, a crimson dial spins and unlocks while the
+// theme changes behind it ("swap" runs when the doors are closed), then the doors slide open. About 2.8 s.
+function vaultTransition(swap) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { swap(); return Promise.resolve(); }
+  const ticks = Array.from({ length: 60 }, (_, i) => {
+    const a = i * 6 * Math.PI / 180, r1 = i % 5 ? 92 : 86;
+    return `<line x1="${100 + r1 * Math.sin(a)}" y1="${100 - r1 * Math.cos(a)}" x2="${100 + 97 * Math.sin(a)}" y2="${100 - 97 * Math.cos(a)}"/>`;
+  }).join("");
+  const fx = document.createElement("div");
+  fx.className = "cvx-fx";
+  fx.innerHTML = `<div class="cvx-door l"><i></i></div><div class="cvx-door r"><i></i></div>
+    <div class="cvx-seam"></div>
+    <div class="cvx-dial">
+      <svg viewBox="0 0 200 200" aria-hidden="true">
+        <g class="ring r1">${ticks}</g>
+        <circle class="ring r2" cx="100" cy="100" r="78"/>
+        <circle class="ring r3" cx="100" cy="100" r="66"/>
+        <g class="ring r4">${[0, 60, 120, 180, 240, 300].map(d => `<rect x="96" y="22" width="8" height="18" rx="2" transform="rotate(${d} 100 100)"/>`).join("")}</g>
+      </svg>
+      <div class="cvx-emb"><img src="/logox.jpeg" alt=""></div>
+    </div>
+    <div class="cvx-msg"></div>
+    <div class="cvx-scan"></div>`;
+  document.body.appendChild(fx);
+  document.body.classList.add("cvx-glitch");
+  if (navigator.vibrate) setTimeout(() => navigator.vibrate([30, 40, 60]), 720);   // the doors slam
+  const msg = $(".cvx-msg", fx), text = "ACCESS GRANTED";
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  return (async () => {
+    await wait(380); document.body.classList.remove("cvx-glitch");
+    await wait(380);                                  // doors shut
+    swap();
+    for (let i = 1; i <= text.length; i++) { msg.textContent = text.slice(0, i); await wait(45); }
+    await wait(650);
+    fx.classList.add("open");                         // dial unlocks, doors part
+    await wait(1000);
+    fx.remove();
+  })();
+}
+
+function leaveVault(why) {
+  if (!VAULT) return;
+  const token = VAULT;
+  VAULT = null;
+  try { window.cast && cast.framework.CastContext.getInstance().getCurrentSession()?.endSession(true); } catch {}   // stop a CineVaultX video on the TV
+  fetch("/api/vault/lock", { method: "POST", headers: { "X-CineVaultX": token } }).catch(() => {});
+  if (why) sessionStorage.setItem("cvxNote", why);
+  const go = () => location.replace("/m/");          // a fresh page: nothing of the vault stays in memory
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return go();
+  // the crimson screen collapses like an old TV switching off; the fresh page flashes back in (backFlash)
+  sessionStorage.setItem("cvxBack", "1");
+  document.documentElement.classList.add("cvx-leaving");
+  setTimeout(go, 330);
+}
+
+// Back from CineVaultX: a white flash fades into CineVault's gold while the page settles. About 0.7 s.
+function backFlash() {
+  sessionStorage.removeItem("cvxBack");
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const fx = document.createElement("div");
+  fx.className = "cv-back";
+  fx.innerHTML = `<div class="cv-back-line"></div>`;
+  document.body.appendChild(fx);
+  document.body.classList.add("cv-back-in");
+  setTimeout(() => { fx.remove(); document.body.classList.remove("cv-back-in"); }, 750);
+}
+if (sessionStorage.getItem("cvxBack")) backFlash();
+if (sessionStorage.getItem("cvxNote")) { toast(sessionStorage.getItem("cvxNote")); sessionStorage.removeItem("cvxNote"); }
+
 /* ------------------------------------------------------------------ routing */
 
 async function route() {
@@ -864,7 +1013,7 @@ async function route() {
   const parts = h.split("/").filter(Boolean).map(decodeURIComponent);
   if (parts[0] !== "play" && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   if (parts[0] !== "play" && S.blobs) { S.blobs.forEach(u => URL.revokeObjectURL(u)); S.blobs = null; }
-  if (parts[0] === "downloads") return renderDownloads();
+  if (parts[0] === "downloads" && !VAULT) return renderDownloads();
   if (parts[0] === "t") return renderTitle(parts[1], parts[2]);
   if (parts[0] === "play") return renderPlayer(parts[1], parts[2]);
   return renderList();

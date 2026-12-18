@@ -1474,7 +1474,7 @@ async function renderSync() {
     <div class="card-panel">
       <div class="form-grid" style="max-width:640px">
         <div class="field"><label>Server address</label><input id="syncSource" value="${esc(source)}" placeholder="http://saxonnuc:5000"></div>
-        ${VAULT ? `<div class="field"><label>CineVaultX phrase on the server</label><input id="syncPhrase" type="password" autocomplete="off"></div>` : ""}
+        ${VAULT ? `<div class="field"><label>CineVaultX phrase on the server</label><input id="syncPhrase" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" class="masked"></div>` : ""}
       </div>
       <p class="faint" style="margin:10px 0 14px">Everything in this computer's ${what} is replaced by the server's: drives, titles, matches, edits and
       settings${VAULT ? "" : " (API keys included)"}, and posters the server does not have are deleted. The current database is first saved in
@@ -4029,8 +4029,26 @@ function leaveVault(why) {
   VAULT = null;
   fetch("/api/vault/lock", { method: "POST", headers: { "X-CineVaultX": token } }).catch(() => {});
   if (why) sessionStorage.setItem("cvxNote", why);
-  location.replace(location.pathname);      // a fresh page: nothing of the vault stays in memory
+  const go = () => location.replace(location.pathname);      // a fresh page: nothing of the vault stays in memory
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return go();
+  // the crimson screen collapses like an old TV switching off; the fresh page flashes back in (backFlash)
+  sessionStorage.setItem("cvxBack", "1");
+  document.documentElement.classList.add("cvx-leaving");
+  setTimeout(go, 330);
 }
+
+// Back from CineVaultX: a white flash fades into CineVault's gold while the page settles. About 0.7 s.
+function backFlash() {
+  sessionStorage.removeItem("cvxBack");
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const fx = document.createElement("div");
+  fx.className = "cv-back";
+  fx.innerHTML = `<div class="cv-back-line"></div>`;
+  document.body.appendChild(fx);
+  document.body.classList.add("cv-back-in");
+  setTimeout(() => { fx.remove(); document.body.classList.remove("cv-back-in"); }, 750);
+}
+if (sessionStorage.getItem("cvxBack")) backFlash();
 
 function openVaultPrompt() {
   if ($("#cvxTerm")) return $("#cvxTerm input").focus();
@@ -4039,7 +4057,7 @@ function openVaultPrompt() {
   box.className = "cvx-term";
   box.innerHTML = `<div class="cvx-bar"><span></span><span></span><span></span><b>cmd</b><button aria-label="Close">✕</button></div>
     <div class="cvx-out"></div>
-    <label class="cvx-line"><span class="cvx-ps">&gt;</span><input type="password" autocomplete="off" spellcheck="false" aria-label="Command"></label>`;
+    <label class="cvx-line"><span class="cvx-ps">&gt;</span><input type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" class="masked" aria-label="Command"></label>`;
   document.body.appendChild(box);
   const out = $(".cvx-out", box), input = $("input", box);
   const say = (text, cls = "") => {

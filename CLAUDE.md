@@ -357,18 +357,24 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   left); the phrase (case and spacing ignored; only its SHA-256 is in `app.py`) posts `/api/vault/unlock` and returns a
   token kept only in the page's memory (`VAULT`); entering plays `vaultTransition` (glitch, vault doors, spinning dial,
   "ACCESS GRANTED", about 3 s; the theme switches while the doors are shut; skipped with reduced motion), so reloading or revisiting the site is back in CineVault; double-
-  clicking the CineVaultX logo locks it and reloads. `api()` sends `X-CineVaultX`; images and links use `?x=` (`vaultUrl`,
+  clicking the CineVaultX logo locks it and reloads (`leaveVault`: the page collapses like a TV switching off, 0.3 s,
+  and the fresh page flashes back in gold, `backFlash` via sessionStorage `cvxBack`; skipped with reduced motion). `api()` sends `X-CineVaultX`; images and links use `?x=` (`vaultUrl`,
   `poster_src`). `choose_catalogue` (before_request) sets `db.set_vault(True)` for that request, so `db.connect()`,
   `db.poster_dir()` and `drivetag.tag_name()` use `data/vault/` and `.cvx-drive.json`; without a valid token everything
   is the normal catalogue. Threads started for a request must carry it (`contextvars.copy_context().run`; scan jobs are
   only visible from their own catalogue; `mounted_drives` passes the tag name to its pool). `db.SHARED_SETTINGS` (API
   keys, smartctl path, tailnet) always live in the main database. Online look-ups (`VAULT_OFFLINE`: OMDb/TMDB, the
-  bulk fetch, IMDb tools, phone page) are refused; the UI hides elements with class `lookup` (`body.vaultx`, crimson
+  bulk fetch, IMDb tools) are refused; the UI hides elements with class `lookup` (`body.vaultx`, crimson
   theme via the CSS variables, `logox.jpeg`). A different look-up source for it is still to come. Tokens are in
   memory (8 h unused, restart, Lock); five wrong phrases from one address lock it out for 10 minutes. Not encrypted
-  on disk. The phone page never serves a CineVaultX disk (`is_vault_disk`: `.cvx-drive.json` at its root, volume name =
+  on disk. The normal phone page never serves a CineVaultX disk (`is_vault_disk`: `.cvx-drive.json` at its root, volume name =
   a CineVaultX drive label, or a CineVaultX drive's last share), even titles the normal catalogue records there: its
   drives drop out of `/api/m/titles` and `_m_item` (every stream, subtitle and playlist) answers 404.
+  The phone page has CineVaultX too: double-tapping its logo opens the same terminal (`openVaultPrompt` in m.js), the
+  same door animation and crimson theme, double-tapping the CineVaultX logo locks it (TV-off, gold flash back). Its
+  `api()` sends `X-CineVaultX`; `/api/m/*` then lists the vault's disks and kinds (plus `jav`), and stream, subtitle
+  and playlist addresses carry `?x=<token>` (`_m_xq`) for the player, VLC and the Chromecast. Playback positions are
+  `cv.xpos.*`, and there are no downloads into the phone.
 - CineVaultX scans (`run_scan` when `db.in_vault()`) turn entries named by a JAV code into kind `jav` (`KINDS`, only
   offered in CineVaultX's facets) with the code as title: `SONE-639`, `FC2PPV-4868726` -> `FC2-PPV-4868726`,
   `hhd800.com@SONE-639.mp4` (site prefix dropped), `MIMK-188ch` / `-C` -> subtitle `CN`, `-uncensored` -> remark

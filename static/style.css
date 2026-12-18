@@ -735,6 +735,26 @@ body.cvx-glitch #view, body.cvx-glitch .sidebar, body.cvx-glitch .topbar { anima
   80% { filter: drop-shadow(-6px 0 0 rgba(220, 20, 60, .9)); transform: translate(2px, 1px); }
   100% { filter: none; transform: none; }
 }
+/* Leaving CineVaultX: the whole page collapses to a bright line like an old TV switching off, then the fresh
+   CineVault page flashes in (.cv-back). */
+html.cvx-leaving { background: #000; overflow: hidden; }
+html.cvx-leaving body { pointer-events: none; overflow: hidden; height: 100vh; transform-origin: 50% 50%;
+  animation: cvx-tv-off .3s cubic-bezier(.6, 0, .9, .4) both; }
+@keyframes cvx-tv-off {
+  0% { transform: none; filter: none; }
+  55% { transform: scale(1, .015); filter: brightness(4) saturate(0); }
+  100% { transform: scale(0, .004); filter: brightness(8) saturate(0); }
+}
+.cv-back { position: fixed; inset: 0; z-index: 1000; pointer-events: none; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #ffe9b8 35%, rgba(240, 180, 76, .55) 65%, rgba(13, 15, 20, 0) 100%);
+  animation: cv-back-flash .7s ease-out both; }
+.cv-back-line { width: 100vw; height: 2px; background: #fff; box-shadow: 0 0 24px 6px rgba(240, 180, 76, .9);
+  animation: cv-back-line .45s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes cv-back-flash { 0% { opacity: 1; } 25% { opacity: .95; } 100% { opacity: 0; } }
+@keyframes cv-back-line { 0% { transform: scaleY(1); opacity: 1; } 100% { transform: scaleY(400); opacity: 0; } }
+html:has(body.cv-back-in) { overflow: hidden; }
+body.cv-back-in > :not(.cv-back) { animation: cv-back-settle .7s ease-out both; }
+@keyframes cv-back-settle { 0% { transform: scale(1.04); filter: brightness(1.8) blur(3px); } 100% { transform: none; filter: none; } }
 .cvx-fx { position: fixed; inset: 0; z-index: 1000; pointer-events: all; overflow: hidden; animation: cvx-shake .3s .72s; }
 .cvx-door { position: absolute; top: 0; bottom: 0; width: 50.5vw;
   background: repeating-linear-gradient(0deg, rgba(220, 20, 60, .05) 0 1px, transparent 1px 46px),
@@ -819,3 +839,6 @@ body.cvx-glitch #view, body.cvx-glitch .sidebar, body.cvx-glitch .topbar { anima
 .org-dot.on { background: var(--ok); }
 
 .match-pair-note { background: rgba(var(--accent-rgb), .08); border: 1px solid rgba(var(--accent-rgb), .3); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+
+/* the CineVaultX phrase: a text field shown as dots, so password managers leave it alone */
+input.masked { -webkit-text-security: disc; text-security: disc; }
