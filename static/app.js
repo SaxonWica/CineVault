@@ -1230,16 +1230,26 @@ async function renderWishlist() {
   catch (e) { $("#wlBody").innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(e.message)}</p></div>`; return; }
   wishes = r.wishes;
   if (r.found?.length) toast(`Found in the catalogue now, taken off the wish list: ${r.found.map(w => w.title).join(", ")}`, "ok");
-  let filter = "";
+  let filter = "", drive = "";          // drive: "" all, "-" no drive suggested, else the suggested drive
   const body = $("#wlBody");
   const draw = () => {
     if (!wishes.length) {
       body.innerHTML = `<div class="empty"><h2>Your wish list is empty</h2><p>On Update Collection → Missing films, press ♡ Wish list on a film you want to find.</p></div>`;
       return;
     }
-    const shown = wishes.filter(w => !filter || db_norm(`${w.title} ${w.original_title || ""} ${w.franchise || ""}`).includes(db_norm(filter)));
-    body.innerHTML = `<div class="toolbar rv-tools"><span class="faint">${wishes.length} film${wishes.length === 1 ? "" : "s"}</span>
+    const per = {};
+    wishes.forEach(w => { const d = w.place?.drive || "-"; per[d] = (per[d] || 0) + 1; });
+    if (drive && !per[drive]) drive = "";
+    const shown = wishes.filter(w => (!drive || (w.place?.drive || "-") === drive)
+      && (!filter || db_norm(`${w.title} ${w.original_title || ""} ${w.franchise || ""}`).includes(db_norm(filter))));
+    const labels = Object.keys(per).filter(d => d !== "-").sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    body.innerHTML = `<div class="toolbar rv-tools"><span class="faint">${shown.length === wishes.length ? "" : `${shown.length} of `}${wishes.length} film${wishes.length === 1 ? "" : "s"}</span>
         <span class="spacer" style="flex:1"></span>
+        <label class="inline faint" style="gap:6px">To put on <select id="wlDrive" title="Show the films whose suggested drive is this one">
+          <option value="">All drives</option>
+          ${labels.map(d => `<option value="${esc(d)}" ${d === drive ? "selected" : ""}>${esc(d)} (${per[d]})</option>`).join("")}
+          ${per["-"] ? `<option value="-" ${drive === "-" ? "selected" : ""}>No drive suggested (${per["-"]})</option>` : ""}
+        </select></label>
         <input type="text" id="wlFilter" placeholder="Filter" style="width:200px" value="${esc(filter)}">
         <button class="btn small" id="wlCopy" title="Copy every title with its year, one per line">Copy the list</button></div>
       <div class="wish-grid">${shown.map(w => `<div class="wish-card">
@@ -1253,6 +1263,7 @@ async function renderWishlist() {
               <button class="btn small ghost" data-remove="${w.id}">Remove</button></div>
             <div class="faint" style="font-size:11.5px;margin-top:4px">Added ${esc((w.added_at || "").slice(0, 10))}</div></div>
         </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`}</div>`;
+    $("#wlDrive").onchange = e => { drive = e.target.value; draw(); };
     $("#wlFilter").oninput = e => { filter = e.target.value.trim(); const at = e.target.selectionStart; draw(); const f = $("#wlFilter"); f.focus(); f.setSelectionRange(at, at); };
     $("#wlCopy").onclick = () => navigator.clipboard.writeText(shown.map(w => `${w.title}${w.year ? ` ${w.year}` : ""}`).join("\n"))
       .then(() => toast(`Copied ${shown.length} title${shown.length === 1 ? "" : "s"}`, "ok"), () => toast("Could not copy", "err"));
