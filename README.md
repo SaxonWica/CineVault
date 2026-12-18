@@ -1,115 +1,223 @@
 # CineVault
-Digital Movie Catalogue: a local web app that records which movies, series and shorts you own,
-and which hard drive each one is on. It fetches movie information and ratings from IMDb,
-Rotten Tomatoes and Metacritic.
 
-## Setup (Windows)
+A local web app that catalogues the movies, series and shorts on your hard drives: which title is on which drive,
+with IMDb and Rotten Tomatoes information, posters, subtitles and episode lists. It scans your drives to build the
+catalogue, keeps it up to date, helps you organise franchises and series across drives, and can stream your films
+to a phone or Chromecast at home.
+
+Everything runs on your own computer: a Flask server with a SQLite database and a plain JavaScript front end.
+Nothing is uploaded anywhere; movie information comes from the official OMDb and TMDB APIs.
+
+## Contents
+
+- [Setup](#setup)
+- [Running it on a home server](#running-it-on-a-home-server)
+- [Updating](#updating)
+- [Movie information and posters](#movie-information-and-posters)
+- [Features](#features)
+- [Importing a spreadsheet](#importing-a-spreadsheet)
+- [Files](#files)
+
+## Setup
+
+Requires Python 3.12 or newer (developed on 3.14) on Windows. Most features work on other systems; disk health and
+opening Explorer are Windows only.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python importer.py "DivX Movies.xlsx"   # import the HDD and Series sheets
 .venv\Scripts\python app.py
 ```
 
-Then open http://127.0.0.1:5000.
+Then open http://127.0.0.1:5000 and use **Scan drive** to read your first drive.
 
-To use it from other devices on your network (for example when it runs on an always-on PC), start it with:
+| Option / variable | Meaning |
+| --- | --- |
+| `--host`, `CINEVAULT_HOST` | Address to listen on (default `127.0.0.1`) |
+| `--port`, `CINEVAULT_PORT` | Port (default `5000`) |
+| `--allow-remote`, `CINEVAULT_ALLOW_REMOTE_SCAN=1` | Let other computers scan folders and update or restart the server |
+| `CINEVAULT_DATA` | Data folder (default `data/`): the database and posters |
+| `OMDB_API_KEY`, `TMDB_API_KEY`, `OPENSUBTITLES_API_KEY` | API keys (they can also be saved in **Settings**) |
+
+Command-line options override the environment variables.
+
+## Running it on a home server
+
+To use CineVault from every device at home, run it on an always-on PC:
 
 ```powershell
 py app.py --host 0.0.0.0 --allow-remote
 ```
 
-and open `http://<that computer's name or IP>:5000`. Allow TCP port 5000 in the firewall (Windows Firewall or
-your antivirus's firewall). `--allow-remote` (old name `--allow-remote-scan`) lets those devices scan the
-server's folders and update or restart the server; leave it out to keep those to the server itself.
+and open `http://<that computer's name or IP>:5000`. Allow the port in the firewall. Without `--allow-remote`,
+anything that reads or changes files (scanning, renaming, moving, deleting, streaming) only works in a browser on
+the server itself.
+
+To start it at log-on without a window, create a scheduled task that runs `pyw app.py --host 0.0.0.0 --allow-remote`
+with highest privileges (needed for the SMART disk health readings). Started without a console, CineVault writes its
+messages to `data/cinevault.log`.
 
 ## Updating
 
-**Settings → Server → Update and restart server** runs `git pull`, installs new libraries if `requirements.txt`
-changed, and restarts CineVault when the code changed. The page reloads by itself once the server is back.
-**Restart server** restarts without updating. Your catalogue (`data/`) is never touched by an update.
+**Settings → Server → Update** runs `git pull`, installs new libraries when `requirements.txt` changed, and restarts
+the server. **Restart** restarts without updating. **Change log** lists the changes by day, and can check what an
+update would bring before you run it. Your catalogue (`data/`) is never touched by an update.
 
-This works because `py app.py` starts a small supervisor that runs the server as a child process and starts it
-again when it asks for a restart. Stopping the supervisor (Ctrl+C, or ending the scheduled task) stops the server
-too. `--no-supervisor` runs the server directly, without the restart ability.
+This works because `app.py` is a small supervisor that runs the server as a child process and starts it again when
+it asks to restart. `--no-supervisor` runs the server directly. While files are being moved, a restart or update
+asks first, because it would interrupt the copy (an interrupted move carries on later).
 
-## Movie information and ratings
+## Movie information and posters
 
-IMDb has no free public API, so CineVault uses [OMDb](https://www.omdbapi.com/apikey.aspx),
-which serves IMDb data. One lookup returns the plot, cast, poster, IMDb rating, Rotten Tomatoes score
-and Metascore. Get a free key (1,000 lookups a day) and paste it in **Settings**, or set the
-`OMDB_API_KEY` environment variable.
+CineVault uses [OMDb](https://www.omdbapi.com/apikey.aspx) (IMDb data: plot, cast, IMDb rating, Rotten Tomatoes
+score, Metascore) and, optionally, [TMDB](https://www.themoviedb.org/settings/api) (posters, original titles,
+franchises, films not on OMDb yet). Paste the keys in **Settings**. OMDb's free key allows 1,000 look-ups a day;
+the fetch stops at the limit and carries on the next day.
 
-- **Settings → Fetch movie information** matches the whole catalogue in the background. Copies of the
-  same title share one lookup. If the daily limit is reached it stops, and you can resume the next day.
-- On any title, use **Find match** to search IMDb by hand (or paste a `tt…` ID) when the automatic match
-  fails or picks the wrong film.
-- Posters are downloaded along with the information and saved in `data/posters/`, so the catalogue keeps
-  working offline. Some of OMDb's poster links are out of date. For those, CineVault can find the current poster
-  on [TMDB](https://www.themoviedb.org/settings/api) by IMDb ID. This is optional: add a free TMDB key in **Settings**
-  or set `TMDB_API_KEY`. **Settings → Download missing posters** retries every title that has no poster yet.
-- **Change poster** (click the poster on a title's page) sets any poster from an image link or an uploaded file.
-  It works for items with no IMDb match too, such as demo or music packs.
+- **Fetch movie info** (Settings, or a drive's page) matches the catalogue in the background, several titles at once.
+  Progress shows in the top bar on every page, with a Stop button. Copies of one title share a look-up, and titles
+  not found are tried again after 30 days.
+- Matching handles years that are one off, titles in two scripts ("Love is Love 望夫成龙"), titles without their
+  subtitle, re-release years, brand-new films that only TMDB knows, and anime (series first when there is a season).
+- **Doubtful matches** (Review page) lists matches worth a second look side by side, with the likely-correct ones
+  ticked, so you can confirm many at once. **Match…** on a title searches by hand or takes a pasted IMDb ID;
+  **Remove the match** stops look-ups for home videos and demos.
+- Posters are saved in `data/posters/`, so the catalogue works offline. **Change poster** sets any image.
+- Original titles come from TMDB and are shown and searchable ("Original title: … (Korean)").
 
 ## Features
 
-- **Home**: totals, drive usage, highest-rated and recently added titles.
-- **Library**: poster grid or table, search across title, collection, director and cast, with filters for
-  kind, drive, quality, 3D/edition, collection, genre, decade, IMDb and Rotten Tomatoes ratings.
-- **Drives**: capacity, used and free space per drive, and the drive's contents. Over-full drives show in red.
-  Switch to **Manage** to maintain the HDD list:
-  - Add, edit, rename or delete drives. Renaming updates the drive's titles and its "Move to …" action plans.
-  - Record each drive's brand, model, serial number, purchase date, location and notes.
-  - Set a status: Active, Spare, Retired or Failed. Retired and failed drives are not counted in the total capacity.
-  - **Move titles** moves every title on a drive to another drive, for example after copying an old drive onto a new one.
-    It can mark the old drive Retired as it does so.
-  - Deleting a drive that still holds titles first moves them to a drive you choose.
-- **Collections**: the `[PACK]` groups from the spreadsheet.
-- **Duplicates**: titles you own on more than one drive, with the space you could free.
-- **Edit**: add, edit and delete titles. The Library's table view works like a spreadsheet: click a column title
-  to sort, double-click a cell to edit it, and tick rows to move them to another drive (which also clears their
-  "Move to …" action plan) or delete them.
-- **Scan folder**: read a folder or a whole disk and record its contents on a drive. Each sub-folder (and each video
-  file directly in the folder) becomes one title; a "[PACK] Name" folder becomes a collection. A series folder
-  ("Angel S01-05", season sub-folders, or episode-numbered files like S01E01, 1x01, E01) becomes one entry per
-  season with its episode range; season 0 is "Specials" and leftovers next to numbered seasons are "Extras". Title, year, quality,
-  edition (3D, TrueHD, WebRip) and size are read from the names. A confirmation page lists everything found, shows
-  which titles are already in the catalogue, and lets you fix titles, untick rows and choose the drive before
-  anything is recorded. Scanning only works from the computer running CineVault (start it with
-  `--allow-remote` to allow it from other machines).
-- **Rescan drive** (on a drive's page): scan the drive again to bring its list up to date. The confirmation page
-  shows what is new, what changed (size, quality, edition, episodes) and what is no longer on the drive. Titles
-  found again keep their IMDb info, poster, collection, action plan, notes and catalogue title; only their file
-  details are refreshed. Titles no longer found are removed only if you leave them ticked. If the folder turns out
-  empty or unreachable, nothing is changed.
-- **Export**: download the catalogue, with ratings, as an Excel file.
+### Library
 
-## Re-importing the spreadsheet
+- Poster grid or spreadsheet-like table. Search across title, original title, collection, director and cast; paste
+  an IMDb ID or link to find what is matched to it.
+- Filters for kind (movie, series, anime, short, documentary, music), drive, quality, edition (3D, TrueHD, UHD,
+  WebRip), language, subtitles, collection, genre, decade and ratings.
+- All seasons of a series are one row; all copies of a film are one poster card listing each copy.
+- Titles on a drive that is connected right now get a green frame.
+- The table edits like a spreadsheet: sort by any column, double-click a cell to edit, tick rows to move them to
+  another drive, set their kind or movie-info status, or delete them (catalogue only).
+- Export the catalogue, with ratings, to Excel.
+
+### Title window
+
+- IMDb details, ratings, poster, original title, the copies on other drives and what a folder scan found.
+- **Open folder** opens the title's folder in Explorer on the drive's current letter, and **Play in VLC** starts the
+  film or the season's episodes (or downloads a playlist on another computer).
+- **Episodes** of a season: the files on disk with their quality and subtitles, next to IMDb's episode list with
+  ratings; missing episodes and odd qualities are highlighted.
+- **Find subtitles** searches OpenSubtitles.com by IMDb ID and file hash, ranks the results by how well they fit the
+  file (hash match, release group, source, frame rate), saves the chosen one next to the video, checks its length
+  against the film's running time, and can remove it again.
+
+### Drives
+
+- Capacity, used and free space per drive, drive brand, model, serial number, purchase date, location and status
+  (Active, Spare, Retired, Failed). Connected drives show in green.
+- Each drive gets a small hidden tag file at its root, so CineVault recognises it on any drive letter or network share.
+- **Disk health** (Edit drive): Windows' own health status and, when [smartmontools](https://www.smartmontools.org/)
+  is installed, SMART readings (reallocated and pending sectors, temperature, power-on hours) with a verdict and
+  what changed since the last check. It fills in the brand, model, serial and purchase date it can work out.
+- Discs (numbered DVDs) are listed separately from hard drives.
+
+### Scan drive
+
+- Pick one of your drives and CineVault reads all of it again from its root: every title's files, sizes, quality,
+  edition, language and subtitles. A confirmation page shows what is new, what changed and what is no longer
+  there; nothing changes until you confirm. Titles found again keep their IMDb match, poster, collection and notes.
+- A new drive is scanned from a folder you choose and recorded under a new drive label.
+- Names are read carefully: `Title [Year]`, release names, `[PACK]` collections, numbered packs, series folders
+  (season sub-folders, `S01E01`, `1x01`, `E01`), category folders ("Movies", "1080p TrueHD"), disc images
+  (ISO, NRG), performer-year-title music videos, language codes and `NoSub`.
+- Subtitles are checked inside MKV and MP4 files (CineVault's own header readers, no ffprobe needed) and as files
+  next to the video.
+- Scans run in the background with a progress bar and a Stop button. A scan also removes films from the Wish List
+  once you own them.
+
+### Duplicates
+
+- Titles you own more than once, grouped by IMDb ID and version (3D, UHD, TrueHD and regular copies are different
+  versions; 1080p and 720p of the same version are duplicates), with the space you could free.
+- **Delete files** deletes the files of one copy for good, after checking that the copy you keep is really there
+  and that the folder holds nothing else that is catalogued.
+
+### Organize
+
+- Finds franchises (TMDB collections), series and title families spread over several drives, one resolution at a
+  time, and plans moves that bring each group onto one drive, taking free space into account (it can also move
+  unrelated titles to make room). 3D, TrueHD and UHD copies are left where they are.
+- Shows which moves can be done now (both drives connected) and which drives to connect for the rest.
+- **Move files** copies each title to the target drive, into the folder where the rest of its group already is,
+  checks the copy (size plus hashes of pieces spread through every file), records the new location and then
+  deletes the original. One title at a time in the background, with speed and time left; the Moves page lists
+  the queue, and waiting titles can be cancelled. A stopped or interrupted move carries on where it left off.
+- Bringing a franchise together fills in its collection name.
+
+### Extra tools
+
+- **Update Collection**: sets the franchise name as the collection of films that are together on one drive, with
+  the option to include the same films elsewhere (other drives, 3D, UHD). Undo is available.
+- **Missing films**: per franchise you own films of, the TMDB films you do not have in any version (unreleased
+  films are left out). Add any of them to the Wish List.
+- **Wish List**: films to look for, each with the drive to put it on so its franchise stays together (resolution,
+  folder and free space), filterable by that drive. Copy one title or the whole list for searching. A film leaves
+  the list by itself once a scan finds it.
+- **Renamer**: renames folders to `Title [Year]` plus tags (3D, TrueHD, 2160p, WebR), with undo.
+- **IMDb folder names**: renames matched folders to IMDb's title and year, keeping their tags, with undo.
+- **IMDb titles**: sets IMDb's title and year on catalogue entries that differ, with undo.
+- **Subtitle check**: which titles in a folder have English subtitles, inside the file or next to it.
+- **Sync from server**: makes this computer's catalogue a copy of another CineVault's (database and posters),
+  keeping a backup of the old database. Video files are never copied.
+
+Tools that change files on disk show a pulsing red frame.
+
+### Phone page
+
+Open `/m/` on a phone (Android or iPhone; it can be added to the home screen):
+
+- Browse the titles on connected drives by kind, genre and rating.
+- Play in the browser when the phone supports the file, in VLC otherwise, or cast to a Chromecast; subtitles from
+  files next to the video or from text tracks inside MKV files are converted on the fly.
+- Download films with their subtitles and poster into the phone for offline viewing; downloads pause and resume.
+- Playback positions are remembered.
+
+Casting and downloads need the page over HTTPS, for example through
+[Tailscale](https://tailscale.com/kb/1242/tailscale-serve) (`tailscale serve`) in front of the server. Nothing is
+transcoded: what neither the phone nor the Chromecast can play is handed to VLC.
+
+## Importing a spreadsheet
+
+`importer.py` imports an existing Excel catalogue with an **HDD** sheet (titles per hard drive) and a **Series**
+sheet (series seasons on numbered discs):
 
 ```powershell
-.venv\Scripts\python importer.py "DivX Movies.xlsx" --replace
+.venv\Scripts\python importer.py "My Movies.xlsx"             # sheets not imported yet
+.venv\Scripts\python importer.py "My Movies.xlsx" --replace   # replace the rows from the sheets, keeping IMDb matches
+.venv\Scripts\python importer.py "My Movies.xlsx" --only hdd  # one sheet only (hdd or series)
 ```
 
-Without `--replace`, the importer imports only sheets not imported yet, so adding a sheet to an existing catalogue
-is just `importer.py "DivX Movies.xlsx"`. With `--replace` it replaces the items that came from the sheets.
-IMDb matches are kept. Titles added in the app or by folder scan are not touched. `--only hdd` or `--only series`
-limits it to one sheet.
-
-Two sheets are imported:
-
-- **HDD**: titles on hard drives.
-- **Series**: series seasons on numbered discs (Disc ID `S001`...). Each row is one disc's part of a season, with its
-  episode range. The discs are listed under **Drives → Discs**, separate from the hard drives.
+Titles added in the app or by a scan are never touched by an import.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `app.py` | Flask server and JSON API |
-| `db.py` | SQLite schema and helpers (`data/cinevault.db`) |
-| `importer.py` | Excel importer (HDD and Series sheets) |
-| `metadata.py` | OMDb client and background bulk fetcher |
-| `scanner.py` | Folder scanner: detects titles and guesses their details from folder and file names |
-| `static/` | Front end (plain HTML, CSS and JavaScript, no build step) |
-| `logo.jpeg` | Sidebar logo, served as-is. Replace the file to change it. `static/favicon.png` is the emblem cropped from it. |
+| `app.py` | Supervisor, Flask server and the JSON API, Excel export |
+| `db.py` | SQLite schema and migrations |
+| `scanner.py` | Folder scanner: finds titles and reads their details from names |
+| `metadata.py` | OMDb / TMDB client, matching, posters, background fetch |
+| `episodes.py` | Episode files of a season and IMDb's episode list |
+| `subtitles.py` | Subtitle check inside MKV / MP4 and next to videos |
+| `subsearch.py` | OpenSubtitles.com search and download |
+| `organize.py` | Organize plans, Update Collection and Missing films |
+| `mover.py` | Moving files between drives with a hash check |
+| `filedelete.py` | Deleting a duplicate copy's files safely |
+| `wishlist.py` | Wish List |
+| `drivetag.py` | Drive tag files and finding where a drive is mounted now |
+| `health.py` | Disk health (Windows storage API and smartctl) |
+| `renamer.py` | Renamer, IMDb folder names, IMDb titles |
+| `stream.py` | Phone page: codecs, what plays where, subtitles, streaming |
+| `sync.py` | Sync from another CineVault server |
+| `importer.py` | Excel importer |
+| `static/` | Front end (plain HTML, CSS and JavaScript, no build step); `static/m/` is the phone page |
+| `data/` | Your catalogue: `cinevault.db` and `posters/` (not in git) |
