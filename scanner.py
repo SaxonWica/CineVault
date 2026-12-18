@@ -722,9 +722,13 @@ def match_drive(conn, drive, entries, scanned=None):
                    if e.get(k) not in (None, "") and str(e.get(k)) != str(r[k] if r[k] is not None else "")]
         # The name reads differently now than the catalogued title and IMDb's (the scanner learned to read it:
         # "elvis presley - 1956 - love me tender" was catalogued as "elvis presley"): offer the new title. Titles
-        # matched by hand keep theirs.
-        if i in pre and r["match_source"] != "manual" and e.get("title") and \
-                db.norm(e["title"]) not in {db.norm(r["title"] or ""), db.norm(r["imdb_title"] or "")}:
+        # matched by hand keep theirs, except that a pack's running number caught in a title ("05 - The Mysterious
+        # Island", from before the scanner dropped it) is always taken out.
+        bare = ORDER_RX.sub("", r["title"] or "")       # not "8-Bit Christmas": the new title must end in the rest
+        numbered = bare != (r["title"] or "") and not ORDER_RX.match(e.get("title") or "") \
+            and bool(db.norm(bare)) and db.norm(e.get("title") or "").endswith(db.norm(bare))
+        if i in pre and e.get("title") and (numbered or (r["match_source"] != "manual" and
+                db.norm(e["title"]) not in {db.norm(r["title"] or ""), db.norm(r["imdb_title"] or "")})):
             changed.append("title")
         if i in pre and db.is_series(e.get("kind")) and r["kind"] == "movie":
             changed.append("kind")                         # "Mr Bean Vol 2" is episodes 6-10, not a film

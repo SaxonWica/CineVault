@@ -254,8 +254,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   gives it on the drive's current letter, and the drive's `root` now (via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
   An entry paired by path whose newly parsed title differs from the catalogued and IMDb title gets change
-  `title` (not for `match_source='manual'`): the import (`retitle`) takes the new title and an automatic match is
-  dropped (`pending`, looked up again). A series entry paired with a movie gets change `kind` (`rekind`).
+  `title` (not for `match_source='manual'`, except a pack's running number left in the catalogued title,
+  "05 - The Mysterious Island", which is always taken out): the import (`retitle`) takes the new title and an automatic
+  match is dropped (`pending`, looked up again) unless only the number went or the new title is IMDb's. A series entry paired with a movie gets change `kind` (`rekind`).
 
 - Disk health (Edit drive window, `GET`/`POST /api/drives/<label>/health`, `health.py`): finds where the drive is
   mounted (`drivetag.root_now`), follows a share of this computer to its local folder (registry `LanmanServer\Shares`;

@@ -1799,9 +1799,14 @@ def scan_import():
             if match_id and int(match_id) in on_drive:
                 # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
                 keep_existing = ("collection", "note", "subtitle", "audio") + (() if rekind else ("kind",))
+                old = conn.execute("SELECT i.title, t.title AS imdb_title FROM items i LEFT JOIN titles t "
+                                   "ON t.imdb_id = i.imdb_id WHERE i.id = ?", (int(match_id),)).fetchone() if retitle else None
+                if retitle and old and db.norm(item.get("title") or "") in {
+                        db.norm(scanner.ORDER_RX.sub("", old["title"] or "")), db.norm(old["imdb_title"] or "")}:
+                    retitle = False        # only a pack's running number dropped ("01 - The Land Before Time"): the match stands
                 if retitle:
                     # The name now reads as another title: an automatic match made from the old title is
-                    # looked up again (a match made by hand is never offered a new title).
+                    # looked up again (a match made by hand keeps its match).
                     conn.execute("UPDATE items SET imdb_id = CASE WHEN match_source = 'manual' THEN imdb_id END, "
                                  "meta_status = CASE WHEN match_source = 'manual' THEN meta_status ELSE 'pending' END, "
                                  "match_source = CASE WHEN match_source = 'manual' THEN match_source END, "
