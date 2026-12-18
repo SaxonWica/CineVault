@@ -1909,6 +1909,7 @@ async function renderOrganize() {
       <label class="inline faint" title="Only groups with at least one move whose two drives are both connected now"><input type="checkbox" id="orgNow" ${onlyNow ? "checked" : ""}> Only what can be done now</label>
       <button class="btn small ghost" id="orgRecheck" title="Check again which drives are connected">Recheck drives</button>
       <span class="spacer"></span>
+      <button class="btn small danger-ghost" id="orgMoveAll" title="Move the files of every move whose two drives are connected now (asks first)">Move all that can be done now…</button>
       <button class="btn small ghost" id="orgPlanAll" title="Write every recommended move into the action plan (asks first)">Add all to action plan…</button>
     </div>
     <div id="orgList"></div>`;
@@ -1967,7 +1968,8 @@ async function renderOrganize() {
           ${total && g.status !== "no_room" ? (planned(g)
             ? `<button class="btn small" data-org="unplan">Remove from action plan</button>`
             : `<button class="btn small ghost" data-org="plan" title="Write &quot;Move to …&quot; in the action plan of these titles (asks first)">Add to action plan…</button>`) : ""}
-          ${total && g.status !== "no_room" ? `<button class="btn small ghost" data-org="moved" title="After moving the files: record the titles on their new drives (asks first)">Mark as moved…</button>` : ""}
+          ${total && g.status !== "no_room" && r.now ? `<button class="btn small danger-ghost" data-org="movefiles" title="Copy the titles that can be moved now to their new drive, check each copy by hash, then delete the originals (asks first)">Move files…</button>` : ""}
+          ${total && g.status !== "no_room" ? `<button class="btn small ghost" data-org="moved" title="After moving the files yourself: record the titles on their new drives (asks first)">Mark as moved…</button>` : ""}
           <button class="btn small ghost" data-org="hide" title="Leave this group out of the plan">Hide</button>`}
       </div>
       <div class="org-drives">${g.drives.map(d => `<span class="org-drive ${d.drive === g.target ? "target" : ""} ${online(d.drive) ? "on" : ""}" title="${online(d.drive) ? "Connected" : "Not connected"}">
@@ -2056,6 +2058,11 @@ async function renderOrganize() {
     if (action === "moved") refreshAfterChange();
     await reload();
   };
+  $("#orgMoveAll").onclick = () => {
+    const moves = data.groups.filter(g => g.status !== "no_room").flatMap(movesOf).filter(canMove);
+    if (!moves.length) return toast("No move can be done now: connect the drives involved and press Recheck drives", "err");
+    moveFilesDialog(moves, `${moves.length} title${moves.length === 1 ? "" : "s"}`);
+  };
   $("#orgPlanAll").onclick = async () => {
     const groups = data.groups.filter(g => g.status !== "no_room" && movesOf(g).length && !planned(g));
     const moves = groups.flatMap(movesOf);
@@ -2081,6 +2088,7 @@ async function renderOrganize() {
         await apply("plan", list, `Added to the action plan: ${list.length} moves for ${g.name}`);
       }
       else if (act === "unplan") await apply("unplan", movesOf(g), `Removed from the action plan: ${g.name}`);
+      else if (act === "movefiles") await moveFilesDialog(movesOf(g).filter(canMove), g.name);
       else if (act === "moved") {
         const n = movesOf(g).length;
         if (!confirm(`Move the files first.\n\nThis records ${n} title${n === 1 ? "" : "s"} of ${g.name} on ${g.target}${g.make_room?.length ? " (and the titles moved to make room on their new drives)" : ""}. Nothing on the drives is touched.`)) return;
@@ -3089,6 +3097,95 @@ async function watchJobs() {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) watchJobs(); });
 
+// Organize → Move files: the server copies each title to its new drive, checks the copy by hash, records it there
+// and deletes the original for good. Progress in the top bar on every page (#moveChip).
+let moveTimer = null, moveLast = null, moveDoneUntil = 0;
+async function watchMoves() {
+  clearTimeout(moveTimer);
+  let s = null;
+  try { s = document.hidden ? moveLast : await api("/api/organize/move"); } catch { /* another computer: not offered */ }
+  const chip = $("#moveChip");
+  if (s && chip) {
+    if (moveLast?.running && !s.running) {            // just finished
+      moveDoneUntil = Date.now() + 30000;
+      refreshAfterChange();
+      for (const r of s.results.filter(r => r.error)) toast(`${r.name}: ${r.error}`, "err");
+      for (const r of s.results.filter(r => r.warning)) toast(`${r.name}: ${r.warning}`, "err");
+      if (location.hash.startsWith("#/organize")) renderOrganize();
+    }
+    const all = s.results.length + s.queue.length + (s.current ? 1 : 0);
+    if (s.running) {
+      const pct = s.total_bytes ? s.done_bytes / s.total_bytes * 100 : 0;
+      const left = s.speed ? (s.total_bytes - s.done_bytes) * 2 / s.speed : null;
+      chip.hidden = false;
+      chip.className = "job-chip running move";
+      chip.innerHTML = `<a href="#/organize" title="${esc(s.current ? `${s.current.name}: ${s.current.from} → ${s.current.to}` : "")}"><span class="job-dot"></span>
+          <span>Moving <b>${Math.min(s.results.length + 1, all)}</b> / ${all}${s.current ? ` · ${esc(s.current.name)}` : ""}</span>
+          <span class="job-bar"><i style="width:${Math.max(2, pct).toFixed(1)}%"></i></span>
+          <span class="faint">${s.phase === "check" ? "checking · " : ""}${s.speed ? `${fmtBytes(s.speed)}/s` : ""}${left != null ? ` · ${left < 90 ? `${Math.max(1, Math.round(left))} s` : left < 5400 ? `${Math.round(left / 60)} min` : `${(left / 3600).toFixed(1)} h`} left` : ""}</span></a>
+        <button class="job-stop" title="Stop: the title being copied keeps its original, and continues next time" aria-label="Stop">✕</button>`;
+      $(".job-stop", chip).onclick = async e => {
+        e.target.disabled = true;
+        await api("/api/organize/move", { method: "DELETE" }).catch(() => {});
+        toast("Stopping. The original of the title being copied stays where it is.");
+      };
+    } else if (Date.now() < moveDoneUntil && s.results.length) {
+      const bad = s.results.filter(r => r.error || r.warning);
+      chip.hidden = false;
+      chip.className = `job-chip ${bad.length ? "move-bad" : "done"}`;
+      chip.innerHTML = `<a href="#/organize" title="${esc(bad.map(r => `${r.name}: ${r.error || r.warning}`).join("\n"))}"><span>Move files: ${esc(s.message || "")}</span></a>
+        <button class="job-stop" aria-label="Hide">✕</button>`;
+      $(".job-stop", chip).onclick = () => { moveDoneUntil = 0; chip.hidden = true; };
+    } else chip.hidden = true;
+  }
+  moveLast = s || moveLast;
+  moveTimer = setTimeout(watchMoves, moveLast?.running ? 1500 : Date.now() < moveDoneUntil ? 5000 : 60000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) watchMoves(); });
+
+// Confirm moving these titles' files (checked by the server first), in a pulsing red window.
+async function moveFilesDialog(moves, label) {
+  const m = modal(`<div class="modal-body"><div class="loading">Checking the folders on both drives…</div></div>`,
+    { onClose: () => document.body.classList.remove("sensitive") });
+  document.body.classList.add("sensitive");
+  m.el.classList.add("danger-modal");
+  let r;
+  try { r = await api("/api/organize/move", { method: "POST", body: { check: true, moves: moves.map(x => ({ id: x.id, to: x.to })) } }); }
+  catch (e) { r = { plans: [], errors: [{ error: e.message }], size: 0 }; }
+  const n = r.plans.length;
+  m.set(`<div class="modal-body">
+      <h2 class="danger-text">Move the files of ${esc(label)}?</h2>
+      ${n ? `<table class="org-moves mv-plan"><tbody>${r.plans.map(p => `<tr>
+          <td><b>${esc(p.name)}</b>${p.along.length ? ` <span class="faint">with ${p.along.length} more season${p.along.length === 1 ? "" : "s"} in its folder</span>` : ""}
+            ${p.resume ? ` <span class="chip">continues an unfinished copy</span>` : ""}
+            <div class="mv-path"><code>${esc(p.src_show)}</code><span class="faint"> → </span><code>${esc(p.dst_show)}</code></div></td>
+          <td class="drive-cell">${esc(p.from)} → ${esc(p.to)}</td>
+          <td class="num">${fmtBytes(p.size)}<div class="faint">${fmtInt(p.files)} file${p.files === 1 ? "" : "s"}</div></td></tr>`).join("")}</tbody></table>` : ""}
+      ${r.errors.length ? `<div class="mv-errors"><div class="faint">${n ? "Left out" : "Nothing can be moved"}:</div>
+          ${r.errors.map(e => `<div class="danger-text">${esc(e.error)}</div>`).join("")}</div>` : ""}
+      ${n ? `<p style="margin-top:12px">Each title is copied to the same place on its new drive and the copy is checked against
+          the original by hash. When it matches, the catalogue records the title on the new drive and
+          <b class="danger-text">the original is deleted for good</b> (not to the Recycle Bin).</p>
+        <p class="faint">${fmtBytes(r.size)} to copy, on the server in the background; progress shows at the top of every page.
+          Stop at any time: an original is only deleted once its whole copy checked out, and a stopped copy carries on next time.</p>` : ""}
+    </div>
+    <div class="modal-foot"><button class="btn" data-act="cancel">${n ? "Cancel" : "Close"}</button>
+      ${n ? `<button class="btn danger" data-act="go">Move ${n} title${n === 1 ? "" : "s"} and delete the originals</button>` : ""}</div>`);
+  m.on("cancel", m.close);
+  m.on("go", async b => {
+    b.disabled = true;
+    b.textContent = "Starting…";
+    try {
+      const failed = new Set(r.errors.map(e => e.id));
+      const s = await api("/api/organize/move", { method: "POST", body: { moves: moves.filter(x => !failed.has(x.id)).map(x => ({ id: x.id, to: x.to })) } });
+      for (const e of s.errors || []) toast(e.error, "err");
+      toast(`Moving ${s.queued} title${s.queued === 1 ? "" : "s"}. Progress shows at the top.`, "ok");
+      m.close();
+      watchMoves();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Try again"; }
+  });
+}
+
 // Start a movie info fetch and say what it is doing; a fetch with nothing to do says so instead of vanishing.
 async function startFetch(body, driveLabel) {
   const r = await api("/api/metadata/bulk", { method: "POST", body });
@@ -3958,6 +4055,7 @@ window.addEventListener("hashchange", route);
 loadDrives().then(route);
 loadMounted();
 watchJobs();
+watchMoves();
 
 /* ---------------------------------------------------------------- CineVaultX
    Double-click the logo: a small terminal opens in the corner. The right phrase unlocks CineVaultX, a separate
@@ -3982,6 +4080,82 @@ function enterVault(token) {
   loadDrives().then(route);
   loadMounted();
   watchJobs();
+}
+
+// CineVaultX sound effects, made with Web Audio (no files): the vault doors' clank, the bolt's clack, and the
+// old-TV "bzzt" when leaving. A page may only make sound after the user acted on it, so sfx() is first called
+// from the phrase's Enter key or the logo's double-click.
+let SFX_AC = null;
+function sfx() {
+  try {
+    SFX_AC = SFX_AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (SFX_AC.state === "suspended") SFX_AC.resume();
+  } catch { SFX_AC = null; }
+  return SFX_AC;
+}
+function sfxNoise(ac, secs) {
+  const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate * secs), ac.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  return src;
+}
+function sfxTone(ac, out, type, f0, f1, t, dur, vol) {
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(out);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+// heavy steel doors slamming: a low thud, a burst of grit and a ringing of off-key metal partials
+function sfxClank(delay = 0, heavy = true) {
+  const ac = sfx();
+  if (!ac) return;
+  const t = ac.currentTime + delay, out = ac.createGain();
+  out.gain.value = heavy ? 0.55 : 0.35;
+  out.connect(ac.destination);
+  if (heavy) sfxTone(ac, out, "sine", 120, 38, t, 0.45, 1);
+  const n = sfxNoise(ac, 0.12), bp = ac.createBiquadFilter(), ng = ac.createGain();
+  bp.type = "bandpass"; bp.frequency.value = heavy ? 1800 : 3200; bp.Q.value = 0.9;
+  ng.gain.setValueAtTime(heavy ? 0.9 : 0.6, t);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+  n.connect(bp).connect(ng).connect(out);
+  n.start(t);
+  const base = heavy ? 310 : 820;
+  [1, 2.76, 5.40, 8.93, 13.34].forEach((k, i) =>
+    sfxTone(ac, out, i ? "sine" : "triangle", base * k, base * k * 0.985, t, (heavy ? 0.9 : 0.35) / (1 + i * 0.5), 0.22 / (1 + i)));
+}
+// an old TV switching off: an electric buzz that sags, a whine falling away and a click
+function sfxBzzt() {
+  const ac = sfx();
+  if (!ac) return;
+  const t = ac.currentTime, out = ac.createGain(), lp = ac.createBiquadFilter();
+  out.gain.value = 0.4;
+  lp.type = "lowpass"; lp.frequency.setValueAtTime(4000, t); lp.frequency.exponentialRampToValueAtTime(300, t + 0.32);
+  lp.connect(out).connect(ac.destination);
+  const buzz = ac.createOscillator(), bg = ac.createGain(), trem = ac.createOscillator(), tg = ac.createGain();
+  buzz.type = "sawtooth";
+  buzz.frequency.setValueAtTime(110, t);
+  buzz.frequency.exponentialRampToValueAtTime(45, t + 0.3);
+  bg.gain.setValueAtTime(0.0001, t);
+  bg.gain.exponentialRampToValueAtTime(0.5, t + 0.015);
+  bg.gain.setValueAtTime(0.5, t + 0.18);
+  bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+  trem.frequency.value = 38;                          // the rattle of "bzzt"
+  tg.gain.value = 0.35;
+  trem.connect(tg).connect(bg.gain);
+  buzz.connect(bg).connect(lp);
+  buzz.start(t); trem.start(t); buzz.stop(t + 0.34); trem.stop(t + 0.34);
+  sfxTone(ac, out, "sine", 2400, 140, t + 0.05, 0.27, 0.12);
+  const n = sfxNoise(ac, 0.03), ng = ac.createGain();
+  ng.gain.setValueAtTime(0.5, t);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+  n.connect(ng).connect(out);
+  n.start(t);
 }
 
 // Entering CineVaultX: the screen glitches, two vault doors slam shut, a crimson dial spins and unlocks while the
@@ -4009,6 +4183,7 @@ function vaultTransition(swap) {
     <div class="cvx-scan"></div>`;
   document.body.appendChild(fx);
   document.body.classList.add("cvx-glitch");
+  sfxClank(0.72);                                   // the doors slam shut
   const msg = $(".cvx-msg", fx), text = "ACCESS GRANTED";
   const wait = ms => new Promise(r => setTimeout(r, ms));
   return (async () => {
@@ -4018,6 +4193,7 @@ function vaultTransition(swap) {
     for (let i = 1; i <= text.length; i++) { msg.textContent = text.slice(0, i); await wait(45); }
     await wait(650);
     fx.classList.add("open");                         // dial unlocks, doors part
+    sfxClank(0, false);                               // the bolt slides back
     await wait(1000);
     fx.remove();
   })();
@@ -4034,7 +4210,8 @@ function leaveVault(why) {
   // the crimson screen collapses like an old TV switching off; the fresh page flashes back in (backFlash)
   sessionStorage.setItem("cvxBack", "1");
   document.documentElement.classList.add("cvx-leaving");
-  setTimeout(go, 330);
+  sfxBzzt();
+  setTimeout(go, 360);
 }
 
 // Back from CineVaultX: a white flash fades into CineVault's gold while the page settles. About 0.7 s.
@@ -4072,6 +4249,7 @@ function openVaultPrompt() {
   box.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
   input.addEventListener("keydown", async e => {
     if (e.key !== "Enter") return;
+    sfx();                                          // sound is allowed from here on
     const phrase = input.value;
     input.value = "";
     if (!phrase.trim()) return;

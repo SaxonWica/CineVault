@@ -54,6 +54,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `jav.py` | CineVaultX: JAV release codes in folder/file names (`parse`, `tag_entries`) and the jav.guru look-up (`details`, `save`, `fetcher`) |
 | `sync.py` | Extra tools → Sync from server: copy another CineVault's database and posters onto this one |
 | `episodes.py` | A season's episode files (`items.files`, recorded by scans) and IMDb's episodes with ratings (OMDb season look-up) |
+| `mover.py` | Organize → Move files: copy a title to another drive, check by hash, record the new path, delete the original |
 | `filedelete.py` | Duplicates → Delete files: safety checks, Recycle Bin (SHFileOperation) or permanent delete |
 | `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
@@ -167,6 +168,15 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   groups are kept in the `organize_hidden` setting. The page marks each move possible now when both its drives are connected
   (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
   sorts ready groups first, and can show only those ("Only what can be done now", localStorage `cv.orgnow`).
+  Move files… (per group, or "Move all that can be done now…"; `/api/organize/move`, `local_only`, `mover.py`): the
+  server copies each title (folder, or a loose video with its "<name>.*" sidecars) to the same relative place on the
+  target drive, hashing (BLAKE2b) while copying, reads the copy back and compares hash and size, then records the
+  item on the new drive with its exact new `scan_path` (clears the action plan) and deletes the original for good
+  (no Recycle Bin, as the user chose). Seasons sharing one folder move together or not at all; a folder holding
+  another catalogued title that is not moving, a disk root, an existing target, or too little free space (1% kept)
+  is refused. One title at a time in a background job (`mover.job`; top-bar `#moveChip`, `watchMoves`: speed, time
+  left, Stop). Files are written as `*.cvpart` with a `.cvmove.json` marker, so a stopped or interrupted move
+  resumes (the copied part is hashed from the original again); the original is untouched until its copy checks out.
 - Discs page "Delete all discs" (`/api/discs/delete_all`) removes disc drives and their items and sets the
   `import_skip_series` setting, so `importer.py` skips the Series sheet unless run with `--only series`.
 - Doubtful matches (`metadata.suspicious_sql` / `doubt_reasons`): "Match is correct"
@@ -358,7 +368,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   token kept only in the page's memory (`VAULT`); entering plays `vaultTransition` (glitch, vault doors, spinning dial,
   "ACCESS GRANTED", about 3 s; the theme switches while the doors are shut; skipped with reduced motion), so reloading or revisiting the site is back in CineVault; double-
   clicking the CineVaultX logo locks it and reloads (`leaveVault`: the page collapses like a TV switching off, 0.3 s,
-  and the fresh page flashes back in gold, `backFlash` via sessionStorage `cvxBack`; skipped with reduced motion). `api()` sends `X-CineVaultX`; images and links use `?x=` (`vaultUrl`,
+  and the fresh page flashes back in gold, `backFlash` via sessionStorage `cvxBack`; skipped with reduced motion).
+  Sounds are made with Web Audio, no files (`sfx`, `sfxClank`: the doors slam and the bolt clacks open; `sfxBzzt`:
+  old-TV switch-off when leaving); the phrase's Enter key and the logo's double-click are the user gesture browsers need. `api()` sends `X-CineVaultX`; images and links use `?x=` (`vaultUrl`,
   `poster_src`). `choose_catalogue` (before_request) sets `db.set_vault(True)` for that request, so `db.connect()`,
   `db.poster_dir()` and `drivetag.tag_name()` use `data/vault/` and `.cvx-drive.json`; without a valid token everything
   is the normal catalogue. Threads started for a request must carry it (`contextvars.copy_context().run`; scan jobs are

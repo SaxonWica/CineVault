@@ -906,6 +906,7 @@ function openVaultPrompt() {
   // no <form> and no password field: password managers (1Password, Android autofill) do not offer to save it
   input.onkeydown = async e => {
     if (e.key !== "Enter") return;
+    sfx();                                          // sound is allowed from here on
     e.preventDefault();
     const phrase = input.value;
     input.value = "";
@@ -937,6 +938,82 @@ function enterVault(token) {
   else route();
 }
 
+// CineVaultX sound effects, made with Web Audio (no files): the vault doors' clank, the bolt's clack, and the
+// old-TV "bzzt" when leaving. A page may only make sound after the user acted on it, so sfx() is first called
+// from the phrase's Enter key or the logo's double-click.
+let SFX_AC = null;
+function sfx() {
+  try {
+    SFX_AC = SFX_AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (SFX_AC.state === "suspended") SFX_AC.resume();
+  } catch { SFX_AC = null; }
+  return SFX_AC;
+}
+function sfxNoise(ac, secs) {
+  const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate * secs), ac.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  return src;
+}
+function sfxTone(ac, out, type, f0, f1, t, dur, vol) {
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(out);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+// heavy steel doors slamming: a low thud, a burst of grit and a ringing of off-key metal partials
+function sfxClank(delay = 0, heavy = true) {
+  const ac = sfx();
+  if (!ac) return;
+  const t = ac.currentTime + delay, out = ac.createGain();
+  out.gain.value = heavy ? 0.55 : 0.35;
+  out.connect(ac.destination);
+  if (heavy) sfxTone(ac, out, "sine", 120, 38, t, 0.45, 1);
+  const n = sfxNoise(ac, 0.12), bp = ac.createBiquadFilter(), ng = ac.createGain();
+  bp.type = "bandpass"; bp.frequency.value = heavy ? 1800 : 3200; bp.Q.value = 0.9;
+  ng.gain.setValueAtTime(heavy ? 0.9 : 0.6, t);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+  n.connect(bp).connect(ng).connect(out);
+  n.start(t);
+  const base = heavy ? 310 : 820;
+  [1, 2.76, 5.40, 8.93, 13.34].forEach((k, i) =>
+    sfxTone(ac, out, i ? "sine" : "triangle", base * k, base * k * 0.985, t, (heavy ? 0.9 : 0.35) / (1 + i * 0.5), 0.22 / (1 + i)));
+}
+// an old TV switching off: an electric buzz that sags, a whine falling away and a click
+function sfxBzzt() {
+  const ac = sfx();
+  if (!ac) return;
+  const t = ac.currentTime, out = ac.createGain(), lp = ac.createBiquadFilter();
+  out.gain.value = 0.4;
+  lp.type = "lowpass"; lp.frequency.setValueAtTime(4000, t); lp.frequency.exponentialRampToValueAtTime(300, t + 0.32);
+  lp.connect(out).connect(ac.destination);
+  const buzz = ac.createOscillator(), bg = ac.createGain(), trem = ac.createOscillator(), tg = ac.createGain();
+  buzz.type = "sawtooth";
+  buzz.frequency.setValueAtTime(110, t);
+  buzz.frequency.exponentialRampToValueAtTime(45, t + 0.3);
+  bg.gain.setValueAtTime(0.0001, t);
+  bg.gain.exponentialRampToValueAtTime(0.5, t + 0.015);
+  bg.gain.setValueAtTime(0.5, t + 0.18);
+  bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+  trem.frequency.value = 38;                          // the rattle of "bzzt"
+  tg.gain.value = 0.35;
+  trem.connect(tg).connect(bg.gain);
+  buzz.connect(bg).connect(lp);
+  buzz.start(t); trem.start(t); buzz.stop(t + 0.34); trem.stop(t + 0.34);
+  sfxTone(ac, out, "sine", 2400, 140, t + 0.05, 0.27, 0.12);
+  const n = sfxNoise(ac, 0.03), ng = ac.createGain();
+  ng.gain.setValueAtTime(0.5, t);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+  n.connect(ng).connect(out);
+  n.start(t);
+}
+
 // Entering CineVaultX: the screen glitches, two vault doors slam shut, a crimson dial spins and unlocks while the
 // theme changes behind it ("swap" runs when the doors are closed), then the doors slide open. About 2.8 s.
 function vaultTransition(swap) {
@@ -962,6 +1039,7 @@ function vaultTransition(swap) {
     <div class="cvx-scan"></div>`;
   document.body.appendChild(fx);
   document.body.classList.add("cvx-glitch");
+  sfxClank(0.72);                                   // the doors slam shut
   if (navigator.vibrate) setTimeout(() => navigator.vibrate([30, 40, 60]), 720);   // the doors slam
   const msg = $(".cvx-msg", fx), text = "ACCESS GRANTED";
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -972,6 +1050,7 @@ function vaultTransition(swap) {
     for (let i = 1; i <= text.length; i++) { msg.textContent = text.slice(0, i); await wait(45); }
     await wait(650);
     fx.classList.add("open");                         // dial unlocks, doors part
+    sfxClank(0, false);                               // the bolt slides back
     await wait(1000);
     fx.remove();
   })();
@@ -989,7 +1068,8 @@ function leaveVault(why) {
   // the crimson screen collapses like an old TV switching off; the fresh page flashes back in (backFlash)
   sessionStorage.setItem("cvxBack", "1");
   document.documentElement.classList.add("cvx-leaving");
-  setTimeout(go, 330);
+  sfxBzzt();
+  setTimeout(go, 360);
 }
 
 // Back from CineVaultX: a white flash fades into CineVault's gold while the page settles. About 0.7 s.

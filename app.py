@@ -25,6 +25,7 @@ import filedelete
 import health
 import jav
 import metadata
+import mover
 import organize
 import renamer
 import subtitles
@@ -1133,6 +1134,49 @@ def organize_apply():
                 conn.execute("UPDATE items SET drive = ?, action_plan = NULL, updated_at = datetime('now') "
                              "WHERE id = ?", (to, item_id))
     return jsonify({"updated": len(moves)})
+
+
+@app.get("/api/organize/move")
+def organize_move_status():
+    """The Move files job: queue, results, bytes done of total, speed, current title and phase (copy / check)."""
+    local_only("Moving files")
+    return jsonify(mover.job.status())
+
+
+@app.post("/api/organize/move")
+def organize_move():
+    """{moves: [{id, to}], check: true} says what moving them would do (nothing changes); without check the moves
+    are queued: copied, checked by hash, recorded on the new drive and the originals deleted for good."""
+    local_only("Moving files")
+    data = request.get_json(force=True) or {}
+    moves = [(int(m["id"]), str(m["to"]).strip()) for m in data.get("moves") or [] if m.get("id") and m.get("to")]
+    if not moves:
+        abort(400, "Nothing to move")
+    with db.connect() as conn:
+        if data.get("check"):
+            plans, errors, seen = [], [], set()
+            for item_id, to in moves:
+                if item_id in seen:
+                    continue
+                pl = mover.plan(conn, item_id, to, moving={i for i, t in moves if t == to})
+                if pl.get("error"):
+                    errors.append({"id": item_id, "error": pl["error"]})
+                    continue
+                seen |= {pl["id"], *pl["along"]}
+                plans.append({k: pl[k] for k in ("id", "name", "from", "to", "src_show", "dst_show", "is_dir",
+                                                  "files", "size", "resume", "along")})
+            plans = [a for a in plans if not any(a["id"] in b["along"] for b in plans if b is not a)]
+            return jsonify({"plans": plans, "errors": errors, "size": sum(pl["size"] for pl in plans)})
+        r = mover.job.add(conn, moves)
+    return jsonify({**r, **mover.job.status()})
+
+
+@app.delete("/api/organize/move")
+def organize_move_stop():
+    """Stop after the piece being copied; the unfinished copy is resumed by the next move of that title."""
+    local_only("Moving files")
+    dropped = mover.job.stop()
+    return jsonify({"dropped": dropped, **mover.job.status()})
 
 
 @app.post("/api/organize/hide")

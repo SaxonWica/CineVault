@@ -1,0 +1,371 @@
+"""Organize → Move files: copy a title's folder (or video file) to another drive, check the copy, delete the original.
+
+One title at a time in a background job. Every file is copied in pieces while its hash (BLAKE2b) is computed from
+what is read, so the original is read once; the copy is then read back and must give the same hash and size. Only
+when every file of the title checks out is the catalogue moved to the new drive (with the exact new path) and the
+original deleted for good.
+
+Safety: both drives must be connected; the title's folder must not be a disk root and must hold no other catalogued
+title that is not moving along with it (the seasons of one series folder move together); nothing may be at the
+target yet, except an unfinished move of the same title, which carries on (files being written are "*.cvpart", a
+folder being filled has ".cvmove.json"); the target disk keeps 1% free. A share of this computer is followed to its
+local folder, so the copy runs disk to disk. Stop (or a restart) leaves the unfinished copy to be resumed, and the
+original untouched.
+"""
+import contextvars
+import hashlib
+import json
+import os
+import shutil
+import threading
+import time
+
+import db
+import drivetag
+import filedelete
+
+CHUNK = 8 * 1024 * 1024
+MARKER = ".cvmove.json"
+PART = ".cvpart"
+
+
+class Stopped(Exception):
+    pass
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p)).rstrip("\\/")
+
+
+def _escape_like(s):
+    return s.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def _sidecars(path):
+    """A loose video's own files next to it: "Film.srt", "Film.en.srt", "Film.nfo" (name + "."), not "Film 2.mkv"."""
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0].lower() + "."
+    try:
+        return sorted(os.path.join(folder, f) for f in os.listdir(folder)
+                      if f.lower().startswith(stem) and f != name and os.path.isfile(os.path.join(folder, f))
+                      and not f.lower().endswith(PART))
+    except OSError:
+        return []
+
+
+def _marker(dst, is_dir):
+    """The note an unfinished move leaves: inside the new folder, or next to the new video file."""
+    return os.path.join(dst, MARKER) if is_dir else dst + MARKER
+
+
+def _rmtree(path):
+    def writable(func, p, _exc):
+        os.chmod(p, 0o666)                           # read-only files would stop the delete
+        func(p)
+    shutil.rmtree(path, onexc=writable)
+
+
+def _files_of(src):
+    """[(source file, path relative to the title's folder or file's folder)] to copy, and their total size."""
+    out = []
+    if os.path.isdir(src):
+        for root, dirs, files in os.walk(src):
+            dirs.sort()
+            for f in sorted(files):
+                full = os.path.join(root, f)
+                out.append((full, os.path.relpath(full, src)))
+    else:
+        out = [(p, os.path.basename(p)) for p in [src] + _sidecars(src)]
+    total = 0
+    for full, _ in out:
+        total += os.path.getsize(full)
+    return out, total
+
+
+def plan(conn, item_id, to, moving=()):
+    """What moving item_id to drive `to` would do, or {'error': ...}. Nothing changes.
+    moving: ids moving to the same drive too (seasons sharing one series folder may then go together)."""
+    it = conn.execute("SELECT i.id, i.title, i.year, i.season, i.drive, i.scan_path, d.disk_id, d.last_root "
+                      "FROM items i LEFT JOIN drives d ON d.label = i.drive WHERE i.id = ?", (item_id,)).fetchone()
+    if not it:
+        return {"error": "This title is not in the catalogue any more."}
+    name = it["title"] + (f" (season {it['season']})" if it["season"] else "")
+    if it["drive"] == to:
+        return {"error": f"{name} is already on {to}."}
+    target = conn.execute("SELECT label, disk_id, last_root, media FROM drives WHERE label = ?", (to,)).fetchone()
+    if not target:
+        return {"error": f"Drive {to} is not in the catalogue."}
+    where = drivetag.locate(it["scan_path"], it["drive"], it["disk_id"], it["last_root"])
+    if where.get("error") or not where.get("exists"):
+        return {"error": f"{name}: {where.get('error') or 'its folder was not found'}"}
+    rel = drivetag.rel_to_root(it["scan_path"]).strip("\\/")
+    if not rel:
+        return {"error": f"{name} is recorded as a whole disk, which is never moved."}
+    root_to, _ = drivetag.root_now(to, target["disk_id"], target["last_root"])
+    if not root_to:
+        return {"error": f"Drive {to} is not connected."}
+    # Other catalogued titles in (or as) this folder: they must be moving to the same drive in this job.
+    prefix = it["scan_path"].rstrip("\\/")
+    others = conn.execute(
+        "SELECT id, title, season, scan_path FROM items WHERE id != ? AND drive = ? AND (scan_path = ? OR scan_path LIKE ? ESCAPE '!')",
+        (it["id"], it["drive"], it["scan_path"], _escape_like(prefix) + "\\%")).fetchall()
+    stay = [o for o in others if o["id"] not in moving]
+    if stay:
+        return {"error": f"{name}: its folder also holds {len(stay)} other catalogued title(s) that are not being moved "
+                         f"({', '.join(o['title'] + (f' season {o['season']}' if o['season'] else '') for o in stay[:3])})."}
+    src_show = where["path"]
+    dst_show = os.path.join(root_to, rel)
+    src, dst = filedelete._local(src_show), filedelete._local(dst_show)
+    if _norm(drivetag.disk_root(src)) == _norm(drivetag.disk_root(dst)):
+        return {"error": f"{name}: {it['drive']} and {to} are the same disk here."}
+    is_dir = os.path.isdir(src)
+    marker = _marker(dst, is_dir)
+    resume = os.path.isfile(marker)                 # an unfinished move of this title: carry on
+    if os.path.exists(dst) and not resume:
+        return {"error": f"{name}: there is already something at {dst_show} on {to}."}
+    try:
+        files, size = _files_of(src)
+    except OSError as e:
+        return {"error": f"{name}: could not read its files ({e.strerror or e})."}
+    try:
+        usage = shutil.disk_usage(drivetag.disk_root(dst))
+    except OSError as e:
+        return {"error": f"{name}: could not read the free space of {to} ({e.strerror or e})."}
+    already = 0
+    if resume:
+        for full, r in files:
+            done = os.path.join(dst, r) if is_dir else os.path.join(os.path.dirname(dst), r)
+            for p in (done, done + PART):
+                if os.path.isfile(p):
+                    already += os.path.getsize(p)
+                    break
+    if usage.free - (size - already) < usage.total * 0.01:
+        return {"error": f"{name}: {to} has {usage.free / 1e9:.1f} GB free; {size / 1e9:.1f} GB does not fit "
+                         "(1% of the disk is kept free)."}
+    return {"id": it["id"], "title": it["title"], "name": name, "from": it["drive"], "to": to,
+            "src": src, "dst": dst, "src_show": src_show, "dst_show": dst_show, "root_to": root_to, "rel": rel,
+            "is_dir": is_dir, "files": len(files), "size": size, "resume": resume,
+            "along": [o["id"] for o in others]}
+
+
+class MoveJob:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread = None
+        self.cancel = False
+        self._window = []                            # (time, bytes) of the last seconds, for the speed
+        self.state = {"running": False, "queue": [], "results": [], "done_bytes": 0, "total_bytes": 0,
+                      "current": None, "phase": None, "speed": 0, "message": None}
+
+    def status(self):
+        with self.lock:
+            s = dict(self.state)
+            s["queue"] = [dict(q) for q in s["queue"]]
+            s["results"] = list(s["results"])
+            return s
+
+    def _set(self, **kw):
+        with self.lock:
+            self.state.update(kw)
+
+    def add(self, conn, moves):
+        """Queue [(item id, drive)]. Returns {queued, errors}. Starts the job when it is not running."""
+        ids = {i for i, _ in moves}
+        with self.lock:
+            queued_ids = {q["id"] for q in self.state["queue"]} | ({self.state["current"]["id"]} if self.state["current"] else set())
+            queued_ids |= {a for q in self.state["queue"] for a in q["along"]}
+        added, errors, covered = [], [], set()
+        for item_id, to in moves:
+            if item_id in covered or item_id in queued_ids:
+                continue
+            p = plan(conn, item_id, to, moving={i for i, t in moves if t == to})
+            if p.get("error"):
+                errors.append({"id": item_id, "error": p["error"]})
+                continue
+            covered |= {p["id"], *p["along"]}
+            added.append({k: p[k] for k in ("id", "name", "from", "to", "size", "files", "along", "resume")})
+        # a season moving along with another one's folder is not moved separately
+        added = [a for a in added if not any(a["id"] in b["along"] for b in added if b is not a)]
+        with self.lock:
+            start = bool(added) and not self.state["running"]
+            if start:                                   # a new job: forget the last one's results
+                self.state.update(queue=[], results=[], done_bytes=0, total_bytes=0, running=True, message=None)
+                self._window = []
+                self.cancel = False
+            self.state["queue"].extend(added)
+            self.state["total_bytes"] += sum(a["size"] for a in added)
+        if start:
+            ctx = contextvars.copy_context()          # CineVaultX: keep the catalogue this request was in
+            self.thread = threading.Thread(target=ctx.run, args=(self._run,), daemon=True)
+            self.thread.start()
+        return {"queued": len(added), "errors": errors}
+
+    def stop(self):
+        self.cancel = True
+        with self.lock:
+            dropped = len(self.state["queue"])
+            self.state["total_bytes"] -= sum(q["size"] for q in self.state["queue"])
+            self.state["queue"] = []
+        return dropped
+
+    def _run(self):
+        try:
+            while True:
+                with self.lock:
+                    if not self.state["queue"] or self.cancel:
+                        break
+                    q = self.state["queue"].pop(0)
+                    self.state.update(current=q, phase="copy")
+                result = {"id": q["id"], "name": q["name"], "from": q["from"], "to": q["to"], "size": q["size"]}
+                try:
+                    with db.connect() as conn:
+                        p = plan(conn, q["id"], q["to"], moving=set(q["along"]) | {q["id"]})
+                        if p.get("error"):
+                            raise RuntimeError(p["error"])
+                        self._move(p)
+                        self._record(conn, p)
+                    result["ok"] = True
+                    result["path"] = p["dst_show"]
+                    try:
+                        if p["is_dir"]:
+                            _rmtree(p["src"])
+                        else:
+                            for f, _ in _files_of(p["src"])[0]:
+                                os.remove(f)
+                    except OSError as e:
+                        result["warning"] = (f"Copied, checked and recorded on {q['to']}, but the original could not be "
+                                             f"deleted ({e.strerror or e}): delete {p['src_show']} yourself.")
+                except Stopped:
+                    result["stopped"] = True
+                except (RuntimeError, OSError) as e:
+                    result["error"] = str(e) if isinstance(e, RuntimeError) else f"Windows refused: {e.strerror or e} ({getattr(e, 'filename', '') or ''})"
+                with self.lock:
+                    self.state["results"].append(result)
+                    self.state.update(current=None, phase=None)
+                if result.get("stopped"):
+                    break
+        finally:
+            with self.lock:
+                ok = sum(1 for r in self.state["results"] if r.get("ok"))
+                bad = sum(1 for r in self.state["results"] if r.get("error"))
+                self.state.update(running=False, current=None, phase=None, speed=0,
+                                  message=("Stopped. " if self.cancel else "") + f"{ok} moved" + (f", {bad} failed" if bad else ""))
+
+    def _progress(self, n, io=True):
+        """n bytes read or written. Progress counts copying and checking as half the work each."""
+        with self.lock:
+            self.state["done_bytes"] += n / 2
+            if not io:
+                return
+            now = time.time()
+            w = self._window
+            w.append((now, n))
+            while w and now - w[0][0] > 5:
+                w.pop(0)
+            span = max(now - w[0][0], 0.5)
+            self.state["speed"] = int(sum(x for _, x in w) / span)
+
+    def _read(self, path, hasher, start=0, end=None, count=True):
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = None if end is None else end - start
+            while left is None or left > 0:
+                if self.cancel:
+                    raise Stopped()
+                b = f.read(CHUNK if left is None else min(CHUNK, left))
+                if not b:
+                    break
+                hasher.update(b)
+                if left is not None:
+                    left -= len(b)
+                if count:
+                    self._progress(len(b))
+
+    def _copy_file(self, src, dst):
+        """Copy one file to dst through dst.cvpart (resuming one left by an earlier try) and check it by hash."""
+        size = os.path.getsize(src)
+        if os.path.isfile(dst):                                   # finished by an earlier try: check it again
+            if os.path.getsize(dst) != size:
+                raise RuntimeError(f"{dst} is there already with another size. Nothing was deleted.")
+            a, b = hashlib.blake2b(), hashlib.blake2b()
+            self._read(src, a)
+            self._read(dst, b)
+            if a.digest() != b.digest():
+                raise RuntimeError(f"{dst} is there already but differs from the original. Nothing was deleted.")
+            return
+        part = dst + PART
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        offset = os.path.getsize(part) if os.path.isfile(part) else 0
+        if offset > size:
+            offset = 0
+        h = hashlib.blake2b()
+        if offset:
+            self._read(src, h, 0, offset, count=False)            # the part already copied, hashed from the original
+            self._progress(offset, io=False)
+        with open(src, "rb") as fi, open(part, "r+b" if offset else "wb") as fo:
+            fi.seek(offset)
+            fo.seek(offset)
+            fo.truncate()
+            while True:
+                if self.cancel:
+                    raise Stopped()
+                b = fi.read(CHUNK)
+                if not b:
+                    break
+                h.update(b)
+                fo.write(b)
+                self._progress(len(b))
+            fo.flush()
+            os.fsync(fo.fileno())
+        self._set(phase="check")
+        if os.path.getsize(part) != size:
+            raise RuntimeError(f"The copy of {os.path.basename(src)} has the wrong size. Nothing was deleted.")
+        c = hashlib.blake2b()
+        self._read(part, c)
+        if c.digest() != h.digest():
+            os.remove(part)
+            raise RuntimeError(f"The copy of {os.path.basename(src)} differs from the original (hash check failed). "
+                               "Nothing was deleted; try again.")
+        os.replace(part, dst)
+        try:
+            shutil.copystat(src, dst)
+        except OSError:
+            pass
+        self._set(phase="copy")
+
+    def _move(self, p):
+        files, size = _files_of(p["src"])
+        marker = _marker(p["dst"], p["is_dir"])
+        os.makedirs(p["dst"] if p["is_dir"] else os.path.dirname(p["dst"]), exist_ok=True)
+        if not os.path.isfile(marker):
+            with open(marker, "w", encoding="utf-8") as f:
+                json.dump({"item": p["id"], "from": p["src_show"]}, f)
+            drivetag._set_attr(marker, drivetag.FILE_ATTRIBUTE_HIDDEN)
+        if p["is_dir"]:
+            for full, rel in files:
+                self._copy_file(full, os.path.join(p["dst"], rel))
+            for root, dirs, _ in os.walk(p["src"]):              # empty folders too
+                for d in dirs:
+                    os.makedirs(os.path.join(p["dst"], os.path.relpath(os.path.join(root, d), p["src"])), exist_ok=True)
+            got = [(f, os.path.getsize(os.path.join(p["dst"], r))) for f, r in files]
+            if sum(s for _, s in got) != size:
+                raise RuntimeError("The copied folder's size differs from the original's. Nothing was deleted.")
+        else:
+            folder = os.path.dirname(p["dst"])
+            for full, name in files:
+                self._copy_file(full, os.path.join(folder, name))
+        drivetag._set_attr(marker, drivetag.FILE_ATTRIBUTE_NORMAL)
+        os.remove(marker)
+
+    def _record(self, conn, p):
+        """The title (and the seasons in its folder) are on the new drive now, at the exact new path."""
+        rows = conn.execute(f"SELECT id, scan_path FROM items WHERE id IN ({','.join('?' * (1 + len(p['along'])))})",
+                            [p["id"], *p["along"]]).fetchall()
+        for r in rows:
+            rel = drivetag.rel_to_root(r["scan_path"]).strip("\\/")
+            conn.execute("UPDATE items SET drive = ?, scan_path = ?, action_plan = NULL, updated_at = datetime('now') "
+                         "WHERE id = ?", (p["to"], os.path.join(p["root_to"], rel), r["id"]))
+        conn.commit()
+
+
+job = MoveJob()
