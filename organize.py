@@ -8,6 +8,8 @@ The plan is worked out one group at a time, cheapest first, keeping track of fre
 the drive that already holds most of it, if the rest fits there. When it does not fit, unrelated titles
 can be moved off that drive first ("make room"). Discs are left alone, a title already on the target is
 not moved (other copies of it stay where they are, as backups), and 3D copies form their own groups.
+Resolutions are never combined (the user's folders are by resolution): a franchise is planned separately for its
+1080p, 720p, 480p and unknown-resolution titles, and only a copy of the same resolution counts as one on the target.
 """
 import json
 import re
@@ -64,6 +66,38 @@ class _Union:
         ra, rb = self.find(a), self.find(b)
         if ra != rb:
             self.parent[rb] = ra
+
+
+def res_class(quality):
+    """The resolution a title is kept under: 1080p (also 1080i), 720p, 480p, or "unknown"."""
+    q = (quality or "").lower()
+    if q.startswith("1080"):
+        return "1080p"
+    return q if q in ("720p", "480p", "576p") else q or "unknown"
+
+
+RES_LABEL = {"unknown": "resolution unknown"}
+
+
+def _own_name(conn, ids, drive):
+    """The collection most of these titles on that drive already have (the user's own name wins over TMDB's)."""
+    row = conn.execute(f"SELECT TRIM(collection) AS c, COUNT(*) AS n FROM items WHERE id IN ({','.join('?' * len(ids))}) "
+                       "AND drive = ? AND COALESCE(TRIM(collection), '') != '' GROUP BY TRIM(collection) ORDER BY n DESC LIMIT 1",
+                       [*ids, drive]).fetchone()
+    return row["c"] if row else None
+
+
+def fill_collection(conn, name, members, drive):
+    """A franchise brought together on one drive: its titles there (members) with no collection of their own get the
+    franchise's name as collection ("Harry Potter"). Typed collections are kept. Returns how many were filled."""
+    name = (name or "").strip()
+    ids = [int(i) for i in members or [] if str(i).isdigit()]
+    if not name or not ids or not drive:
+        return 0
+    name = _own_name(conn, ids, drive) or name
+    cur = conn.execute(f"UPDATE items SET collection = ?, updated_at = datetime('now') WHERE id IN ({','.join('?' * len(ids))}) "
+                       "AND drive = ? AND COALESCE(TRIM(collection), '') = ''", [name, *ids, drive])
+    return cur.rowcount
 
 
 def _hidden(conn):
@@ -153,15 +187,20 @@ def _groups(items):
     for it in items:
         groups.setdefault(uf.find(it["id"]), []).append(it)
     out = {}
-    for members in groups.values():
-        if len(_layout(members)) < 2:
-            continue
-        name, key = _name_and_key(members)
-        reasons = set()
-        for it in members:
-            reasons |= signals.get(it["id"], set())
-        out[key] = {"key": key, "name": name, "signals": sorted(reasons), "items": members,
-                    "kind": "series" if members[0]["cls"] == "series" else "films"}
+    for whole in groups.values():
+        by_res = {}
+        for it in whole:                 # 720p and 1080p are never combined: each resolution is its own group
+            by_res.setdefault(res_class(it["quality"]), []).append(it)
+        for res, members in by_res.items():
+            if len(_layout(members)) < 2:
+                continue
+            name, key = _name_and_key(members)
+            reasons = set()
+            for it in members:
+                reasons |= signals.get(it["id"], set())
+            key = f"{key}|{res}"
+            out[key] = {"key": key, "name": name, "res": RES_LABEL.get(res, res), "signals": sorted(reasons),
+                        "items": members, "kind": "series" if members[0]["cls"] == "series" else "films"}
     return out
 
 
@@ -300,12 +339,12 @@ def analyze(conn, kind="all"):
             d = dist.setdefault(it["drive"], {"drive": it["drive"], "titles": 0, "bytes": 0})
             d["titles"] += 1
             d["bytes"] += it["size"]
-        out = {"key": g["key"], "name": g["name"], "kind": g["kind"], "signals": g["signals"],
+        out = {"key": g["key"], "name": g["name"], "res": g["res"], "kind": g["kind"], "signals": g["signals"],
                "titles": len(g["units"]), "entries": len(g["items"]),
                "bytes": sum(it["size"] for it in g["items"]),
                "drives": sorted(dist.values(), key=lambda d: (-d["titles"], -d["bytes"], d["drive"])),
                "members": [_brief(it) for it in sorted(g["items"], key=_order)]}
-        if g["key"] in hidden:
+        if g["key"] in hidden or g["key"].rsplit("|", 1)[0] in hidden:     # also groups hidden before the split
             out["hidden"] = True
             hidden_list.append(out)
             continue
@@ -413,6 +452,166 @@ def _make_room(target, needed, items, in_group, planned, drives):
         got += pick["size"]
     return out if got >= needed else None
 
+
+
+# ---------------------------------------------------------------- Extra tools → Update Collection
+
+_coll_undo = {}
+_coll_lock = threading.Lock()
+
+
+def collection_plan(conn):
+    """Film franchises (grouped as Organize groups them, one resolution at a time) with two or more of their titles
+    together on one drive, where some of those titles have no collection yet. One entry per franchise and drive."""
+    items, _ = _load(conn)
+    out = []
+    for g in _groups(items).values():
+        if g["kind"] != "films":
+            continue
+        units = _layout(g["items"])
+        per_drive = {}
+        for uid, copies in units.items():
+            for c in copies:
+                per_drive.setdefault(c["drive"], {}).setdefault(uid, []).append(c)
+        for drive, by_unit in per_drive.items():
+            if len(by_unit) < 2:
+                continue
+            members = sorted((c for cs in by_unit.values() for c in cs), key=_order)
+            todo = [c for c in members if not (c["collection"] or "").strip()]
+            if not todo:
+                continue
+            sure = bool({"TMDB franchise", "your collection"} & set(g["signals"]))
+            have = [c["collection"].strip() for c in members if (c["collection"] or "").strip()]
+            own = max(set(have), key=have.count) if have else None     # a name already in use there wins
+            cid = int(g["key"].split("|")[0][5:]) if g["key"].startswith("tmdb:") else None
+            out.append({"key": f"{g['key']}@{drive}", "name": own or g["name"], "own": bool(own), "cid": cid, "res": g["res"], "drive": drive,
+                        "titles": len(by_unit), "of": len(units), "signals": g["signals"], "likely": sure,
+                        "fill": len(todo),
+                        "members": [dict(_brief(c), collection=(c["collection"] or "").strip() or None) for c in members]})
+    out.sort(key=lambda e: (e["name"].lower(), e["res"], e["drive"]))
+    return {"groups": out, "tmdb": tmdb_status(conn)}
+
+
+def collection_apply(conn, groups):
+    """[{name, drive, ids}]: give these titles (on that drive, with no collection) the name. Returns (count, undo token)."""
+    import uuid
+    done = []
+    for grp in groups:
+        name = (grp.get("name") or "").strip()[:120]
+        ids = [int(i) for i in grp.get("ids") or [] if str(i).isdigit()]
+        if not name or not ids:
+            continue
+        marks = ",".join("?" * len(ids))
+        before = [r["id"] for r in conn.execute(
+            f"SELECT id FROM items WHERE id IN ({marks}) AND drive = ? AND COALESCE(TRIM(collection), '') = ''",
+            [*ids, grp.get("drive")])]
+        if before and fill_collection(conn, name, before, grp.get("drive")):
+            done += before
+    conn.commit()
+    token = None
+    if done:
+        token = uuid.uuid4().hex
+        with _coll_lock:
+            _coll_undo[token] = {"ids": done, "at": time.time()}
+            for t in sorted(_coll_undo, key=lambda t: _coll_undo[t]["at"])[:-20]:
+                _coll_undo.pop(t, None)
+    return len(done), token
+
+
+def collection_undo(conn, token):
+    with _coll_lock:
+        batch = _coll_undo.pop(token or "", None)
+    if not batch:
+        raise ValueError("This change can no longer be undone (the server restarted, or it was undone already).")
+    marks = ",".join("?" * len(batch["ids"]))
+    conn.execute(f"UPDATE items SET collection = NULL, updated_at = datetime('now') WHERE id IN ({marks})", batch["ids"])
+    conn.commit()
+    return len(batch["ids"])
+
+
+# ---------------------------------------------------------------- Update Collection → Missing films
+
+_missing_cache = {}           # TMDB collection id -> (time, TMDB answer); kept 12 hours
+MISSING_CACHE_SECONDS = 12 * 3600
+_imdb_of_tmdb = {}            # TMDB film id -> IMDb id (or None), as TMDB's external_ids gave it
+
+
+def franchise_list(conn):
+    """Every TMDB franchise with a film in the catalogue: [{cid, name, owned}] (owned = films of it you have)."""
+    rows = conn.execute(
+        "SELECT t.tmdb_collection_id AS cid, t.tmdb_collection AS name, COUNT(DISTINCT t.imdb_id) AS owned "
+        "FROM titles t JOIN items i ON i.imdb_id = t.imdb_id WHERE t.tmdb_collection_id IS NOT NULL "
+        "GROUP BY t.tmdb_collection_id ORDER BY t.tmdb_collection COLLATE NOCASE").fetchall()
+    return [{"cid": r["cid"], "name": re.sub(r"\s+Collection$", "", r["name"] or ""), "owned": r["owned"]} for r in rows]
+
+
+def _tmdb_collection(key, cid):
+    hit = _missing_cache.get(cid)
+    if hit and time.time() - hit[0] < MISSING_CACHE_SECONDS:
+        return hit[1]
+    data = metadata._tmdb_get(key, f"/collection/{int(cid)}")
+    if data:
+        _missing_cache[cid] = (time.time(), data)
+    return data
+
+
+def missing_in_franchise(conn, cid):
+    """The films of a TMDB franchise and which of them the catalogue has (any drive, any version): owned films are
+    found by title and year (IMDb's, the original title, or the catalogued one), else by IMDb ID (one TMDB request
+    for each film not found by name). {cid, name, parts: [{tmdb_id, title, year, date, released, owned, item_id,
+    imdb_id, poster}], missing, coming} or {error}."""
+    key = metadata.tmdb_key(conn)
+    if not key:
+        return {"error": "Set a TMDB key in Settings first."}
+    data = _tmdb_collection(key, cid)
+    if not data or not data.get("parts"):
+        return {"error": "TMDB did not answer for this franchise. Try again later."}
+    own = [dict(r) for r in conn.execute(
+        "SELECT i.id, i.title, i.year, i.imdb_id, t.title AS imdb_title, t.year AS imdb_year, t.original_title "
+        "FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id "
+        "WHERE t.tmdb_collection_id = ? OR i.imdb_id IN (SELECT imdb_id FROM titles WHERE tmdb_collection_id = ?)",
+        (cid, cid))]
+
+    def by_name(title, original, year):
+        names = {db.norm(n) for n in (title, original) if n}
+        for o in own:
+            onames = {db.norm(n) for n in (o["title"], o["imdb_title"], o["original_title"]) if n}
+            years = {str(y)[:4] for y in (o["year"], o["imdb_year"]) if y}
+            if names & onames and (not year or not years or any(abs(int(year) - int(y)) <= 1 for y in years if y.isdigit())):
+                return o
+        return None
+
+    today = time.strftime("%Y-%m-%d")
+    parts = []
+    for p in data["parts"]:
+        date = p.get("release_date") or ""
+        year = date[:4] or None
+        o = by_name(p.get("title"), p.get("original_title"), year)
+        imdb_id = o["imdb_id"] if o else None
+        if not o:
+            if p["id"] not in _imdb_of_tmdb:
+                ext = metadata._tmdb_get(key, f"/movie/{p['id']}/external_ids")
+                if ext:          # {} when TMDB did not answer: ask again next time
+                    _imdb_of_tmdb[p["id"]] = ext.get("imdb_id") or None
+            imdb_id = _imdb_of_tmdb.get(p["id"])
+            if imdb_id:
+                r = conn.execute("SELECT id, title FROM items WHERE imdb_id = ? LIMIT 1", (imdb_id,)).fetchone()
+                o = dict(r) if r else None
+        if not o and year:   # a copy not matched to IMDb yet, by its catalogued title and year
+            names = list({db.norm(n) for n in (p.get("title"), p.get("original_title")) if n})
+            r = conn.execute(
+                f"SELECT id, title FROM items WHERE norm(title) IN ({','.join('?' * len(names))}) "
+                "AND CAST(substr(year, 1, 4) AS INTEGER) BETWEEN ? AND ? LIMIT 1",
+                (*names, int(year) - 1, int(year) + 1)).fetchone()
+            o = dict(r) if r else None
+        parts.append({"tmdb_id": p["id"], "title": p.get("title"), "year": year, "date": date or None,
+                      "released": bool(date) and date <= today, "owned": bool(o), "item_id": o["id"] if o else None,
+                      "imdb_id": imdb_id, "poster": metadata.TMDB_IMG.format(p["poster_path"]) if p.get("poster_path") else None})
+    parts.sort(key=lambda x: (x["date"] or "9999", x["title"] or ""))
+    name = re.sub(r"\s+Collection$", "", data.get("name") or "")
+    return {"cid": cid, "name": name, "parts": parts,
+            "missing": sum(1 for x in parts if not x["owned"] and x["released"]),
+            "coming": sum(1 for x in parts if not x["owned"] and not x["released"])}
 
 # ---------------------------------------------------------------- TMDB franchise look-up
 

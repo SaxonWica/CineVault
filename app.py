@@ -1117,6 +1117,7 @@ def organize_apply():
     data = request.get_json(force=True) or {}
     action = data.get("action")
     moves = [(int(m["id"]), str(m["to"]).strip()) for m in data.get("moves") or [] if m.get("id") and m.get("to")]
+    groups = _move_groups(data)
     if action not in ("plan", "unplan", "moved") or not moves:
         abort(400, "Nothing to do")
     with db.connect() as conn:
@@ -1133,7 +1134,18 @@ def organize_apply():
             else:
                 conn.execute("UPDATE items SET drive = ?, action_plan = NULL, updated_at = datetime('now') "
                              "WHERE id = ?", (to, item_id))
+                if item_id in groups:          # a franchise brought together: its titles there get its name
+                    organize.fill_collection(conn, groups[item_id][0], [item_id, *groups[item_id][1]], to)
     return jsonify({"updated": len(moves)})
+
+
+def _move_groups(data):
+    """{item id: (franchise name, ids of its group)} from moves sent with "collection" and "members"."""
+    out = {}
+    for m in data.get("moves") or []:
+        if m.get("id") and (m.get("collection") or "").strip():
+            out[int(m["id"])] = (m["collection"].strip(), [int(x) for x in m.get("members") or [] if str(x).isdigit()])
+    return out
 
 
 @app.get("/api/organize/move")
@@ -1167,7 +1179,7 @@ def organize_move():
                                                   "files", "size", "resume", "along")})
             plans = [a for a in plans if not any(a["id"] in b["along"] for b in plans if b is not a)]
             return jsonify({"plans": plans, "errors": errors, "size": sum(pl["size"] for pl in plans)})
-        r = mover.job.add(conn, moves)
+        r = mover.job.add(conn, moves, _move_groups(data))
     return jsonify({**r, **mover.job.status()})
 
 
@@ -1177,6 +1189,46 @@ def organize_move_stop():
     local_only("Moving files")
     dropped = mover.job.stop()
     return jsonify({"dropped": dropped, **mover.job.status()})
+
+
+@app.get("/api/tools/collections")
+def collections_plan():
+    """Extra tools → Update Collection: film franchises with titles together on one drive that have no collection."""
+    with db.connect() as conn:
+        return jsonify(organize.collection_plan(conn))
+
+
+@app.get("/api/tools/collections/franchises")
+def collections_franchises():
+    """Every TMDB franchise with a film in the catalogue, for Update Collection → Missing films."""
+    with db.connect() as conn:
+        return jsonify({"franchises": organize.franchise_list(conn), "tmdb": organize.tmdb_status(conn)})
+
+
+@app.get("/api/tools/collections/missing/<int:cid>")
+def collections_missing(cid):
+    """A TMDB franchise's films and which of them the catalogue has."""
+    with db.connect() as conn:
+        return jsonify(organize.missing_in_franchise(conn, cid))
+
+
+@app.post("/api/tools/collections/apply")
+def collections_apply():
+    """{groups: [{name, drive, ids}]}: set the franchise name as collection where there is none (catalogue only)."""
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        n, token = organize.collection_apply(conn, data.get("groups") or [])
+    return jsonify({"changed": n, "undo": token})
+
+
+@app.post("/api/tools/collections/undo")
+def collections_undo():
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        try:
+            return jsonify({"restored": organize.collection_undo(conn, data.get("token"))})
+        except ValueError as e:
+            abort(400, str(e))
 
 
 @app.post("/api/organize/hide")

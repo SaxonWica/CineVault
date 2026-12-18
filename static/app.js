@@ -1161,11 +1161,231 @@ const TOOLS = [
     text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
   { id: "imdbtitles", lookup: true, name: "IMDb titles", icon: "🎞",
     text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
+  { id: "collections", name: "Update Collection", icon: "▤",
+    text: "Film franchises with titles together on one drive get the franchise's name as their collection (\"Harry Potter\"), where they have none. You tick which franchises and can edit the name, and can undo it. Also lists the films of each franchise you are missing (TMDB)." },
   { id: "sync", name: "Sync from server", icon: "⟳",
     text: "Copy the home server's catalogue onto this computer: its database (drives, titles, matches) and posters. Replaces what is here (a backup is kept). Video files are not copied." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
     text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
 ];
+
+// Update Collection → Missing films: a TMDB franchise's films and which you have (any drive, any version).
+const missingCache = {};
+async function loadMissing(cid) {
+  return missingCache[cid] || (missingCache[cid] = api(`/api/tools/collections/missing/${cid}`).catch(e => { delete missingCache[cid]; return { error: e.message }; }));
+}
+function missingHtml(r, { all = false } = {}) {
+  if (r.error) return `<div class="danger-text">${esc(r.error)}</div>`;
+  const show = r.parts.filter(p => all || !p.owned);
+  const head = r.missing || r.coming
+    ? `${r.missing ? `<b class="miss-n">${r.missing} missing</b>` : "Nothing missing"}${r.coming ? ` · ${r.coming} not released yet` : ""} · you have ${r.parts.length - r.missing - r.coming} of ${r.parts.length}`
+    : `<span class="ok-text">Complete: you have all ${r.parts.length} films</span>`;
+  return `<div class="miss-head">${head}</div>
+    ${show.length ? `<div class="miss-parts">${show.map(p => `<div class="miss-part ${p.owned ? "owned" : p.released ? "missing" : "coming"}">
+        <img loading="lazy" src="${esc(p.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
+        <div><div class="t">${p.owned ? `<a href="#" data-open="${p.item_id}">${esc(p.title)}</a>` : esc(p.title)}</div>
+          <div class="faint">${esc(p.year || "no date")}${p.owned ? " · you have it" : p.released ? " · missing" : ` · ${p.date ? `comes out ${esc(p.date)}` : "announced"}`}</div>
+          <div class="miss-links"><a href="https://www.themoviedb.org/movie/${p.tmdb_id}" target="_blank" rel="noopener">TMDB</a>${p.imdb_id ? ` <a href="https://www.imdb.com/title/${esc(p.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}</div></div>
+      </div>`).join("")}</div>` : ""}`;
+}
+
+async function renderMissingFilms(body) {
+  body.innerHTML = `<div class="loading">Listing your TMDB franchises…</div>`;
+  let d;
+  try { d = await api("/api/tools/collections/franchises"); }
+  catch (e) { body.innerHTML = `<div class="empty"><h2>Could not list</h2><p>${esc(e.message)}</p></div>`; return; }
+  const list = d.franchises, t = d.tmdb || {};
+  if (!t.key_set) { body.innerHTML = `<div class="empty"><h2>TMDB key needed</h2><p>Missing films come from TMDB. <a href="#/settings" style="color:var(--accent)">Set a TMDB key in Settings</a>.</p></div>`; return; }
+  const note = t.films > t.checked ? `<div class="org-note" style="margin-bottom:12px">${fmtInt(t.films - t.checked)} of ${fmtInt(t.films)} films have not been looked up on TMDB yet, so some franchises may be missing here.
+      <a href="#/organize" style="color:var(--accent)">Look up franchises on the Organize page</a>.</div>` : "";
+  let onlyMissing = localStorage.getItem("cv.missOnly") !== "0", minOwned = Number(localStorage.getItem("cv.missMin") || 2), filter = "", running = false;
+  body.innerHTML = `${note}
+    <div class="toolbar rv-tools">
+      <span class="faint" id="mfSum"></span><span class="spacer" style="flex:1"></span>
+      <input type="text" id="mfFilter" placeholder="Filter by franchise" style="width:200px">
+      <select id="mfMin" title="Only franchises of which you have at least this many films">
+        ${[1, 2, 3].map(n => `<option value="${n}" ${n === minOwned ? "selected" : ""}>You have ${n}+ of it</option>`).join("")}</select>
+      <label class="inline"><input type="checkbox" id="mfOnly" ${onlyMissing ? "checked" : ""}> Only franchises with missing films</label>
+      <button class="btn primary small" id="mfAll">Check all</button>
+    </div>
+    <div class="miss-list" id="mfList"></div>`;
+  const shown = () => list.filter(f => f.owned >= minOwned && (!filter || db_norm(f.name).includes(db_norm(filter))));
+  const draw = () => {
+    const fs = shown(), checked = fs.filter(f => f.result), missing = checked.filter(f => f.result.missing);
+    $("#mfSum").textContent = `${fs.length} franchises · ${checked.length} checked · ${missing.length} with missing films (${missing.reduce((n, f) => n + f.result.missing, 0)} films)`;
+    $("#mfList").innerHTML = fs.filter(f => !onlyMissing || !f.result || f.result.missing || f.result.coming || f.result.error).map(f => `
+      <div class="miss-card" data-cid="${f.cid}">
+        <div class="uc-head"><b>${esc(f.name)}</b><span class="faint">you have ${f.owned}</span><span class="spacer" style="flex:1"></span>
+          ${f.result ? "" : `<button class="btn small" data-check="${f.cid}">Check</button>`}</div>
+        ${f.result ? missingHtml(f.result) : ""}
+      </div>`).join("") || `<div class="muted">${list.length ? "Nothing to show: untick “Only franchises with missing films”, or press Check all." : "No TMDB franchise in the catalogue yet."}</div>`;
+  };
+  const check = async f => { f.result = await loadMissing(f.cid); };
+  $("#mfList").addEventListener("click", async e => {
+    const o = e.target.closest("[data-open]");
+    if (o) { e.preventDefault(); return openItem(Number(o.dataset.open)); }
+    const b = e.target.closest("[data-check]");
+    if (!b) return;
+    b.disabled = true; b.textContent = "Checking…";
+    await check(list.find(f => f.cid === Number(b.dataset.check)));
+    draw();
+  });
+  $("#mfFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $("#mfMin").onchange = e => { minOwned = Number(e.target.value); localStorage.setItem("cv.missMin", minOwned); draw(); };
+  $("#mfOnly").onchange = e => { onlyMissing = e.target.checked; localStorage.setItem("cv.missOnly", onlyMissing ? "1" : "0"); draw(); };
+  $("#mfAll").onclick = async e => {
+    if (running) { running = false; return; }
+    running = true;
+    const b = e.target, todo = shown().filter(f => !f.result);
+    let n = 0;
+    const worker = async () => {
+      while (running && todo.length) {
+        const f = todo.shift();
+        await check(f);
+        b.textContent = `Stop (${++n} of ${n + todo.length})`;
+        if (n % 4 === 0) draw();
+      }
+    };
+    b.textContent = "Stop";
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    running = false;
+    b.textContent = "Check all";
+    draw();
+  };
+  draw();
+}
+
+/* Update Collection: film franchises with titles together on one drive get the franchise name as collection. */
+async function renderCollections(params) {
+  const tab = params?.get("tab") === "missing" ? "missing" : "set";
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="seg" style="margin:4px 0 14px">
+      <button class="${tab === "set" ? "on" : ""}" onclick="location.hash='#/tools/collections'">Set collection</button>
+      <button class="${tab === "missing" ? "on" : ""}" onclick="location.hash='#/tools/collections?tab=missing'">Missing films</button></div>
+    ${tab === "missing" ? `<div class="page-head"><div><h1>Missing films</h1>
+      <div class="sub">For every TMDB franchise you have films of, the films of it you do not have on any drive, in any version. Released films you are
+        missing are listed first; films not released yet are shown as coming. Found by title and year, or by IMDb ID. Nothing is changed.</div></div></div>
+      <div id="mfBody"></div>` : `<div class="page-head"><div><h1>Update Collection</h1>
+      <div class="sub">Film franchises with two or more titles together on one drive, where some of them have no collection yet. Ticked
+        franchises give those titles the franchise's name as collection ("Harry Potter"); titles that already have a collection keep it.
+        Franchises are found as on the Organize page (TMDB franchise, your collections, similar names) and each resolution separately.
+        Franchises found only by similar names are not ticked for you. Only the catalogue changes, and you can undo it afterwards.</div></div></div>
+    <div id="ucBody"><div class="loading">Looking for franchises…</div></div>`}`;
+  if (tab === "missing") return renderMissingFilms($("#mfBody"));
+  let plan;
+  try { plan = await api("/api/tools/collections"); }
+  catch (e) { $("#ucBody").innerHTML = `<div class="empty"><h2>Could not look</h2><p>${esc(e.message)}</p></div>`; return; }
+  const list = plan.groups, body = $("#ucBody"), t = plan.tmdb || {};
+  const tmdbNote = t.key_set && t.films > t.checked
+    ? `<div class="org-note" style="margin-bottom:12px">${fmtInt(t.films - t.checked)} of ${fmtInt(t.films)} films have not been looked up on TMDB yet, so their franchises may be missing here.
+        <a href="#/organize" style="color:var(--accent)">Look up franchises on the Organize page</a>, then come back.</div>` : "";
+  if (!list.length) {
+    body.innerHTML = `${tmdbNote}<div class="empty"><h2>Nothing to update</h2><p>Every franchise's titles that are together on one drive already have a collection.</p></div>`;
+    return;
+  }
+  const ticked = new Set(list.filter(g => g.likely).map(g => g.key));
+  let filter = "";
+  body.innerHTML = `${tmdbNote}
+    <div class="toolbar rv-tools">
+      <span class="faint">${list.length} franchise${list.length === 1 ? "" : "s"} · ${fmtInt(list.reduce((n, g) => n + g.fill, 0))} titles without a collection</span>
+      <span class="spacer" style="flex:1"></span>
+      <input type="text" id="ucFilter" placeholder="Filter by name or title" style="width:220px">
+      <button class="btn small" data-uc="all">Tick all</button>
+      <button class="btn small" data-uc="none">Untick all</button>
+      <button class="btn small" data-uc="likely">Tick the likely ones</button>
+    </div>
+    <div id="ucList" class="uc-list"></div>
+    <div class="bulkbar scan-foot"><b id="ucCount"></b><span class="spacer" style="flex:1"></span>
+      <button class="btn primary" id="ucGo"></button></div>`;
+  const shown = () => list.filter(g => !filter || db_norm(`${g.name} ${g.members.map(m => m.title).join(" ")}`).includes(db_norm(filter)));
+  const todo = () => list.filter(g => ticked.has(g.key) && g.name.trim());
+  const count = () => {
+    const gs = todo(), n = gs.reduce((a, g) => a + g.fill, 0);
+    $("#ucCount").textContent = `${gs.length} of ${list.length} franchises ticked`;
+    $("#ucGo").textContent = `Set the collection of ${n} title${n === 1 ? "" : "s"}…`;
+    $("#ucGo").disabled = !n;
+  };
+  const draw = () => {
+    $("#ucList").innerHTML = shown().map(g => `
+      <div class="uc-card ${ticked.has(g.key) ? "on" : ""}" data-key="${esc(g.key)}">
+        <div class="uc-head">
+          <input type="checkbox" class="uc-tick" ${ticked.has(g.key) ? "checked" : ""} aria-label="Tick">
+          <input type="text" class="uc-name" value="${esc(g.name)}" title="The collection name to give; edit it if you like">
+          ${g.own ? `<span class="faint" title="Titles of this franchise on ${esc(g.drive)} already use this collection name">your name</span>` : ""}
+          <span class="org-res">${esc(g.res)}</span>
+          <span class="drive-cell">${esc(g.drive)}</span>
+          <span class="faint">${g.titles === g.of ? `all ${g.of} titles` : `${g.titles} of ${g.of} titles`} on this drive</span>
+          ${g.signals.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
+          ${g.cid ? `<span class="spacer" style="flex:1"></span><button class="btn small ghost" data-miss="${g.cid}" title="Which films of this franchise you do not have (TMDB)">Check missing</button>` : ""}
+        </div>
+        <div class="uc-missing" data-for="${g.cid || ""}"></div>
+        <div class="uc-members">${g.members.map(m => `<span class="uc-m ${m.collection ? "keeps" : ""}" title="${m.collection ? `Keeps its collection “${esc(m.collection)}”` : "Gets the collection"}">
+            <a href="#" data-open="${m.id}">${esc(m.title)}</a>${m.year ? ` <span class="faint">${esc(m.year)}</span>` : ""}
+            ${m.collection ? ` <span class="faint">· keeps “${esc(m.collection)}”</span>` : ""}</span>`).join("")}</div>
+      </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`;
+    count();
+  };
+  const ucList = $("#ucList");
+  ucList.addEventListener("change", e => {
+    const card = e.target.closest(".uc-card");
+    if (!card || !e.target.matches(".uc-tick")) return;
+    if (e.target.checked) ticked.add(card.dataset.key); else ticked.delete(card.dataset.key);
+    card.classList.toggle("on", e.target.checked);
+    count();
+  });
+  ucList.addEventListener("input", e => {
+    if (!e.target.matches(".uc-name")) return;
+    list.find(g => g.key === e.target.closest(".uc-card").dataset.key).name = e.target.value;
+    count();
+  });
+  ucList.addEventListener("click", async e => {
+    const a = e.target.closest("[data-open]");
+    if (a) { e.preventDefault(); return openItem(Number(a.dataset.open)); }
+    const b = e.target.closest("[data-miss]");
+    if (!b) return;
+    b.disabled = true; b.textContent = "Checking…";
+    const r = await loadMissing(Number(b.dataset.miss));
+    $(".uc-missing", b.closest(".uc-card")).innerHTML = missingHtml(r);
+    b.remove();
+  });
+  $("#ucFilter").oninput = e => { filter = e.target.value.trim(); draw(); };
+  $$("[data-uc]", body).forEach(b => b.onclick = () => {
+    for (const g of shown()) {
+      if (b.dataset.uc === "all" || (b.dataset.uc === "likely" && g.likely)) ticked.add(g.key); else ticked.delete(g.key);
+    }
+    draw();
+  });
+  $("#ucGo").onclick = () => {
+    const gs = todo(), n = gs.reduce((a, g) => a + g.fill, 0);
+    const m = modal(`<div class="modal-body">
+        <h2>Set the collection of ${n} title${n === 1 ? "" : "s"}?</h2>
+        <p class="faint">Only titles without a collection get one; only the catalogue changes. You can undo it afterwards.</p>
+        <div class="ren-confirm"><table>${gs.map(g => `<tr><td><b>${esc(g.name.trim())}</b> <span class="faint">${esc(g.res)} · ${esc(g.drive)}</span></td>
+          <td>${g.members.filter(x => !x.collection).map(x => esc(x.title)).join(", ")}</td></tr>`).join("")}</table></div>
+      </div>
+      <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Update</button></div>`);
+    m.on("cancel", m.close);
+    m.on("go", async b => {
+      b.disabled = true; b.textContent = "Updating…";
+      try {
+        const res = await api("/api/tools/collections/apply", { method: "POST",
+          body: { groups: gs.map(g => ({ name: g.name.trim(), drive: g.drive, ids: g.members.filter(x => !x.collection).map(x => x.id) })) } });
+        m.close();
+        const done = modal(`<div class="modal-body"><h2>Set the collection of ${res.changed} title${res.changed === 1 ? "" : "s"}</h2>
+            <p class="faint">The library's collection filter and the Organize page use it from now on.</p></div>
+          <div class="modal-foot">${res.undo ? `<button class="btn" data-act="undo">Undo</button>` : ""}<button class="btn primary" data-act="ok">Done</button></div>`,
+          { narrow: true, onClose: () => { refreshAfterChange(); renderCollections(); } });
+        done.on("ok", done.close);
+        done.on("undo", async () => {
+          try { const r = await api("/api/tools/collections/undo", { method: "POST", body: { token: res.undo } }); toast(`Restored ${r.restored} titles`, "ok"); done.close(); }
+          catch (e) { toast(e.message, "err"); }
+        });
+      } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Try again"; }
+    });
+  };
+  draw();
+}
 
 /* IMDb folder names: rename matched films' folders on a connected drive to IMDb's "Title [Year]". */
 async function renderFolderNames(params) {
@@ -1453,6 +1673,7 @@ async function renderTools(parts, params) {
   if (parts[1] === "subtitles") return renderSubtitleCheck(params);
   if (parts[1] === "foldernames") return renderFolderNames(params);
   if (parts[1] === "imdbtitles") return renderImdbTitles(params);
+  if (parts[1] === "collections") return renderCollections(params);
   if (parts[1] === "sync") return renderSync();
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
@@ -1896,7 +2117,8 @@ async function renderOrganize() {
       <div class="sub faint">Titles belong together when TMDB lists them in one franchise (The Hunger Games, Star Wars), when you put them
         in the same collection, when they are seasons of one series, or, for titles TMDB does not know, when their names say so
         ("Rocky", "Rocky II"). Each group goes to the drive that already holds most of it, if the rest fits there (1% of every
-        drive is kept free). A film already on that drive in any format (720p, 1080p, on two discs) is not moved, and extra copies
+        drive is kept free). Resolutions are never combined: 1080p, 720p and 480p titles of one franchise are planned separately,
+        as your folders are by resolution. A film already on that drive in the same resolution (in one file or on two discs) is not moved, and extra copies
         stay where they are. Discs, 3D, TrueHD and UltraHD (2160p) copies are left alone: you keep those in their own places.</div></div></div>
     <div id="orgTmdb"></div>
     <div class="tiles" id="orgTiles" style="margin:14px 0"></div>
@@ -1921,7 +2143,9 @@ async function renderOrganize() {
     window.scrollTo(0, y);
   };
 
-  const movesOf = g => [...(g.make_room || []), ...(g.moves || [])];
+  const movesOf = g => [...(g.make_room || []), ...(g.moves || []).map(m => withFranchise(g, m))];
+  // a film franchise brought together: the titles together on the new drive get its name as collection
+  const withFranchise = (g, m) => g.kind === "films" ? { ...m, collection: g.name, members: g.members.map(x => x.id) } : m;
   // Can a move be done now? Only when both its drives are connected to the computer running CineVault.
   const online = d => !!(state.mounted || {})[d];
   const canMove = m => online(m.drive) && online(m.to);
@@ -1960,7 +2184,7 @@ async function renderOrganize() {
       : r.state === "later" ? `<div class="org-ready later">Not possible now: connect ${r.offline.map(esc).join(", ")}</div>` : "";
     return `<div class="org-card ${g.hidden ? "hidden-group" : ""} org-st-${r.state}" data-key="${esc(g.key)}">
       <div class="org-head">
-        <h3>${esc(g.name)}</h3>
+        <h3>${esc(g.name)} <span class="org-res">${esc(g.res || "")}</span></h3>
         ${g.signals.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
         <span class="faint">${g.titles} titles · ${g.entries} entries · ${fmtBytes(g.bytes)}</span>
         <span class="spacer"></span>
@@ -2053,7 +2277,7 @@ async function renderOrganize() {
   $$("#orgKind button").forEach(b => b.onclick = () => { localStorage.setItem("cv.orgkind", b.dataset.k); renderOrganize(); });
 
   const apply = async (action, moves, msg) => {
-    await api("/api/organize/apply", { method: "POST", body: { action, moves: moves.map(m => ({ id: m.id, to: m.to })) } });
+    await api("/api/organize/apply", { method: "POST", body: { action, moves: moves.map(m => ({ id: m.id, to: m.to, collection: m.collection, members: m.members })) } });
     toast(msg, "ok");
     if (action === "moved") refreshAfterChange();
     await reload();
@@ -2091,7 +2315,7 @@ async function renderOrganize() {
       else if (act === "movefiles") await moveFilesDialog(movesOf(g).filter(canMove), g.name);
       else if (act === "moved") {
         const n = movesOf(g).length;
-        if (!confirm(`Move the files first.\n\nThis records ${n} title${n === 1 ? "" : "s"} of ${g.name} on ${g.target}${g.make_room?.length ? " (and the titles moved to make room on their new drives)" : ""}. Nothing on the drives is touched.`)) return;
+        if (!confirm(`Move the files first.\n\nThis records ${n} title${n === 1 ? "" : "s"} of ${g.name} on ${g.target}${g.make_room?.length ? " (and the titles moved to make room on their new drives)" : ""}.${g.kind === "films" ? ` Its titles on ${g.target} without a collection get "${g.name}" as their collection.` : ""} Nothing on the drives is touched.`)) return;
         await apply("moved", movesOf(g), `${g.name}: ${n} title${n === 1 ? "" : "s"} recorded on the new drive`);
       } else if (act === "hide" || act === "unhide") {
         await api("/api/organize/hide", { method: "POST", body: { key, hidden: act === "hide" } });
@@ -3166,7 +3390,8 @@ async function moveFilesDialog(moves, label) {
       ${n ? `<p style="margin-top:12px">Each title is copied to the same place on its new drive and the copy is spot-checked
           against the original: its size, and the hashes of its start, its end and a hundred pieces spread through it (small
           files in full). When it matches, the catalogue records the title on the new drive and
-          <b class="danger-text">the original is deleted for good</b> (not to the Recycle Bin).</p>
+          <b class="danger-text">the original is deleted for good</b> (not to the Recycle Bin).
+          ${moves.some(x => x.collection) ? `Titles of a franchise brought together get its name as their collection, unless they have one.` : ""}</p>
         <p class="faint">${fmtBytes(r.size)} to copy, on the server in the background; progress shows at the top of every page.
           Stop at any time: an original is only deleted once its whole copy checked out, and a stopped copy carries on next time.</p>` : ""}
     </div>
@@ -3178,7 +3403,7 @@ async function moveFilesDialog(moves, label) {
     b.textContent = "Starting…";
     try {
       const failed = new Set(r.errors.map(e => e.id));
-      const s = await api("/api/organize/move", { method: "POST", body: { moves: moves.filter(x => !failed.has(x.id)).map(x => ({ id: x.id, to: x.to })) } });
+      const s = await api("/api/organize/move", { method: "POST", body: { moves: moves.filter(x => !failed.has(x.id)).map(x => ({ id: x.id, to: x.to, collection: x.collection, members: x.members })) } });
       for (const e of s.errors || []) toast(e.error, "err");
       toast(`Moving ${s.queued} title${s.queued === 1 ? "" : "s"}. Progress shows at the top.`, "ok");
       m.close();

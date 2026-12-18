@@ -160,10 +160,15 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   under "Found by folder scan" in the title window for troubleshooting.
 - Organize (`/api/organize`, `#/organize`, a card on Extra tools, not in the sidebar): groups by TMDB franchise (`titles.tmdb_collection*`, filled by the
   look-up job; "X Prequel Collection" joins "X Collection"), `items.collection`, series key, and for titles TMDB
-  does not know, `organize.name_key()` ("Rocky II" -> "rocky"). Only hdd drives; 3D, TrueHD and UHD (2160p) copies are
+  does not know, `organize.name_key()` ("Rocky II" -> "rocky"), then split by resolution (`res_class`: 1080p/1080i,
+  720p, 480p, unknown; key suffix `|1080p`): the user's folders are by resolution, so 720p and 1080p are never combined
+  and only a same-resolution copy counts as already on the target. Only hdd drives; 3D, TrueHD and UHD (2160p) copies are
   left out entirely (`SPECIAL_SQL`: the user keeps them in their own places); a film already on the target in
-  any format (720p/1080p, split into discs, differently spelled) is not moved. The plan is greedy (cheapest group first) and tracks free space
+  the same resolution (split into discs, differently spelled) is not moved. The plan is greedy (cheapest group first) and tracks free space
   (capacity minus catalogued sizes, keeping 1% free); a full target gets "make room" moves of unrelated titles.
+  Bringing a film franchise together (Move files, or "Mark as moved") gives its titles on the target drive the group's
+  name as `collection` when they have none (`organize.fill_collection`; the page sends `collection` + `members` per
+  move; make-room moves and series groups get none; typed collections are kept).
   Buttons write "Move to <drive>" into `action_plan`, or record the move after the files were moved; hidden
   groups are kept in the `organize_hidden` setting. The page marks each move possible now when both its drives are connected
   (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
@@ -287,6 +292,19 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   years. Ticked at first (`likely`): confirmed (`match_source='manual'`) or a close spelling with a year at most one
   off and no `doubt_reasons`. Optionally the same title (IMDb id, title, year) on other drives too. Catalogue only,
   no files, no `local_only`; undo tokens in memory like the Renamer's.
+- Extra tools → Update Collection (`#/tools/collections`, `/api/tools/collections`, `/apply`, `/undo`;
+  `organize.collection_plan` / `collection_apply` / `collection_undo`): film franchises grouped as Organize does (one
+  resolution at a time) with 2+ titles together on one drive where some have no collection; one entry per franchise
+  and drive, its name editable, ticked unless found only by similar names. Sets the name on titles without a
+  collection (typed ones are kept). A collection already used by the franchise's titles on that drive is suggested
+  instead of TMDB's name (`own`; `fill_collection` does the same for moves: "Asterix Collection", not "Asterix and
+  Obelix (Animation)"). Catalogue only; undo tokens in memory.
+  Its "Missing films" tab (`?tab=missing`; `GET /api/tools/collections/franchises`, `/missing/<tmdb collection id>`;
+  `organize.franchise_list` / `missing_in_franchise`) lists every TMDB franchise you have films of (filter: you have
+  1+/2+/3+) and, per franchise (Check, or Check all four at a time in the browser), TMDB's `/collection/<id>` parts you
+  do not have on any drive in any version: owned by title (IMDb's, original or catalogued) and year ±1, else by IMDb id
+  (`/movie/<id>/external_ids`, cached in memory), else an unmatched copy with that norm title and year. Unreleased
+  parts show as coming. Set-collection cards of TMDB franchises (`cid`) have "Check missing". Read-only.
 - Extra tools → Sync from server (`#/tools/sync`, `local_only` on both sides; `sync.py`): makes this computer's
   catalogue a copy of a server's (default `http://saxonnuc:5000`, remembered in localStorage `cv.syncSource`). The
   source answers `/api/sync/manifest` (posters with sizes, database size, a per-process `instance` id so a server

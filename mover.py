@@ -182,9 +182,11 @@ class MoveJob:
         with self.lock:
             self.state.update(kw)
 
-    def add(self, conn, moves):
-        """Queue [(item id, drive)]. Returns {queued, errors}. Starts the job when it is not running."""
-        ids = {i for i, _ in moves}
+    def add(self, conn, moves, groups=None):
+        """Queue [(item id, drive)]. groups: {item id: (franchise name, ids of its group)} for moves that bring a
+        franchise together (the titles together on the new drive then get the name as collection). Returns
+        {queued, errors}. Starts the job when it is not running."""
+        groups = groups or {}
         with self.lock:
             queued_ids = {q["id"] for q in self.state["queue"]} | ({self.state["current"]["id"]} if self.state["current"] else set())
             queued_ids |= {a for q in self.state["queue"] for a in q["along"]}
@@ -197,7 +199,8 @@ class MoveJob:
                 errors.append({"id": item_id, "error": p["error"]})
                 continue
             covered |= {p["id"], *p["along"]}
-            added.append({k: p[k] for k in ("id", "name", "from", "to", "size", "files", "along", "resume")})
+            added.append({**{k: p[k] for k in ("id", "name", "from", "to", "size", "files", "along", "resume")},
+                          "group": groups.get(item_id)})
         # a season moving along with another one's folder is not moved separately
         added = [a for a in added if not any(a["id"] in b["along"] for b in added if b is not a)]
         with self.lock:
@@ -237,7 +240,7 @@ class MoveJob:
                         if p.get("error"):
                             raise RuntimeError(p["error"])
                         self._move(p)
-                        self._record(conn, p)
+                        self._record(conn, p, q.get("group"))
                     result["ok"] = True
                     result["path"] = p["dst_show"]
                     try:
@@ -367,14 +370,18 @@ class MoveJob:
         drivetag._set_attr(marker, drivetag.FILE_ATTRIBUTE_NORMAL)
         os.remove(marker)
 
-    def _record(self, conn, p):
-        """The title (and the seasons in its folder) are on the new drive now, at the exact new path."""
+    def _record(self, conn, p, group=None):
+        """The title (and the seasons in its folder) are on the new drive now, at the exact new path; a franchise's
+        titles together there get its name as collection."""
         rows = conn.execute(f"SELECT id, scan_path FROM items WHERE id IN ({','.join('?' * (1 + len(p['along'])))})",
                             [p["id"], *p["along"]]).fetchall()
         for r in rows:
             rel = drivetag.rel_to_root(r["scan_path"]).strip("\\/")
             conn.execute("UPDATE items SET drive = ?, scan_path = ?, action_plan = NULL, updated_at = datetime('now') "
                          "WHERE id = ?", (p["to"], os.path.join(p["root_to"], rel), r["id"]))
+        if group:
+            import organize
+            organize.fill_collection(conn, group[0], [p["id"], *p["along"], *group[1]], p["to"])
         conn.commit()
 
 
