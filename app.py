@@ -163,7 +163,7 @@ LIST_COLS = """
     i.imdb_id, i.meta_status, i.poster_file,
     t.title AS imdb_title, t.genre, t.imdb_rating, t.rt_rating, t.metascore, t.runtime,
     t.poster_url, t.poster_local, t.director,
-    i.match_source, t.imdb_votes, t.type AS imdb_type, t.year AS imdb_year
+    i.match_source, t.imdb_votes, t.type AS imdb_type, t.year AS imdb_year, t.original_title
 """
 
 
@@ -581,12 +581,14 @@ def build_filters(args):
         params.append(m.group(1).lower())
         tokens = []
     if tokens:
-        # Each word must be found in the title, collection, note, IMDb title, director, cast or year, also
+        # Each word must be found in the title, collection, note, IMDb title (English or original), director,
+        # cast or year, also
         # inside a word ("fellas" finds Goodfellas); short words and numbers must match a whole word
         # ("he man" finds He-Man, not every "the").
         # Apostrophes are dropped on both sides, so "schindler's" and "schindlers" find each other.
         hay = ("(' ' || norm(REPLACE(REPLACE(i.title || ' ' || COALESCE(i.collection,'') || ' ' || "
-               "COALESCE(i.note,'') || ' ' || COALESCE(t.title,'') || ' ' || COALESCE(t.director,'') || ' ' || "
+               "COALESCE(i.note,'') || ' ' || COALESCE(t.title,'') || ' ' || COALESCE(t.original_title,'') || ' ' || "
+               "COALESCE(t.director,'') || ' ' || "
                "COALESCE(t.actors,'') || ' ' || COALESCE(i.year,''), '''', ''), '’', '')) || ' ')")
         conds = []
         for tok in tokens:
@@ -1642,15 +1644,22 @@ def scan_import():
         files = episodes.clean_files(e.get("files"))
         if files:
             item["files"] = files
-        rows_in.append((item, e.get("match_id")))
+        rows_in.append((item, e.get("match_id"), bool(e.get("retitle")), bool(e.get("rekind"))))
     added = updated = removed = 0
     with db.connect() as conn:
         db.ensure_drive(conn, drive)
         on_drive = {r["id"] for r in conn.execute("SELECT id FROM items WHERE drive = ?", (drive,))}
-        for item, match_id in rows_in:
+        for item, match_id, retitle, rekind in rows_in:
             if match_id and int(match_id) in on_drive:
                 # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
-                keep_existing = ("kind", "collection", "note", "subtitle", "audio")
+                keep_existing = ("collection", "note", "subtitle", "audio") + (() if rekind else ("kind",))
+                if retitle:
+                    # The name now reads as another title: an automatic match made from the old title is
+                    # looked up again (a match made by hand is never offered a new title).
+                    conn.execute("UPDATE items SET imdb_id = CASE WHEN match_source = 'manual' THEN imdb_id END, "
+                                 "meta_status = CASE WHEN match_source = 'manual' THEN meta_status ELSE 'pending' END, "
+                                 "match_source = CASE WHEN match_source = 'manual' THEN match_source END, "
+                                 "meta_tried_at = NULL WHERE id = ?", (int(match_id),))
                 upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k in ("size_bytes", "scan_path", "scan_name", "scan_file"))}
                 # Language and subtitles: what the scan found fills a blank; English subtitles found replace NoSub,
                 # and a new NoSub in the name replaces a blank. Values you typed ("EN, ID") are otherwise kept.
@@ -2674,6 +2683,18 @@ def repair_years_once():
         print(f"Year repair skipped: {e}")
 
 
+def fill_originals_once():
+    """At start: look up the original-language title (TMDB) of titles saved before it was kept."""
+    time.sleep(20)                      # let the server start answering first
+    try:
+        with db.connect() as conn:
+            n = metadata.fill_originals(conn)
+        if n:
+            print(f"Original titles from TMDB: {n} filled")
+    except Exception as e:          # never stop the server over this
+        print(f"Original titles skipped: {e}")
+
+
 def log_to_file_without_console():
     """Started windowless (pyw / pythonw, e.g. by a scheduled task): there is no console, so send messages to
     data/cinevault.log instead (the previous log is kept as cinevault.log.old once it passes 5 MB)."""
@@ -2715,6 +2736,7 @@ if __name__ == "__main__":
     if SUPERVISED and os.environ.get("CINEVAULT_PARENT_PID"):
         threading.Thread(target=watch_parent, args=(int(os.environ["CINEVAULT_PARENT_PID"]),), daemon=True).start()
     threading.Thread(target=repair_years_once, daemon=True).start()
+    threading.Thread(target=fill_originals_once, daemon=True).start()
     sync.stale_temp_files()
     print(f"CineVault running at http://{args.host}:{args.port}"
           + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))

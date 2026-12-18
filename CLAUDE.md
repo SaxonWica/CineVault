@@ -118,6 +118,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   trilogy / saga name becomes their collection. So scanning a drive root gives the same titles as its main folder.
   A "[PACK] X" folder is a collection of titles, unless most of what it holds are episode-numbered videos
   (`scanner._pack_is_one_series`: "[PACK] Band of Brothers" with E01...E10), then it is one series.
+  Inside a pack (1.5TB-A): numbered entries ("05 - The Mysterious Island", `ORDER_RX`) lose the number, and without
+  a year get the pack's name in front ("Land Before Time - The Mysterious Island") so matching finds the right film;
+  a sub-folder that looks like a series is one series per volume (`VOLUME_RX`: "Mr Bean Vol 2" -> Mr Bean); a
+  sub-folder of dated films (`is_film_shelf`: Charlie Chaplin Vol. 1) gives one title per video file.
+  "<performer> - <year> - <title>" names (`PERFORMER_YEAR_RX`: "elvis presley - 1956 - love me tender - xvid.avi")
+  are read as title and year only when the performer is the pack/collection's name; all-lowercase titles get capitals.
 - Disc images: a folder of ISO/NRG/IMG files of at least two different titles (4TB-A `Movies DVD`) is a category
   (`scanner.is_disc_image_shelf`), so each image is one title with its format (`ISO`, `NRG`) as `container`. A disc
   type in front of the name becomes the edition (`MEDIA_PREFIX_RX`: "DVD5 - Bravo.iso" -> Bravo, remark DVD5; DVD9,
@@ -170,6 +176,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`likely`). A different "The"/"A" is not ignored: "Better Man" vs "A Better Man" is usually the wrong film.
   "Remove the match" (match window, review cards) posts `/api/items/<id>/meta_status` with `status='ignored'` and
   `apply_to_copies`: the item and its copies lose the IMDb id and are not fetched again.
+- Original titles: `titles.original_title` / `original_language` come from TMDB's /find by IMDb id
+  (`metadata.fill_original`, run by `save_title`; titles saved before are filled once in the background at server
+  start, `fill_originals_once`, `original_checked_at`). The title window shows "Original title: Ada Apa dengan
+  Cinta? (Indonesian)", library search matches it, cards and table rows show the other name (`otherName`).
 - OMDb sometimes gives a film the year of a re-release (Shin Godzilla tt4262980: OMDb 2025, IMDb and TMDB 2016).
   `metadata.correct_year` (in `save_title` and the TMDB matching step) uses TMDB's release year when it is more
   than a year earlier; `repair_years` fixes stored films once at server start (setting `years_repaired_v1`).
@@ -217,6 +227,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   come back as `unknown_place` (kept unless ticked). Each import with a `path` stores it in `drives.last_scan_path`; the rescan page
   offers it on the drive's current letter (`/api/drives/<label>/last_scan`, via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
+  An entry paired by path whose newly parsed title differs from the catalogued and IMDb title gets change
+  `title` (not for `match_source='manual'`): the import (`retitle`) takes the new title and an automatic match is
+  dropped (`pending`, looked up again). A series entry paired with a movie gets change `kind` (`rekind`).
 
 - Disk health (Edit drive window, `GET`/`POST /api/drives/<label>/health`, `health.py`): finds where the drive is
   mounted (`drivetag.root_now`), follows a share of this computer to its local folder (registry `LanmanServer\Shares`;

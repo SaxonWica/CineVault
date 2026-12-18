@@ -90,7 +90,10 @@ CREATE TABLE IF NOT EXISTS titles (
     fetched_at   TEXT,
     tmdb_collection_id INTEGER,  -- TMDB franchise ("The Hunger Games Collection"), for Organize
     tmdb_collection    TEXT,
-    tmdb_checked_at    TEXT
+    tmdb_checked_at    TEXT,
+    original_title     TEXT,         -- TMDB's title in the original language ("Ada Apa dengan Cinta?")
+    original_language  TEXT,         -- its ISO 639-1 code ("id")
+    original_checked_at TEXT
 );
 
 -- One row per physical copy you own.
@@ -248,7 +251,8 @@ def init_db():
         if "match_source" not in have:
             conn.execute("ALTER TABLE items ADD COLUMN match_source TEXT")
         have_t = {r["name"] for r in conn.execute("PRAGMA table_info(titles)")}
-        for col, ddl in (("tmdb_collection_id", "INTEGER"), ("tmdb_collection", "TEXT"), ("tmdb_checked_at", "TEXT")):
+        for col, ddl in (("tmdb_collection_id", "INTEGER"), ("tmdb_collection", "TEXT"), ("tmdb_checked_at", "TEXT"),
+                         ("original_title", "TEXT"), ("original_language", "TEXT"), ("original_checked_at", "TEXT")):
             if col not in have_t:
                 conn.execute(f"ALTER TABLE titles ADD COLUMN {col} {ddl}")
         for col in ("scan_path", "scan_name", "scan_file", "scanned_at", "meta_tried_at", "files"):

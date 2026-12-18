@@ -248,6 +248,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .detail-hero .facts { color: var(--muted); margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; }
 .detail-hero .facts span + span::before { content: "·"; margin-right: 10px; color: var(--faint); }
 .aka { color: var(--faint); font-size: 13px; margin-top: 4px; }
+.aka.orig b { color: var(--text); font-weight: 500; }
+.aka-line { color: var(--faint); font-size: 12px; }
 .ratings { display: flex; gap: 10px; margin: 16px 0; flex-wrap: wrap; }
 .rating-box { background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.08); border-radius: 10px; padding: 8px 14px; display: flex; align-items: center; gap: 10px; }
 .rating-box .logo { font-weight: 800; font-size: 12px; padding: 3px 6px; border-radius: 4px; }

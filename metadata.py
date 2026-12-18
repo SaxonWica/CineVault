@@ -509,6 +509,8 @@ def save_title(conn, data, download_poster=True):
         f"ON CONFLICT(imdb_id) DO UPDATE SET {', '.join(f'{c}=excluded.{c}' for c in cols[1:])}",
         [row[c] for c in cols],
     )
+    if data.get("Type") != "episode":
+        fill_original(conn, imdb_id)
     return imdb_id
 
 
@@ -627,15 +629,77 @@ def _match_via_tmdb(key, tmdb, title, year, kind, variants):
     return None, calls
 
 
-def tmdb_year(key, imdb_id):
-    """The first release year TMDB has for a film or series, by IMDb ID, or None."""
-    if not key or not imdb_id:
-        return None
+_find_cache = {}
+
+
+def _tmdb_find(key, imdb_id):
+    """TMDB's /find answer for an IMDb ID ({} when it does not know it), None when TMDB cannot be reached.
+    The last few answers are kept: saving a title asks for its year and its original title."""
+    if imdb_id in _find_cache:
+        return _find_cache[imdb_id]
     try:
         resp = _tmdb_request(key, imdb_id)
     except requests.RequestException:
         return None
+    if not resp.ok and resp.status_code != 404:
+        return None
     data = _json(resp) if resp.ok else {}
+    if len(_find_cache) > 200:
+        _find_cache.clear()
+    _find_cache[imdb_id] = data
+    return data
+
+
+def tmdb_original(key, imdb_id):
+    """(original title, original language code) of a film or series from TMDB: "Ada Apa dengan Cinta?", "id".
+    ("", "") when TMDB does not know the IMDb ID, None when TMDB cannot be reached."""
+    if not key or not imdb_id:
+        return None
+    data = _tmdb_find(key, imdb_id)
+    if data is None:
+        return None
+    for group, field in (("movie_results", "original_title"), ("tv_results", "original_name")):
+        for r in data.get(group, []):
+            return (r.get(field) or "").strip(), (r.get("original_language") or "").strip()
+    return "", ""
+
+
+def fill_original(conn, imdb_id, key=None):
+    """Store TMDB's original-language title of one title. False when TMDB could not be asked."""
+    key = key or tmdb_key(conn)
+    found = tmdb_original(key, imdb_id)
+    if found is None:
+        return False
+    conn.execute("UPDATE titles SET original_title = ?, original_language = ?, original_checked_at = datetime('now') "
+                 "WHERE imdb_id = ?", (found[0] or None, found[1] or None, imdb_id))
+    return True
+
+
+def fill_originals(conn, stop=None, pause=0.2):
+    """Look up the original title of every title not asked about yet (once; new titles get it when saved).
+    Returns how many were filled with a title."""
+    key = tmdb_key(conn)
+    if not key:
+        return 0
+    todo = [r[0] for r in conn.execute("SELECT imdb_id FROM titles WHERE original_checked_at IS NULL "
+                                       "AND imdb_id LIKE 'tt%' AND COALESCE(type, '') != 'episode'")]
+    filled = 0
+    for imdb_id in todo:
+        if stop and stop():
+            break
+        if not fill_original(conn, imdb_id, key):
+            break                                   # TMDB not answering: try again next start
+        conn.commit()
+        filled += conn.execute("SELECT original_title IS NOT NULL FROM titles WHERE imdb_id = ?", (imdb_id,)).fetchone()[0]
+        time.sleep(pause)
+    return filled
+
+
+def tmdb_year(key, imdb_id):
+    """The first release year TMDB has for a film or series, by IMDb ID, or None."""
+    if not key or not imdb_id:
+        return None
+    data = _tmdb_find(key, imdb_id) or {}
     for group, field in (("movie_results", "release_date"), ("tv_results", "first_air_date")):
         for r in data.get(group, []):
             y = _first_year(r.get(field))

@@ -173,7 +173,22 @@ function availAttr(it) {
   return ` data-on-drives="${esc(ds.join("|"))}"${on.length ? ` data-avail="${esc(on.join(", "))}"` : ""}`;
 }
 
+// "id" -> "Indonesian" (TMDB's ISO 639-1 language codes)
+function languageOf(code) {
+  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code; } catch { return code; }
+}
+
+// The film's other name: its original-language title when the catalogue shows another, else IMDb's English
+// title when the catalogue uses the original ("Ada Apa Dengan Cinta" -> "What's Up with Cinta?").
+function otherName(it, shown = it.title) {
+  const o = it.original_title, e = it.imdb_title, s = db_norm(shown || "");
+  if (o && db_norm(o) !== s && db_norm(o) !== db_norm(e || "")) return o;
+  if (o && e && db_norm(o) === s && db_norm(e) !== s) return e;
+  return "";
+}
+
 function cardHtml(it) {
+  const alt = otherName(it);
   const r = [];
   if (it.imdb_rating != null) r.push(`<span class="rate imdb">${it.imdb_rating.toFixed(1)}</span>`);
   if (it.rt_rating != null) r.push(`<span class="rate rt">${it.rt_rating}%</span>`);
@@ -182,7 +197,7 @@ function cardHtml(it) {
     <div class="t">${esc(it.title)}</div>
     <div class="y"><span>${esc(groupSeasons(it))}</span>${r.join("")}</div>
   </div>`;
-  return `<div class="card" data-id="${it.id}"${availAttr(it)} title="${esc(it.title)}">
+  return `<div class="card" data-id="${it.id}"${availAttr(it)} title="${esc(it.title)}${alt ? ` / ${esc(alt)}` : ""}">
     ${posterHtml(it)}
     <div class="t">${esc(it.title)}</div>
     <div class="y"><span>${it.season || it.episodes ? esc(seasonText(it)) : esc(it.year ?? "—")}${it.film_copies ? ` · ${filmCopiesText(it)}` : ""}</span>${r.join("")}</div>
@@ -672,6 +687,7 @@ const SHEET_COLS = [
       ${it.poster ? `<img class="thumb" loading="lazy" src="${esc(it.poster)}" alt="" data-open onerror="this.onerror=null;this.src='/noposter.jpeg'">` : `<span class="thumb" data-open></span>`}
       <div><a href="#" class="open-link" data-open>${esc(it.title)}</a>
       ${it.season || it.episodes ? ` <span class="faint">${esc(seasonText(it))}</span>` : ""}
+      ${otherName(it) ? `<div class="aka-line">${esc(otherName(it))}</div>` : ""}
       ${it.other_copies ? ` <span class="chip" title="Copies elsewhere">×${it.other_copies + 1}</span>` : ""}
       ${it.doubts?.length ? `<div class="doubt-why">Doubtful: ${esc(it.doubts.join(" · "))}</div>` : ""}</div></div>` },
   { f: "year", label: "Year", sort: "year", edit: "number", cls: "num", show: it => esc(it.year ?? "") },
@@ -2329,9 +2345,12 @@ async function renderScan(params) {
       r.entries.forEach((e, i) => {
         e.i = i;
         if (e.match) {   // found again: keep the title as catalogued, not as guessed from the folder name
-          e.title = e.match.title;
-          e.year = e.match.year ?? e.year;
-          e.kind = e.match.kind || e.kind;
+          // ...unless the name now reads as another title than the catalogued one and IMDb's (the scanner learned
+          // to read it): then the new title (and year) is offered, and an automatic match is looked up again
+          const retitle = (e.changes || []).includes("title"), rekind = (e.changes || []).includes("kind");
+          if (retitle) { e.retitle = true; e.year = e.year ?? e.match.year; }
+          else { e.title = e.match.title; e.year = e.match.year ?? e.year; }
+          if (!rekind) e.kind = e.match.kind || e.kind;
           e.collection = e.match.collection ?? e.collection;
         }
       });
@@ -2533,7 +2552,8 @@ function renderScanConfirm(scan, drives, facets) {
       if (isRescan) {
         const m = e.match;
         const what = { size_bytes: () => `size ${fmtBytes(m.size_bytes)} → ${fmtBytes(e.size_bytes)}`, quality: () => `${m.quality || "?"} → ${e.quality}`,
-          container: () => `${m.container || "?"} → ${e.container}`, remark: () => `${m.remark || "none"} → ${e.remark}`, episodes: () => `ep ${m.episodes || "?"} → ${e.episodes}` };
+          container: () => `${m.container || "?"} → ${e.container}`, remark: () => `${m.remark || "none"} → ${e.remark}`, episodes: () => `ep ${m.episodes || "?"} → ${e.episodes}`,
+          title: () => `title “${m.title}” → “${e.title}”`, kind: () => `${KIND_LABEL[m.kind] || m.kind} → ${KIND_LABEL[e.kind] || e.kind}` };
         const others = e.existing.filter(x => (x.drive || "").toLowerCase() !== label.toLowerCase());
         $(".existing", tr).innerHTML = (e.status === "new" ? `<span class="chip status-new">New</span>`
           : e.status === "changed" ? `<span class="chip warn" title="${esc((e.changes || []).map(k => what[k]?.()).filter(Boolean).join(" · "))}">Changed</span> <span class="faint">${esc((e.changes || []).map(k => what[k]?.()).filter(Boolean).join(" · "))}</span>`
@@ -2616,7 +2636,8 @@ function renderScanConfirm(scan, drives, facets) {
           size_bytes: e.size_bytes, season: e.season || null, episodes: e.episodes || null,
           audio: e.audio || null, subtitle: e.subtitle || null, note: e.note || null,
           path: e.path, name: e.name, main_file: e.main_file || null, files: e.files || null,
-          match_id: isRescan && e.match ? e.match.id : undefined })),
+          match_id: isRescan && e.match ? e.match.id : undefined, retitle: e.retitle || undefined,
+          rekind: (e.changes || []).includes("kind") || undefined })),
         remove_ids: rm,
         path: scan.path, mark_disk: !!scan.markDisk,
       } });
@@ -3419,7 +3440,8 @@ function renderItem(m, it) {
       </div>
       <div class="info">
         <h1>${esc(meta?.title || it.title)}</h1>
-        ${meta && db_norm(meta.title) !== db_norm(it.title) ? `<div class="aka">Catalogued as “${esc(it.title)}”</div>` : ""}
+        ${meta?.original_title && db_norm(meta.original_title) !== db_norm(meta.title) ? `<div class="aka orig">Original title: <b>${esc(meta.original_title)}</b>${meta.original_language && meta.original_language !== "en" ? ` (${esc(languageOf(meta.original_language))})` : ""}</div>` : ""}
+        ${meta && db_norm(meta.title) !== db_norm(it.title) && db_norm(meta.original_title || "") !== db_norm(it.title) ? `<div class="aka">Catalogued as “${esc(it.title)}”</div>` : ""}
         <div class="facts">${facts.map(f => `<span>${f}</span>`).join("")}</div>
         ${it.doubts?.length ? `<div class="doubt-bar">
           <span><b>Doubtful match:</b> ${esc(it.doubts.join(" · "))}. Check it is the right ${isSeriesKind(it.kind) ? "series" : "film"}.</span>
