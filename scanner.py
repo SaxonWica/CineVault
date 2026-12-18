@@ -214,8 +214,9 @@ def _entry(path, name, is_dir, collection=None):
 EP_SE_RX = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?!\d)")
 EP_X_RX = re.compile(r"(?i)(?<![\dx])(\d{1,2})x(\d{2,3})(?![\dp])")
 EP_E_RX = re.compile(r"(?i)(?<![a-z0-9])(?:e|ep|episode)[ ._-]?(\d{1,3})(?!\d)")
-SEASON_TOKEN_RX = re.compile(r"(?i)(?<![a-z0-9])(?:season|series|s)[ ._-]?(\d{1,2})(?![\d])")
-SEASON_RANGE_RX = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})\s*-\s*s?(\d{1,2})(?!\d)")
+# The "s" of "Freddy's 2" is not a season: an apostrophe before it keeps it part of the word.
+SEASON_TOKEN_RX = re.compile(r"(?i)(?<![a-z0-9'’`])(?:season|series|s)[ ._-]?(\d{1,2})(?![\d])")
+SEASON_RANGE_RX = re.compile(r"(?i)(?<![a-z0-9'’`])s(\d{1,2})\s*-\s*s?(\d{1,2})(?!\d)")
 SPECIALS_RX = re.compile(r"(?i)^(specials?|extras?)$")
 END_RX = re.compile(r"\[\s*(end|complete|completed)\s*\]|\bcomplete( series)?\b", re.I)
 

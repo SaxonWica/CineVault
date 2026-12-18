@@ -8,6 +8,8 @@ to a phone or Chromecast at home.
 Everything runs on your own computer: a Flask server with a SQLite database and a plain JavaScript front end.
 Nothing is uploaded anywhere; movie information comes from the official OMDb and TMDB APIs.
 
+![Library](docs/screenshots/library.png)
+
 ## Contents
 
 - [Setup](#setup)
@@ -87,6 +89,10 @@ the fetch stops at the limit and carries on the next day.
 
 ## Features
 
+### Home
+
+![Home](docs/screenshots/home.png)
+
 ### Library
 
 - Poster grid or spreadsheet-like table. Search across title, original title, collection, director and cast; paste
@@ -99,7 +105,11 @@ the fetch stops at the limit and carries on the next day.
   another drive, set their kind or movie-info status, or delete them (catalogue only).
 - Export the catalogue, with ratings, to Excel.
 
+![Library table](docs/screenshots/table.png)
+
 ### Title window
+
+![Title window](docs/screenshots/title.png)
 
 - IMDb details, ratings, poster, original title, the copies on other drives and what a folder scan found.
 - **Open folder** opens the title's folder in Explorer on the drive's current letter, and **Play in VLC** starts the
@@ -136,12 +146,16 @@ the fetch stops at the limit and carries on the next day.
 
 ### Duplicates
 
+![Duplicates](docs/screenshots/duplicates.png)
+
 - Titles you own more than once, grouped by IMDb ID and version (3D, UHD, TrueHD and regular copies are different
   versions; 1080p and 720p of the same version are duplicates), with the space you could free.
 - **Delete files** deletes the files of one copy for good, after checking that the copy you keep is really there
   and that the folder holds nothing else that is catalogued.
 
 ### Organize
+
+![Organize](docs/screenshots/organize.png)
 
 - Finds franchises (TMDB collections), series and title families spread over several drives, one resolution at a
   time, and plans moves that bring each group onto one drive, taking free space into account (it can also move
@@ -154,6 +168,8 @@ the fetch stops at the limit and carries on the next day.
 - Bringing a franchise together fills in its collection name.
 
 ### Extra tools
+
+![Extra tools](docs/screenshots/tools.png)
 
 - **Update Collection**: sets the franchise name as the collection of films that are together on one drive, with
   the option to include the same films elsewhere (other drives, 3D, UHD). Undo is available.
@@ -170,6 +186,10 @@ the fetch stops at the limit and carries on the next day.
   keeping a backup of the old database. Video files are never copied.
 
 Tools that change files on disk show a pulsing red frame.
+
+![Missing films](docs/screenshots/missing.png)
+
+![Wish List](docs/screenshots/wishlist.png)
 
 ### Phone page
 
