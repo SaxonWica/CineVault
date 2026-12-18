@@ -532,8 +532,11 @@ EDITION_SQL = ("CASE WHEN UPPER(COALESCE(i.remark,'')) LIKE '3D%' THEN '3D' "
 GKEY_WITH = ("WITH title_ids AS (SELECT norm(title) AS n, year AS y, MIN(imdb_id) AS id FROM items "
              "WHERE imdb_id IS NOT NULL GROUP BY 1, 2 HAVING COUNT(DISTINCT imdb_id) = 1) ")
 GKEY_JOIN = " LEFT JOIN title_ids ti ON i.imdb_id IS NULL AND ti.n = norm(i.title) AND ti.y IS i.year"
+# The discs of a film split over several discs (Disc 1, Disc 2, or a VCD's "Title 1" / "Title 2") are parts:
+# the disc number, from the scanned file name or the title, keeps them apart.
 GKEY = (f"COALESCE(i.imdb_id, ti.id, norm(i.title) || '|' || COALESCE(i.year,'')) || '|' || {EDITION_SQL} || "
-        "'|' || COALESCE(i.season,'') || '|' || COALESCE(i.episodes,'')")
+        "'|' || COALESCE(i.season,'') || '|' || COALESCE(i.episodes,'') || "
+        "'|' || COALESCE(discno(COALESCE(i.scan_name, i.title), i.remark), discno(i.title, i.remark), '')")
 
 
 @app.get("/api/duplicates")

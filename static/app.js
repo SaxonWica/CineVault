@@ -3713,7 +3713,10 @@ function openPoster(it, onDone) {
 // Resolves with the (possibly updated) item. Differences in capitals only are not worth asking about.
 function offerImdbNames(it) {
   const meta = it.meta || {};
-  const imdbTitle = (meta.title || "").trim();
+  let imdbTitle = (meta.title || "").trim();
+  // one disc of a film split over discs keeps its number ("Arisan - Disc 2")
+  const disc = /(?:^|[\s._-])(?:disc|disk|cd|dvd)[\s._-]?(\d{1,2})$/i.exec(it.title || "");
+  if (disc && imdbTitle && !/(?:disc|disk|cd)[\s._-]?\d{1,2}$/i.test(imdbTitle)) imdbTitle = `${imdbTitle} - Disc ${Number(disc[1])}`;
   const imdbYear = /^\d{4}$/.test(String(meta.year || "").trim()) ? Number(meta.year) : null;   // not "2008–2013"
   const titleDiff = imdbTitle && imdbTitle.toLowerCase() !== (it.title || "").trim().toLowerCase();
   const yearDiff = imdbYear && imdbYear !== it.year && !isSeriesKind(it.kind);

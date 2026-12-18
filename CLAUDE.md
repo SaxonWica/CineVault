@@ -123,6 +123,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   type in front of the name becomes the edition (`MEDIA_PREFIX_RX`: "DVD5 - Bravo.iso" -> Bravo, remark DVD5; DVD9,
   VCD...), a bracketed remark of a disc image goes to `note` ("Jomblo (Incomplete)"), and "Arisan Disc 1" becomes
   "Arisan - Disc 1" (discs stay separate titles, so they are never each other's duplicates).
+  `db.disc_number` (SQL `discno`; Disc/CD N, or a VCD's trailing number) is part of the Duplicates key (from
+  `scan_name`, else the title), so discs matched to one IMDb id stay apart; renaming to IMDb's title (IMDb titles,
+  `offerImdbNames`) or file name (IMDb folder names: "X [2009] Disc 2.nrg") keeps the disc number. `init_db` put it
+  back once (setting `disc_titles_v1`) on disc images that had lost it, a lone numberless sibling of Disc 2 as Disc 1.
 - The subtitle check calls a `tick` before every file: Stop (`job["cancel"]`) works inside a title with many files,
   and a 5 ms pause per file keeps the server answering during big scans. The rescan page asks before scanning a
   folder other than the drive's last scanned one.

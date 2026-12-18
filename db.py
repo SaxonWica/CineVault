@@ -195,6 +195,31 @@ def norm(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# The disc of a film split over several discs: "Arisan Disc 1.iso", "Arisan - Disc 2", "Movie.CD1.avi"; on a VCD a
+# bare number at the end counts too ("Selendang Rocker 2.nrg"). Discs of one film are parts, never duplicates.
+DISC_RX = re.compile(r"(?i)(?:^|[\s._-])(?:disc|disk|cd|dvd)[\s._-]?(\d{1,2})$")
+TRAILING_NO_RX = re.compile(r"\s(\d)$")
+DISC_IMAGE_EXTS = (".iso", ".nrg", ".img")
+
+
+def disc_number(name, remark=None):
+    """The disc number in a title or scanned file name, else None."""
+    if not name:
+        return None
+    base = name
+    if os.path.splitext(base)[1].lower() in DISC_IMAGE_EXTS + (".avi", ".mkv", ".mp4", ".mpg", ".dat", ".vob"):
+        base = os.path.splitext(base)[0]
+    base = base.strip()
+    m = DISC_RX.search(base)
+    if m:
+        return int(m.group(1))
+    if (remark or "").upper() == "VCD":
+        m = TRAILING_NO_RX.search(base)
+        if m:
+            return int(m.group(1))
+    return None
+
+
 def connect(path=None):
     """A connection to this context's catalogue (CineVaultX's when in_vault()), or to the database at path."""
     path = path or db_path()
@@ -204,6 +229,7 @@ def connect(path=None):
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.create_function("norm", 1, norm, deterministic=True)
+    conn.create_function("discno", 2, disc_number, deterministic=True)
     return conn
 
 
@@ -230,6 +256,25 @@ def init_db():
                 conn.execute(f"ALTER TABLE items ADD COLUMN {col} TEXT")
         # The edition is just "TrueHD", with or without Atmos.
         conn.execute("UPDATE items SET remark = 'TrueHD' WHERE remark LIKE 'TrueHD %Atmos'")
+        if not conn.execute("SELECT 1 FROM settings WHERE key = 'disc_titles_v1'").fetchone():
+            for r in conn.execute("SELECT id, title, scan_name, remark FROM items WHERE scan_name IS NOT NULL "
+                                  "AND UPPER(COALESCE(container,'')) IN ('ISO', 'NRG', 'IMG')").fetchall():
+                n = disc_number(r["scan_name"], r["remark"])
+                if n and disc_number(r["title"], r["remark"]) is None:
+                    conn.execute("UPDATE items SET title = ? WHERE id = ?", (f"{r['title']} - Disc {n}", r["id"]))
+            # a first disc whose file was renamed without its number ("Selendang Rocker [2009].nrg" next to
+            # "... Disc 2"): the one numberless disc image of that IMDb title on that drive is Disc 1
+            imgs = conn.execute("SELECT id, title, remark, drive, imdb_id FROM items WHERE imdb_id IS NOT NULL "
+                                "AND UPPER(COALESCE(container,'')) IN ('ISO', 'NRG', 'IMG')").fetchall()
+            sets = {}
+            for r in imgs:
+                sets.setdefault((r["drive"], r["imdb_id"]), []).append(r)
+            for group in sets.values():
+                nos = {disc_number(r["title"], r["remark"]) for r in group}
+                bare = [r for r in group if disc_number(r["title"], r["remark"]) is None]
+                if len(bare) == 1 and len(group) > 1 and 1 not in nos:
+                    conn.execute("UPDATE items SET title = ? WHERE id = ?", (f"{bare[0]['title']} - Disc 1", bare[0]["id"]))
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('disc_titles_v1', '1')")
 
 
 DRIVE_STATUSES = ("active", "spare", "retired", "failed")

@@ -210,6 +210,10 @@ def imdb_name(item, current):
         current = current[: len(current) - len(ext)]
     m = FORMAT_RX.match(current)
     tag = m["tag"] if m else catalogue_tag(item)
+    # one disc of a film split over discs keeps its number: "Selendang Rocker [2009] Disc 2.nrg"
+    disc = db.disc_number(current, item.get("remark")) or db.disc_number(item.get("title"), item.get("remark"))
+    if disc and not re.search(r"(?i)\b(disc|disk|cd)[ ._-]?\d", tag or ""):
+        tag = f"{tag} Disc {disc}" if tag else f"Disc {disc}"
     return f"{clean_title(item['imdb_title'])} [{item['imdb_year']}]{f' {tag}' if tag else ''}{ext}"
 
 
@@ -413,6 +417,9 @@ def title_plan(conn, drive):
         series = db.is_series(r["kind"])
         imdb_title = (r["imdb_title"] or "").strip()
         imdb_year = None if series else _imdb_year(r["imdb_year_text"])
+        disc = db.disc_number(title)
+        if disc and imdb_title and db.disc_number(imdb_title) is None:
+            imdb_title = f"{imdb_title} - Disc {disc}"           # one disc of a film keeps its number
         title_diff = bool(imdb_title) and imdb_title.lower() != (title or "").strip().lower()
         year_diff = bool(imdb_year) and imdb_year != year
         if not title_diff and not year_diff:
