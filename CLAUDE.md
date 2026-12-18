@@ -170,7 +170,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   sorts ready groups first, and can show only those ("Only what can be done now", localStorage `cv.orgnow`).
   Move files… (per group, or "Move all that can be done now…"; `/api/organize/move`, `local_only`, `mover.py`): the
   server copies each title (folder, or a loose video with its "<name>.*" sidecars) to the same relative place on the
-  target drive, hashing (BLAKE2b) while copying, reads the copy back and compares hash and size, then records the
+  target drive and spot-checks it (`spot_pieces`: size, plus BLAKE2b of 8 MB pieces, all of a file up to ~0.8 GB,
+  else first/last two and 100 spread evenly, hashed from the original while copying and read back from the copy;
+  the user chose this over a full read-back for speed), then records the
   item on the new drive with its exact new `scan_path` (clears the action plan) and deletes the original for good
   (no Recycle Bin, as the user chose). Seasons sharing one folder move together or not at all; a folder holding
   another catalogued title that is not moving, a disk root, an existing target, or too little free space (1% kept)

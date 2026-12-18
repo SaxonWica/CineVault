@@ -3097,7 +3097,7 @@ async function watchJobs() {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) watchJobs(); });
 
-// Organize → Move files: the server copies each title to its new drive, checks the copy by hash, records it there
+// Organize → Move files: the server copies each title to its new drive, spot-checks the copy by hash, records it there
 // and deletes the original for good. Progress in the top bar on every page (#moveChip).
 let moveTimer = null, moveLast = null, moveDoneUntil = 0;
 async function watchMoves() {
@@ -3116,7 +3116,7 @@ async function watchMoves() {
     const all = s.results.length + s.queue.length + (s.current ? 1 : 0);
     if (s.running) {
       const pct = s.total_bytes ? s.done_bytes / s.total_bytes * 100 : 0;
-      const left = s.speed ? (s.total_bytes - s.done_bytes) * 2 / s.speed : null;
+      const left = s.speed ? (s.total_bytes - s.done_bytes) / s.speed : null;
       chip.hidden = false;
       chip.className = "job-chip running move";
       chip.innerHTML = `<a href="#/organize" title="${esc(s.current ? `${s.current.name}: ${s.current.from} → ${s.current.to}` : "")}"><span class="job-dot"></span>
@@ -3163,8 +3163,9 @@ async function moveFilesDialog(moves, label) {
           <td class="num">${fmtBytes(p.size)}<div class="faint">${fmtInt(p.files)} file${p.files === 1 ? "" : "s"}</div></td></tr>`).join("")}</tbody></table>` : ""}
       ${r.errors.length ? `<div class="mv-errors"><div class="faint">${n ? "Left out" : "Nothing can be moved"}:</div>
           ${r.errors.map(e => `<div class="danger-text">${esc(e.error)}</div>`).join("")}</div>` : ""}
-      ${n ? `<p style="margin-top:12px">Each title is copied to the same place on its new drive and the copy is checked against
-          the original by hash. When it matches, the catalogue records the title on the new drive and
+      ${n ? `<p style="margin-top:12px">Each title is copied to the same place on its new drive and the copy is spot-checked
+          against the original: its size, and the hashes of its start, its end and a hundred pieces spread through it (small
+          files in full). When it matches, the catalogue records the title on the new drive and
           <b class="danger-text">the original is deleted for good</b> (not to the Recycle Bin).</p>
         <p class="faint">${fmtBytes(r.size)} to copy, on the server in the background; progress shows at the top of every page.
           Stop at any time: an original is only deleted once its whole copy checked out, and a stopped copy carries on next time.</p>` : ""}

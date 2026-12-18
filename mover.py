@@ -1,7 +1,9 @@
 """Organize → Move files: copy a title's folder (or video file) to another drive, check the copy, delete the original.
 
-One title at a time in a background job. Every file is copied in pieces while its hash (BLAKE2b) is computed from
-what is read, so the original is read once; the copy is then read back and must give the same hash and size. Only
+One title at a time in a background job. Every file is copied in 8 MB pieces; the pieces the spot check uses
+(spot_pieces: a whole file up to about 0.8 GB, else its first and last pieces and 100 spread evenly) are hashed
+(BLAKE2b) as they are read from the original, so the original is read once; after the copy those pieces are read
+back from it and must give the same hashes, and the size must match. Only
 when every file of the title checks out is the catalogue moved to the new drive (with the exact new path) and the
 original deleted for good.
 
@@ -27,6 +29,18 @@ import filedelete
 CHUNK = 8 * 1024 * 1024
 MARKER = ".cvmove.json"
 PART = ".cvpart"
+
+
+SPOT_PIECES = 100          # a file larger than this many pieces (about 0.8 GB) is spot-checked, a smaller one in full
+
+
+def spot_pieces(size):
+    """The CHUNK-sized pieces of a file of this size that the check compares: all of a small file; of a large one
+    the first and last two and 100 spread evenly between (about 0.8 GB, whatever the size)."""
+    n = -(-size // CHUNK)
+    if n <= SPOT_PIECES + 4:
+        return set(range(n))
+    return {0, 1, n - 2, n - 1} | {round(k * (n - 1) / (SPOT_PIECES - 1)) for k in range(SPOT_PIECES)}
 
 
 class Stopped(Exception):
@@ -251,10 +265,11 @@ class MoveJob:
                 self.state.update(running=False, current=None, phase=None, speed=0,
                                   message=("Stopped. " if self.cancel else "") + f"{ok} moved" + (f", {bad} failed" if bad else ""))
 
-    def _progress(self, n, io=True):
-        """n bytes read or written. Progress counts copying and checking as half the work each."""
+    def _progress(self, n, io=True, done=True):
+        """n bytes copied (done) or read for the check (io only, for the speed)."""
         with self.lock:
-            self.state["done_bytes"] += n / 2
+            if done:
+                self.state["done_bytes"] += n
             if not io:
                 return
             now = time.time()
@@ -265,66 +280,61 @@ class MoveJob:
             span = max(now - w[0][0], 0.5)
             self.state["speed"] = int(sum(x for _, x in w) / span)
 
-    def _read(self, path, hasher, start=0, end=None, count=True):
+    def _pieces(self, path, which):
+        """{piece number: BLAKE2b digest} of the given CHUNK-sized pieces of a file (read for the check)."""
+        out = {}
         with open(path, "rb") as f:
-            f.seek(start)
-            left = None if end is None else end - start
-            while left is None or left > 0:
+            for i in sorted(which):
                 if self.cancel:
                     raise Stopped()
-                b = f.read(CHUNK if left is None else min(CHUNK, left))
-                if not b:
-                    break
-                hasher.update(b)
-                if left is not None:
-                    left -= len(b)
-                if count:
-                    self._progress(len(b))
+                f.seek(i * CHUNK)
+                b = f.read(CHUNK)
+                out[i] = hashlib.blake2b(b).digest()
+                self._progress(len(b), done=False)
+        return out
 
     def _copy_file(self, src, dst):
-        """Copy one file to dst through dst.cvpart (resuming one left by an earlier try) and check it by hash."""
+        """Copy one file to dst through dst.cvpart (resuming one left by an earlier try), then spot-check it: the
+        pieces chosen by spot_pieces are hashed as they are read from the original and read back from the copy."""
         size = os.path.getsize(src)
+        which = spot_pieces(size)
         if os.path.isfile(dst):                                   # finished by an earlier try: check it again
-            if os.path.getsize(dst) != size:
-                raise RuntimeError(f"{dst} is there already with another size. Nothing was deleted.")
-            a, b = hashlib.blake2b(), hashlib.blake2b()
-            self._read(src, a)
-            self._read(dst, b)
-            if a.digest() != b.digest():
+            if os.path.getsize(dst) != size or self._pieces(src, which) != self._pieces(dst, which):
                 raise RuntimeError(f"{dst} is there already but differs from the original. Nothing was deleted.")
+            self._progress(size, io=False)
             return
         part = dst + PART
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         offset = os.path.getsize(part) if os.path.isfile(part) else 0
-        if offset > size:
-            offset = 0
-        h = hashlib.blake2b()
-        if offset:
-            self._read(src, h, 0, offset, count=False)            # the part already copied, hashed from the original
+        offset = 0 if offset > size else offset - offset % CHUNK   # carry on from a whole piece
+        want = {}
+        if offset:                                                # pieces already copied: hashed from the original
+            want.update(self._pieces(src, {i for i in which if i * CHUNK < offset}))
             self._progress(offset, io=False)
         with open(src, "rb") as fi, open(part, "r+b" if offset else "wb") as fo:
             fi.seek(offset)
             fo.seek(offset)
             fo.truncate()
+            i = offset // CHUNK
             while True:
                 if self.cancel:
                     raise Stopped()
                 b = fi.read(CHUNK)
                 if not b:
                     break
-                h.update(b)
+                if i in which:
+                    want[i] = hashlib.blake2b(b).digest()
                 fo.write(b)
                 self._progress(len(b))
+                i += 1
             fo.flush()
             os.fsync(fo.fileno())
         self._set(phase="check")
         if os.path.getsize(part) != size:
             raise RuntimeError(f"The copy of {os.path.basename(src)} has the wrong size. Nothing was deleted.")
-        c = hashlib.blake2b()
-        self._read(part, c)
-        if c.digest() != h.digest():
+        if self._pieces(part, which) != want:
             os.remove(part)
-            raise RuntimeError(f"The copy of {os.path.basename(src)} differs from the original (hash check failed). "
+            raise RuntimeError(f"The copy of {os.path.basename(src)} differs from the original (spot check failed). "
                                "Nothing was deleted; try again.")
         os.replace(part, dst)
         try:
