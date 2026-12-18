@@ -158,6 +158,19 @@ CREATE TABLE IF NOT EXISTS episode_seasons (
     PRIMARY KEY (imdb_id, season)
 );
 
+-- Wish list: films to look for (Update Collection → Missing films); removed once the catalogue has them
+CREATE TABLE IF NOT EXISTS wishlist (
+    id             INTEGER PRIMARY KEY,
+    tmdb_id        INTEGER UNIQUE,
+    imdb_id        TEXT,
+    title          TEXT NOT NULL,
+    original_title TEXT,
+    year           TEXT,
+    poster         TEXT,
+    franchise      TEXT,
+    added_at       TEXT
+);
+
 -- CineVaultX: what jav.guru says about a JAV release code (lists as JSON arrays)
 CREATE TABLE IF NOT EXISTS jav (
     code        TEXT PRIMARY KEY,

@@ -26,6 +26,7 @@ import health
 import jav
 import metadata
 import mover
+import wishlist
 import organize
 import renamer
 import subtitles
@@ -1221,9 +1222,37 @@ def collections_missing(cid):
         return jsonify(organize.missing_in_franchise(conn, cid))
 
 
+@app.get("/api/wishlist")
+def wishlist_list():
+    """The wish list, after removing the wishes the catalogue now has (found: those just removed)."""
+    with db.connect() as conn:
+        found = wishlist.prune(conn)
+        return jsonify({"wishes": wishlist.listing(conn), "found": found})
+
+
+@app.post("/api/wishlist")
+def wishlist_add():
+    """Add a film: {tmdb_id, imdb_id, title, original_title, year, poster, franchise}."""
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        try:
+            wid = wishlist.add(conn, data)
+        except ValueError as e:
+            abort(400, str(e))
+        return jsonify({"id": wid, "wishes": wishlist.listing(conn)})
+
+
+@app.delete("/api/wishlist/<int:wish_id>")
+def wishlist_remove(wish_id):
+    with db.connect() as conn:
+        wishlist.remove(conn, wish_id)
+        return jsonify({"wishes": wishlist.listing(conn)})
+
+
 @app.post("/api/tools/collections/apply")
 def collections_apply():
-    """{groups: [{name, drive, ids}]}: set the franchise name as collection where there is none (catalogue only)."""
+    """{groups: [{name, drive, ids, extra}]}: set the franchise name as collection on ids where there is none, and
+    on extra (copies elsewhere the user ticked) whatever they had (catalogue only)."""
     data = request.get_json(force=True) or {}
     with db.connect() as conn:
         n, token = organize.collection_apply(conn, data.get("groups") or [])
@@ -1786,7 +1815,10 @@ def scan_import():
         tag = mark_disk(conn, drive, data.get("path")) if data.get("mark_disk") and data.get("path") else None
         if data.get("path"):        # offered again when this drive is rescanned
             conn.execute("UPDATE drives SET last_scan_path = ? WHERE label = ?", (str(data["path"])[:1000], drive))
-    return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag})
+        conn.commit()
+        wish_found = wishlist.prune(conn)    # wishes this scan fulfilled leave the wish list
+    return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag,
+                    "wish_found": wish_found})
 
 
 def mark_disk(conn, drive, path):

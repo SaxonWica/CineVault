@@ -1163,11 +1163,99 @@ const TOOLS = [
     text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
   { id: "collections", name: "Update Collection", icon: "▤",
     text: "Film franchises with all their titles together on one drive get the franchise's name as their collection (\"Harry Potter\"), where they have none. You tick which franchises and can edit the name, and can undo it. Also lists the films of each franchise you are missing (TMDB)." },
+  { id: "wishlist", name: "Wish List", icon: "♡",
+    text: "Films to look for, added from Update Collection → Missing films. A film leaves the list by itself once a scan (or a movie info fetch) finds it on one of your drives." },
   { id: "sync", name: "Sync from server", icon: "⟳",
     text: "Copy the home server's catalogue onto this computer: its database (drives, titles, matches) and posters. Replaces what is here (a backup is kept). Video files are not copied." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
     text: "Check which titles in a folder have English subtitles: a subtitle track inside the MKV or MP4 file, or an .srt (or other subtitle file) next to it. Only reads the files; nothing is changed." },
 ];
+
+// Wish list: films to look for, added from Missing films; the server removes a wish once the catalogue has the film.
+let wishes = null;                   // [{id, tmdb_id, ...}] as last loaded
+const wishParts = {};                // tmdb id -> {part, franchise}, for the buttons drawn by missingHtml
+async function loadWishes() {
+  try { wishes = (await api("/api/wishlist")).wishes; } catch { wishes = wishes || []; }
+  return wishes;
+}
+const wishOf = tmdbId => (wishes || []).find(w => w.tmdb_id === tmdbId);
+function wishButton(p, franchise) {
+  wishParts[p.tmdb_id] = { p, franchise };
+  return wishOf(p.tmdb_id)
+    ? `<button class="btn small ghost wish-btn on" data-unwish="${p.tmdb_id}" title="Take it off the wish list">♥ On wish list</button>`
+    : `<button class="btn small ghost wish-btn" data-wish="${p.tmdb_id}" title="Add it to Extra tools → Wish List, to look for it">♡ Wish list</button>`;
+}
+document.addEventListener("click", async e => {
+  const add = e.target.closest("[data-wish]"), del = e.target.closest("[data-unwish]");
+  if (!add && !del) return;
+  e.preventDefault();
+  const b = add || del, tmdbId = Number(b.dataset.wish || b.dataset.unwish), info = wishParts[tmdbId];
+  b.disabled = true;
+  try {
+    if (add && info) {
+      const { p, franchise } = info;
+      wishes = (await api("/api/wishlist", { method: "POST", body: { tmdb_id: p.tmdb_id, imdb_id: p.imdb_id, title: p.title,
+        original_title: p.original_title, year: p.year, poster: p.poster, franchise } })).wishes;
+      toast(`${p.title} is on your wish list`, "ok");
+    } else if (del) {
+      const w = wishOf(tmdbId);
+      if (w) wishes = (await api(`/api/wishlist/${w.id}`, { method: "DELETE" })).wishes;
+    }
+    b.outerHTML = wishButton(info.p, info.franchise);
+  } catch (err) { toast(err.message, "err"); b.disabled = false; }
+});
+
+async function renderWishlist() {
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>Wish List</h1>
+      <div class="sub">Films to look for. Add them from <a href="#/tools/collections?tab=missing" style="color:var(--accent)">Update Collection → Missing films</a>.
+        A film leaves this list by itself once a scan of a drive (or a movie info fetch) finds it in the catalogue, in any version.</div></div></div>
+    <div id="wlBody"><div class="loading">Loading…</div></div>`;
+  let r;
+  try { r = await api("/api/wishlist"); }
+  catch (e) { $("#wlBody").innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(e.message)}</p></div>`; return; }
+  wishes = r.wishes;
+  if (r.found?.length) toast(`Found in the catalogue now, taken off the wish list: ${r.found.map(w => w.title).join(", ")}`, "ok");
+  let filter = "";
+  const body = $("#wlBody");
+  const draw = () => {
+    if (!wishes.length) {
+      body.innerHTML = `<div class="empty"><h2>Your wish list is empty</h2><p>On Update Collection → Missing films, press ♡ Wish list on a film you want to find.</p></div>`;
+      return;
+    }
+    const shown = wishes.filter(w => !filter || db_norm(`${w.title} ${w.original_title || ""} ${w.franchise || ""}`).includes(db_norm(filter)));
+    body.innerHTML = `<div class="toolbar rv-tools"><span class="faint">${wishes.length} film${wishes.length === 1 ? "" : "s"}</span>
+        <span class="spacer" style="flex:1"></span>
+        <input type="text" id="wlFilter" placeholder="Filter" style="width:200px" value="${esc(filter)}">
+        <button class="btn small" id="wlCopy" title="Copy every title with its year, one per line">Copy the list</button></div>
+      <div class="wish-grid">${shown.map(w => `<div class="wish-card">
+          <img loading="lazy" src="${esc(w.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
+          <div><div class="t">${esc(w.title)}</div>
+            <div class="faint">${esc(w.year || "")}${w.franchise ? ` · ${esc(w.franchise)}` : ""}</div>
+            ${w.original_title && db_norm(w.original_title) !== db_norm(w.title) ? `<div class="faint">${esc(w.original_title)}</div>` : ""}
+            <div class="miss-links">${w.tmdb_id ? `<a href="https://www.themoviedb.org/movie/${w.tmdb_id}" target="_blank" rel="noopener">TMDB</a>` : ""}${w.imdb_id ? ` <a href="https://www.imdb.com/title/${esc(w.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}</div>
+            <div class="acts"><button class="btn small" data-copy="${w.id}" title="Copy “title year” to search for it">Copy title</button>
+              <button class="btn small ghost" data-remove="${w.id}">Remove</button></div>
+            <div class="faint" style="font-size:11.5px;margin-top:4px">Added ${esc((w.added_at || "").slice(0, 10))}</div></div>
+        </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`}</div>`;
+    $("#wlFilter").oninput = e => { filter = e.target.value.trim(); const at = e.target.selectionStart; draw(); const f = $("#wlFilter"); f.focus(); f.setSelectionRange(at, at); };
+    $("#wlCopy").onclick = () => navigator.clipboard.writeText(shown.map(w => `${w.title}${w.year ? ` ${w.year}` : ""}`).join("\n"))
+      .then(() => toast(`Copied ${shown.length} title${shown.length === 1 ? "" : "s"}`, "ok"), () => toast("Could not copy", "err"));
+  };
+  body.addEventListener("click", async e => {
+    const c = e.target.closest("[data-copy]"), d = e.target.closest("[data-remove]");
+    if (c) {
+      const w = wishes.find(x => x.id === Number(c.dataset.copy));
+      navigator.clipboard.writeText(`${w.title}${w.year ? ` ${w.year}` : ""}`).then(() => toast("Copied", "ok"), () => toast("Could not copy", "err"));
+    } else if (d) {
+      d.disabled = true;
+      try { wishes = (await api(`/api/wishlist/${d.dataset.remove}`, { method: "DELETE" })).wishes; draw(); }
+      catch (err) { toast(err.message, "err"); d.disabled = false; }
+    }
+  });
+  draw();
+}
 
 // Update Collection → Missing films: a TMDB franchise's films and which you have (any drive, any version).
 const missingCache = {};
@@ -1185,12 +1273,14 @@ function missingHtml(r, { all = false } = {}) {
         <img loading="lazy" src="${esc(p.poster || "/noposter.jpeg")}" alt="" onerror="this.src='/noposter.jpeg'">
         <div><div class="t">${p.owned ? `<a href="#" data-open="${p.item_id}">${esc(p.title)}</a>` : esc(p.title)}</div>
           <div class="faint">${esc(p.year || "no date")}${p.owned ? " · you have it" : " · missing"}</div>
-          <div class="miss-links"><a href="https://www.themoviedb.org/movie/${p.tmdb_id}" target="_blank" rel="noopener">TMDB</a>${p.imdb_id ? ` <a href="https://www.imdb.com/title/${esc(p.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}</div></div>
+          <div class="miss-links"><a href="https://www.themoviedb.org/movie/${p.tmdb_id}" target="_blank" rel="noopener">TMDB</a>${p.imdb_id ? ` <a href="https://www.imdb.com/title/${esc(p.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}</div>
+          ${p.owned ? "" : wishButton(p, r.name)}</div>
       </div>`).join("")}</div>` : ""}`;
 }
 
 async function renderMissingFilms(body) {
   body.innerHTML = `<div class="loading">Listing your TMDB franchises…</div>`;
+  await loadWishes();
   let d;
   try { d = await api("/api/tools/collections/franchises"); }
   catch (e) { body.innerHTML = `<div class="empty"><h2>Could not list</h2><p>${esc(e.message)}</p></div>`; return; }
@@ -1272,10 +1362,12 @@ async function renderCollections(params) {
         franchises give those titles the franchise's name as collection ("Harry Potter"); titles that already have a collection keep it.
         Franchises are found as on the Organize page (TMDB franchise, your collections, similar names) and each resolution separately.
         Press Set next to a name to set that franchise now, or tick several and set them together; nothing is ticked at first.
+        Under each franchise, its copies elsewhere (other drives and resolutions, 3D, TrueHD, UHD) can be ticked to get the name too.
         Only the catalogue changes, and you can undo it afterwards.</div></div></div>
     <div id="ucBody"><div class="loading">Looking for franchises…</div></div>`}`;
   if (tab === "missing") return renderMissingFilms($("#mfBody"));
   let plan;
+  loadWishes();
   try { plan = await api("/api/tools/collections"); }
   catch (e) { $("#ucBody").innerHTML = `<div class="empty"><h2>Could not look</h2><p>${esc(e.message)}</p></div>`; return; }
   const list = plan.groups, body = $("#ucBody"), t = plan.tmdb || {};
@@ -1288,6 +1380,12 @@ async function renderCollections(params) {
   }
   const ticked = new Set();          // nothing ticked at first: the user picks, or presses Set on one card
   const doneSet = {};                // key -> {changed, undo} for cards set one at a time
+  const extra = {};                  // key -> Set of ids of copies elsewhere (other drives, 3D, TrueHD, UHD) ticked too
+  const extraOf = g => [...(extra[g.key] || [])];
+  const nameOf = g => g.name.trim();
+  const changing = g => g.fill + extraOf(g).length;
+  const payload = g => ({ name: nameOf(g), drive: g.drive, ids: g.members.filter(x => !x.collection).map(x => x.id), extra: extraOf(g) });
+  const version = e => [e.remark, e.quality].filter(Boolean).join(" ") || "version unknown";
   let filter = "";
   body.innerHTML = `${tmdbNote}
     <div class="toolbar rv-tools">
@@ -1304,7 +1402,7 @@ async function renderCollections(params) {
   const shown = () => list.filter(g => !filter || db_norm(`${g.name} ${g.members.map(m => m.title).join(" ")}`).includes(db_norm(filter)));
   const todo = () => list.filter(g => ticked.has(g.key) && g.name.trim() && !doneSet[g.key]);
   const count = () => {
-    const gs = todo(), n = gs.reduce((a, g) => a + g.fill, 0);
+    const gs = todo(), n = gs.reduce((a, g) => a + changing(g), 0);
     $("#ucCount").textContent = `${gs.length} of ${list.filter(g => !doneSet[g.key]).length} franchises ticked`;
     $("#ucGo").textContent = `Set the collection of ${n} title${n === 1 ? "" : "s"}…`;
     $("#ucGo").disabled = !n;
@@ -1334,12 +1432,30 @@ async function renderCollections(params) {
         <div class="uc-members">${g.members.map(m => `<span class="uc-m ${m.collection ? "keeps" : ""}" title="${m.collection ? `Keeps its collection “${esc(m.collection)}”` : "Gets the collection"}">
             <a href="#" data-open="${m.id}">${esc(m.title)}</a>${m.year ? ` <span class="faint">${esc(m.year)}</span>` : ""}
             ${m.collection ? ` <span class="faint">· keeps “${esc(m.collection)}”</span>` : ""}</span>`).join("")}</div>
+        ${g.elsewhere?.length ? `<details class="uc-else" ${extra[g.key]?.size ? "open" : ""}>
+          <summary>${g.elsewhere.length} more cop${g.elsewhere.length === 1 ? "y" : "ies"} of this franchise elsewhere
+            <span class="faint">(other drives, resolutions, 3D, TrueHD, UHD)${extra[g.key]?.size ? ` · ${extra[g.key].size} ticked` : ""}</span></summary>
+          <div class="uc-else-tools"><button class="btn small" data-else="all">Tick all</button><button class="btn small" data-else="none">Untick all</button>
+            <span class="faint">Ticked copies get the name too, replacing a collection they have (undo puts it back).</span></div>
+          ${g.elsewhere.map(e => { const same = e.collection && e.collection === nameOf(g); return `<label class="uc-e ${same ? "same" : ""}">
+            <input type="checkbox" data-extra="${e.id}" ${same ? "disabled checked" : extra[g.key]?.has(e.id) ? "checked" : ""}>
+            <a href="#" data-open="${e.id}">${esc(e.title)}</a>${e.year ? ` <span class="faint">${esc(e.year)}</span>` : ""}
+            <span class="chip">${esc(version(e))}</span><span class="drive-cell">${esc(e.drive || "")}</span>
+            <span class="faint">${same ? "already in this collection" : e.collection ? `has “${esc(e.collection)}”` : "no collection"}</span></label>`; }).join("")}
+        </details>` : ""}
       </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`;
     count();
   };
   const ucList = $("#ucList");
   ucList.addEventListener("change", e => {
     const card = e.target.closest(".uc-card");
+    if (card && e.target.matches("[data-extra]")) {
+      const s = extra[card.dataset.key] ||= new Set(), id = Number(e.target.dataset.extra);
+      if (e.target.checked) s.add(id); else s.delete(id);
+      const sum = card.querySelector(".uc-else summary .faint");
+      if (sum) sum.textContent = `(other drives, resolutions, 3D, TrueHD, UHD)${s.size ? ` · ${s.size} ticked` : ""}`;
+      return count();
+    }
     if (!card || !e.target.matches(".uc-tick")) return;
     if (e.target.checked) ticked.add(card.dataset.key); else ticked.delete(card.dataset.key);
     card.classList.toggle("on", e.target.checked);
@@ -1355,12 +1471,18 @@ async function renderCollections(params) {
     const a = e.target.closest("[data-open]");
     if (a) { e.preventDefault(); return openItem(Number(a.dataset.open)); }
     const card = e.target.closest(".uc-card"), g = card && list.find(x => x.key === card.dataset.key);
+    const el = e.target.closest("[data-else]");
+    if (el && g) {
+      const s = extra[g.key] ||= new Set();
+      for (const x of g.elsewhere) if (!(x.collection && x.collection === nameOf(g))) el.dataset.else === "all" ? s.add(x.id) : s.delete(x.id);
+      return draw();
+    }
     const set = e.target.closest("[data-set]");
     if (set && g) {             // this franchise only, right away (undo on the card)
       set.disabled = true; set.textContent = "Setting…";
       try {
         const res = await api("/api/tools/collections/apply", { method: "POST",
-          body: { groups: [{ name: g.name.trim(), drive: g.drive, ids: g.members.filter(x => !x.collection).map(x => x.id) }] } });
+          body: { groups: [payload(g)] } });
         doneSet[g.key] = res;
         ticked.delete(g.key);
         refreshAfterChange();
@@ -1396,12 +1518,12 @@ async function renderCollections(params) {
     draw();
   });
   $("#ucGo").onclick = () => {
-    const gs = todo(), n = gs.reduce((a, g) => a + g.fill, 0);
+    const gs = todo(), n = gs.reduce((a, g) => a + changing(g), 0);
     const m = modal(`<div class="modal-body">
         <h2>Set the collection of ${n} title${n === 1 ? "" : "s"}?</h2>
         <p class="faint">Only titles without a collection get one; only the catalogue changes. You can undo it afterwards.</p>
         <div class="ren-confirm"><table>${gs.map(g => `<tr><td><b>${esc(g.name.trim())}</b> <span class="faint">${esc(g.res)} · ${esc(g.drive)}</span></td>
-          <td>${g.members.filter(x => !x.collection).map(x => esc(x.title)).join(", ")}</td></tr>`).join("")}</table></div>
+          <td>${g.members.filter(x => !x.collection).map(x => esc(x.title)).join(", ")}${extraOf(g).length ? `<div class="faint">and elsewhere: ${g.elsewhere.filter(x => extra[g.key].has(x.id)).map(x => `${esc(x.title)} (${esc(version(x))}, ${esc(x.drive || "")})`).join(", ")}</div>` : ""}</td></tr>`).join("")}</table></div>
       </div>
       <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Update</button></div>`);
     m.on("cancel", m.close);
@@ -1409,7 +1531,7 @@ async function renderCollections(params) {
       b.disabled = true; b.textContent = "Updating…";
       try {
         const res = await api("/api/tools/collections/apply", { method: "POST",
-          body: { groups: gs.map(g => ({ name: g.name.trim(), drive: g.drive, ids: g.members.filter(x => !x.collection).map(x => x.id) })) } });
+          body: { groups: gs.map(payload) } });
         m.close();
         const done = modal(`<div class="modal-body"><h2>Set the collection of ${res.changed} title${res.changed === 1 ? "" : "s"}</h2>
             <p class="faint">The library's collection filter and the Organize page use it from now on.</p></div>
@@ -1714,6 +1836,7 @@ async function renderTools(parts, params) {
   if (parts[1] === "imdbtitles") return renderImdbTitles(params);
   if (parts[1] === "collections") return renderCollections(params);
   if (parts[1] === "sync") return renderSync();
+  if (parts[1] === "wishlist") return renderWishlist();
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
@@ -2915,6 +3038,7 @@ function renderScanConfirm(scan, drives, facets) {
       lastScan = null;
       if (r.tag?.error) toast(r.tag.error, "err");
       toast(isRescan ? `${r.drive} updated: ${r.added} added, ${r.updated} updated, ${r.removed} removed` : `Recorded ${r.added} titles on ${r.drive}`, "ok");
+      if (r.wish_found?.length) toast(`Found from your wish list: ${r.wish_found.map(w => `${w.title}${w.year ? ` (${w.year})` : ""}`).join(", ")}. Taken off the wish list.`, "ok");
       refreshAfterChange();
       go(`drive/${encodeURIComponent(r.drive)}`);
     } catch (e) { toast(e.message, "err"); btn.disabled = false; }

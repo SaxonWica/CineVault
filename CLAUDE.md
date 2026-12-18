@@ -54,6 +54,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `stream.py` | Phone page: codecs from file headers, what plays where (phone, Chromecast, VLC), SRT -> WebVTT, home addresses |
 | `static/m/` | Phone page (`/m/`): its own HTML/JS/CSS, manifest, service worker, icons; installable over HTTPS |
 | `jav.py` | CineVaultX: JAV release codes in folder/file names (`parse`, `tag_entries`) and the jav.guru look-up (`details`, `save`, `fetcher`) |
+| `wishlist.py` | Extra tools → Wish List: films to look for (table `wishlist`), removed once the catalogue has them (`prune`) |
 | `sync.py` | Extra tools → Sync from server: copy another CineVault's database and posters onto this one |
 | `episodes.py` | A season's episode files (`items.files`, recorded by scans) and IMDb's episodes with ratings (OMDb season look-up) |
 | `mover.py` | Organize → Move files: copy a title to another drive, check by hash, record the new path, delete the original |
@@ -299,7 +300,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Extra tools → Update Collection (`#/tools/collections`, `/api/tools/collections`, `/apply`, `/undo`;
   `organize.collection_plan` / `collection_apply` / `collection_undo`): film franchises grouped as Organize does (one
   resolution at a time) with all its titles (2+) together on one drive where some have no collection (spread franchises wait for Organize); one entry per franchise
-  and drive, its name editable, nothing ticked at first; a Set button beside the name sets that one at once (Undo on the card). Sets the name on titles without a
+  and drive, its name editable, nothing ticked at first; a Set button beside the name sets that one at once (Undo on the card). Each card lists the franchise's copies elsewhere
+  (`_elsewhere`: other drives and resolutions plus the 3D/TrueHD/UHD versions Organize leaves out, by IMDb id, TMDB
+  franchise, or title and year); ticked ones (`extra`) get the name even over a collection they have (undo restores it). Sets the name on titles without a
   collection (typed ones are kept). A collection already used by the franchise's titles on that drive is suggested
   instead of TMDB's name (`own`; `fill_collection` does the same for moves: "Asterix Collection", not "Asterix and
   Obelix (Animation)"). Catalogue only; undo tokens in memory.
@@ -309,6 +312,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   do not have on any drive in any version: owned by title (IMDb's, original or catalogued) and year ±1, else by IMDb id
   (`/movie/<id>/external_ids`, cached in memory), else an unmatched copy with that norm title and year. Parts not
   released yet (future or no release date) are left out unless owned. Set-collection cards of TMDB franchises (`cid`) have "Check missing". Read-only.
+- Extra tools → Wish List (`#/tools/wishlist`, `GET`/`POST /api/wishlist`, `DELETE /api/wishlist/<id>`; `wishlist.py`,
+  table `wishlist`, one row per TMDB film): Missing films' "♡ Wish list" button adds a missing film (TMDB/IMDb id, title,
+  original title, year, poster, franchise). `wishlist.prune` removes wishes the catalogue now has (IMDb id; or TMDB or
+  original title with year ±1; or a catalogued title ending in the wished one, same year): after `/api/scan/import`
+  (answers `wish_found`, the scan page toasts it), after a movie info fetch, and on every `GET /api/wishlist`. The page has
+  Copy title / Copy the list (title + year) and Remove.
 - Extra tools → Sync from server (`#/tools/sync`, `local_only` on both sides; `sync.py`): makes this computer's
   catalogue a copy of a server's (default `http://saxonnuc:5000`, remembered in localStorage `cv.syncSource`). The
   source answers `/api/sync/manifest` (posters with sizes, database size, a per-process `instance` id so a server

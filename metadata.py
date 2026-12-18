@@ -1086,6 +1086,12 @@ class BulkFetcher:
             if not self.stop_flag.is_set():
                 self._fetch_episodes(key, drive, only_ids)
             self._set(message="Stopped." if self.stop_flag.is_set() else "Finished.")
+            try:                     # newly matched films may fulfil wishes
+                import wishlist
+                with db.connect() as conn:
+                    wishlist.prune(conn)
+            except Exception:
+                pass
         except QuotaExceeded as e:
             self._set(message=f"Stopped: OMDb's request limit was reached ({e}). Start again later; progress is saved.")
         except OmdbError as e:

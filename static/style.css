@@ -697,6 +697,19 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
 .uc-card.done { opacity: .8; }
 .mv-h { margin: 18px 0 8px; font-size: 15px; }
 .mv-bar { display: block; width: 100%; max-width: 420px; margin: 8px 0 4px; }
+.uc-else { margin-top: 8px; font-size: 13px; }
+.uc-else summary { cursor: pointer; color: var(--muted); }
+.uc-else-tools { display: flex; gap: 8px; align-items: center; margin: 8px 0 6px; flex-wrap: wrap; }
+.uc-e { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+.uc-e a { color: var(--text); }
+.uc-e.same { opacity: .6; }
+.wish-btn { margin-top: 5px; }
+.wish-btn.on { color: var(--accent); border-color: rgba(var(--accent-rgb), .5); }
+.wish-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; margin: 12px 0 40px; }
+.wish-card { display: flex; gap: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.wish-card img { width: 70px; height: 105px; object-fit: cover; border-radius: 6px; flex: none; }
+.wish-card .t { font-weight: 600; }
+.wish-card .acts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .uc-ok { color: var(--ok); font-weight: 700; }
 /* Update Collection → Missing films */
 .miss-list { display: grid; gap: 10px; margin: 10px 0 40px; }

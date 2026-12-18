@@ -200,7 +200,7 @@ def _groups(items):
                 reasons |= signals.get(it["id"], set())
             key = f"{key}|{res}"
             out[key] = {"key": key, "name": name, "res": RES_LABEL.get(res, res), "signals": sorted(reasons),
-                        "items": members, "kind": "series" if members[0]["cls"] == "series" else "films"}
+                        "items": members, "whole": whole, "kind": "series" if members[0]["cls"] == "series" else "films"}
     return out
 
 
@@ -485,49 +485,100 @@ def collection_plan(conn):
             have = [c["collection"].strip() for c in members if (c["collection"] or "").strip()]
             own = max(set(have), key=have.count) if have else None     # a name already in use there wins
             cid = int(g["key"].split("|")[0][5:]) if g["key"].startswith("tmdb:") else None
-            out.append({"key": f"{g['key']}@{drive}", "name": own or g["name"], "own": bool(own), "cid": cid, "res": g["res"], "drive": drive,
+            name = own or g["name"]
+            here = {c["id"] for c in members}
+            out.append({"key": f"{g['key']}@{drive}", "name": name, "own": bool(own), "cid": cid, "res": g["res"], "drive": drive,
                         "titles": len(by_unit), "of": len(units), "signals": g["signals"], "likely": sure,
                         "fill": len(todo),
-                        "members": [dict(_brief(c), collection=(c["collection"] or "").strip() or None) for c in members]})
+                        "members": [dict(_brief(c), collection=(c["collection"] or "").strip() or None) for c in members],
+                        "elsewhere": _elsewhere(conn, g, cid, here)})
     out.sort(key=lambda e: (e["name"].lower(), e["res"], e["drive"]))
     return {"groups": out, "tmdb": tmdb_status(conn)}
 
 
+def _elsewhere(conn, g, cid, here):
+    """The franchise's other copies, wherever they are: other drives, other resolutions, and the 3D, TrueHD and UHD
+    versions Organize leaves out (same IMDb id, same title and year, or the same TMDB franchise). For Update Collection,
+    which can give them the collection too when the user ticks them."""
+    whole = g.get("whole") or g["items"]
+    ids = {it["id"] for it in whole} - here
+    imdb = {it["imdb_id"] for it in whole if it["imdb_id"]}
+    named = {(db.norm(it["title"]), str(it["year"] or "")[:4]) for it in whole}
+    q = ("SELECT i.id, i.title, i.year, i.drive, i.quality, i.remark, i.collection, i.imdb_id FROM items i "
+         "LEFT JOIN titles t ON t.imdb_id = i.imdb_id WHERE i.kind NOT IN ('series', 'anime') AND (")
+    args, ors = [], []
+    if ids:
+        ors.append(f"i.id IN ({','.join('?' * len(ids))})")
+        args += list(ids)
+    if imdb:
+        ors.append(f"i.imdb_id IN ({','.join('?' * len(imdb))})")
+        args += list(imdb)
+    if cid:
+        ors.append("t.tmdb_collection_id = ?")
+        args.append(cid)
+    rows = [dict(r) for r in conn.execute(q + " OR ".join(ors) + ")", args)] if ors else []
+    if named:                    # copies not matched to IMDb yet, by title and year
+        for r in conn.execute("SELECT id, title, year, drive, quality, remark, collection, imdb_id FROM items "
+                              "WHERE COALESCE(imdb_id, '') = '' AND kind NOT IN ('series', 'anime')"):
+            if (db.norm(r["title"]), str(r["year"] or "")[:4]) in named:
+                rows.append(dict(r))
+    out, seen = [], set(here)
+    for r in sorted(rows, key=lambda r: (str(r["year"] or ""), r["title"] or "", r["drive"] or "")):
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        out.append({"id": r["id"], "title": r["title"], "year": r["year"], "drive": r["drive"], "quality": r["quality"],
+                    "remark": r["remark"], "collection": (r["collection"] or "").strip() or None})
+    return out
+
+
 def collection_apply(conn, groups):
-    """[{name, drive, ids}]: give these titles (on that drive, with no collection) the name. Returns (count, undo token)."""
+    """[{name, drive, ids, extra}]: ids (the franchise's titles on that drive) get the name where they have no collection;
+    extra (copies elsewhere the user ticked) get it whatever they had. Returns (count, undo token)."""
     import uuid
-    done = []
+    done = []                    # (id, collection before)
     for grp in groups:
         name = (grp.get("name") or "").strip()[:120]
         ids = [int(i) for i in grp.get("ids") or [] if str(i).isdigit()]
-        if not name or not ids:
+        extra = [int(i) for i in grp.get("extra") or [] if str(i).isdigit()]
+        if not name:
             continue
-        marks = ",".join("?" * len(ids))
-        before = [r["id"] for r in conn.execute(
-            f"SELECT id FROM items WHERE id IN ({marks}) AND drive = ? AND COALESCE(TRIM(collection), '') = ''",
-            [*ids, grp.get("drive")])]
-        if before and fill_collection(conn, name, before, grp.get("drive")):
-            done += before
+        batch = []
+        if ids:
+            marks = ",".join("?" * len(ids))
+            rows = conn.execute(f"SELECT id, collection FROM items WHERE id IN ({marks}) AND drive = ? "
+                                "AND COALESCE(TRIM(collection), '') = ''", [*ids, grp.get("drive")]).fetchall()
+            batch += [(r["id"], r["collection"]) for r in rows]
+        if extra:
+            marks = ",".join("?" * len(extra))
+            rows = conn.execute(f"SELECT id, collection FROM items WHERE id IN ({marks}) "
+                                "AND COALESCE(TRIM(collection), '') != ?", [*extra, name]).fetchall()
+            batch += [(r["id"], r["collection"]) for r in rows if r["id"] not in {d[0] for d in batch + done}]
+        for i, _ in batch:
+            conn.execute("UPDATE items SET collection = ?, updated_at = datetime('now') WHERE id = ? "
+                         "AND COALESCE(TRIM(collection), '') != ?", (name, i, name))
+        done += batch
     conn.commit()
     token = None
     if done:
         token = uuid.uuid4().hex
         with _coll_lock:
-            _coll_undo[token] = {"ids": done, "at": time.time()}
+            _coll_undo[token] = {"before": done, "at": time.time()}
             for t in sorted(_coll_undo, key=lambda t: _coll_undo[t]["at"])[:-20]:
                 _coll_undo.pop(t, None)
     return len(done), token
 
 
 def collection_undo(conn, token):
+    """Put back the collections a collection_apply changed (empty ones, or the names extra copies had)."""
     with _coll_lock:
         batch = _coll_undo.pop(token or "", None)
     if not batch:
         raise ValueError("This change can no longer be undone (the server restarted, or it was undone already).")
-    marks = ",".join("?" * len(batch["ids"]))
-    conn.execute(f"UPDATE items SET collection = NULL, updated_at = datetime('now') WHERE id IN ({marks})", batch["ids"])
+    for i, before in batch["before"]:
+        conn.execute("UPDATE items SET collection = ?, updated_at = datetime('now') WHERE id = ?", (before, i))
     conn.commit()
-    return len(batch["ids"])
+    return len(batch["before"])
 
 
 # ---------------------------------------------------------------- Update Collection → Missing films
@@ -607,7 +658,7 @@ def missing_in_franchise(conn, cid):
                 "AND CAST(substr(year, 1, 4) AS INTEGER) BETWEEN ? AND ? LIMIT 1",
                 (*names, int(year) - 1, int(year) + 1)).fetchone()
             o = dict(r) if r else None
-        parts.append({"tmdb_id": p["id"], "title": p.get("title"), "year": year, "date": date or None,
+        parts.append({"tmdb_id": p["id"], "title": p.get("title"), "original_title": p.get("original_title"), "year": year, "date": date or None,
                       "released": bool(date) and date <= today, "owned": bool(o), "item_id": o["id"] if o else None,
                       "imdb_id": imdb_id, "poster": metadata.TMDB_IMG.format(p["poster_path"]) if p.get("poster_path") else None})
     parts.sort(key=lambda x: (x["date"] or "9999", x["title"] or ""))
