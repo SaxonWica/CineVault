@@ -348,10 +348,11 @@ def mounted_drives():
 @app.get("/api/drives/<path:label>/last_scan")
 def drive_last_scan(label):
     """The folder the last scan of this drive read, on the letter or share the drive has now: {path, recorded,
-    mounted, root}. path is the recorded one when the drive is not connected (or was never scanned: null); root is
-    the drive's root now (Scan drive reads all of it), or null when it is not connected."""
+    mounted, root, scan_folder, scan_path}. path is the recorded one when the drive is not connected (or was never
+    scanned: null); root is the drive's root now, or null when it is not connected; scan_path is what Scan drive reads:
+    the drive's scan_folder below the root, else the whole drive."""
     with db.connect() as conn:
-        d = conn.execute("SELECT label, disk_id, last_root, last_scan_path FROM drives WHERE label = ?",
+        d = conn.execute("SELECT label, disk_id, last_root, last_scan_path, scan_folder FROM drives WHERE label = ?",
                          (label,)).fetchone()
         if not d:
             abort(404, f"Unknown drive {label}")
@@ -360,12 +361,41 @@ def drive_last_scan(label):
             "ORDER BY scanned_at DESC LIMIT 1", (label,)).fetchone() or {"scan_path": None})["scan_path"]
     recorded = d["last_scan_path"]
     root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], sample)
+    folder = (d["scan_folder"] or "").strip("\\/")
+    out = {"root": root, "mounted": bool(root), "scan_folder": folder or None,
+           "scan_path": (os.path.join(root, folder) if folder else root) if root else None}
     if not recorded:
-        return jsonify({"path": None, "recorded": None, "mounted": bool(root), "root": root})
+        return jsonify({**out, "path": None, "recorded": None})
     if not root:
-        return jsonify({"path": recorded, "recorded": recorded, "mounted": False, "root": None})
-    return jsonify({"path": os.path.join(root, drivetag.rel_to_root(recorded)), "recorded": recorded, "mounted": True,
-                    "root": root})
+        return jsonify({**out, "path": recorded, "recorded": recorded})
+    return jsonify({**out, "path": os.path.join(root, drivetag.rel_to_root(recorded)), "recorded": recorded})
+
+
+@app.post("/api/drives/<path:label>/scan_folder")
+def drive_scan_folder(label):
+    """{folder}: Scan drive reads only this folder of the drive from now on (a path on the drive as it is mounted
+    now, or below its root); empty: the whole drive again."""
+    data = request.get_json(force=True) or {}
+    folder = str(data.get("folder") or "").strip()
+    with db.connect() as conn:
+        d = conn.execute("SELECT disk_id, last_root, last_scan_path FROM drives WHERE label = ?", (label,)).fetchone()
+        if not d:
+            abort(404, f"Unknown drive {label}")
+        rel = ""
+        if folder:
+            root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], d["last_scan_path"])
+            if root and os.path.normcase(folder).startswith(os.path.normcase(root.rstrip("\\/"))):
+                rel = folder[len(root.rstrip("\\/")):]
+            elif os.path.isabs(folder) or folder.startswith("\\\\"):
+                abort(400, f"{folder} is not on {label}" + (f" (it is at {root})" if root else " (it is not connected)") + ".")
+            else:
+                rel = folder
+            rel = rel.strip("\\/")
+            if root and rel and not os.path.isdir(os.path.join(root, rel)):
+                abort(400, f"There is no folder {rel} on {label}.")
+        conn.execute("UPDATE drives SET scan_folder = ? WHERE label = ?", (rel or None, label))
+        conn.commit()
+    return jsonify({"scan_folder": rel or None})
 
 
 @app.get("/api/drives/<path:label>/health")

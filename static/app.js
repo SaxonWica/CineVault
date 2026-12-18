@@ -2790,23 +2790,36 @@ async function renderScan(params) {
         <div class="faint">Connect it (or share it on the server) and pick it again.</div>`;
       return;
     }
-    panel.innerHTML = `<div class="sd-root">Reads all of <b>${esc(label)}</b> from <code>${esc(last.root)}</code>${
-        last.recorded && drivetagRel(last.recorded) ? ` <span class="faint">(the last scan read only <code>${esc(last.path)}</code>)</span>` : ""}</div>
-      <div class="faint" style="margin:6px 0 12px">Every title's subtitles and episode files are read again, so a full drive takes a while. Stop at any time: nothing changes until you confirm.</div>
+    const only = last.scan_folder;
+    panel.innerHTML = `<div class="sd-root">${only
+        ? `Reads only <code>${esc(last.scan_path)}</code> on <b>${esc(label)}</b> <span class="faint">(the folder you chose for this drive; titles elsewhere on it are left as they are)</span>`
+        : `Reads all of <b>${esc(label)}</b> from <code>${esc(last.root)}</code>`}</div>
+      <div class="inline" style="margin-top:6px;gap:8px">
+        <button class="btn small" id="sdFolder" title="Read only one folder of this drive from now on, for a drive where only that folder holds your films">${only ? "Change folder…" : "Read only one folder…"}</button>
+        ${only ? `<button class="btn small ghost" id="sdWhole">Read the whole drive again</button>` : ""}</div>
+      <div class="faint" style="margin:8px 0 12px">Every title's subtitles and episode files are read again, so a full drive takes a while. Stop at any time: nothing changes until you confirm.</div>
       <button class="btn primary" id="sdGo">Scan ${esc(label)}</button>
       <div id="sdProg" class="srv-progress scan-prog" hidden></div>`;
+    const setFolder = async folder => {
+      try {
+        await api(`/api/drives/${encodeURIComponent(label)}/scan_folder`, { method: "POST", body: { folder } });
+        toast(folder ? `${label}: from now on only ${folder} is read` : `${label}: the whole drive is read again`, "ok");
+        showPick();
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $("#sdFolder").onclick = () => browseFolders(last.scan_path || last.root, path => setFolder(path), () => label);
+    if ($("#sdWhole")) $("#sdWhole").onclick = () => setFolder("");
     $("#sdGo").onclick = async () => {
       const btn = $("#sdGo");
       const idle = () => { if (btn.isConnected) { btn.disabled = false; btn.textContent = `Scan ${label}`; } };
       btn.disabled = true; btn.textContent = "Scanning…";
       try {
-        const r = await scanWithProgress({ path: last.root, rescan_drive: label, all_subs: true }, $("#sdProg"));
+        const r = await scanWithProgress({ path: last.scan_path || last.root, rescan_drive: label, all_subs: true }, $("#sdProg"));
         if (!r) return idle();     // stopped
         finished(r, label, btn, idle);
       } catch (e) { toast(e.message, "err"); idle(); }
     };
   };
-  const drivetagRel = path => path.replace(/^[a-z]:[\\/]*/i, "").replace(/^\\\\[^\\]+\\[^\\]+\\?/, "").replace(/[\\/]+$/, "");
   $$("[data-sd]", view).forEach(b => b.onclick = () => { pick = b.dataset.sd; showPick(); });
   showPick();
 

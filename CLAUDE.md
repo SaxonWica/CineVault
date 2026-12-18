@@ -141,7 +141,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Scan drive (sidebar, `#/scan`, `renderScan`; `?rescan=<label>` picks a drive, the drive page's "Rescan drive"):
   the user picks one of the hdd drives (connected ones green, `state.mounted`) and it is read whole from its root now
   (`/api/drives/<label>/last_scan` -> `root`) as a full refresh: `rescan_drive` plus `all_subs`, so every title's
-  subtitles and episode files are read again. "A new drive" (collapsed) still scans a chosen folder for a drive
+  subtitles and episode files are read again. "Read only one folder…" sets `drives.scan_folder` (below the root,
+  `POST /api/drives/<label>/scan_folder`; JK4TB: "Anime"): then only that folder is read (`scan_path`), and titles
+  recorded elsewhere on the drive are not offered for removal. "A new drive" (collapsed) still scans a chosen folder for a drive
   not in the list. There is no partial (folder) rescan any more.
 - A scan also reads quality and edition from the folder it starts in and the folders above it (`scanner.folder_tags`:
   `\\saxonnuc\jk8tba\1080p TrueHD` -> 1080p, TrueHD) for entries whose own names do not say; a 3D or TrueHD
