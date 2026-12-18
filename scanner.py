@@ -259,6 +259,8 @@ def has_season_subdirs(path):
     seasonal = [n for n in subs if season_of_dir(n) is not None]
     if not seasonal or len(seasonal) * 2 < len(subs):
         return False
+    if not any(season_of_dir(n) for n in seasonal):
+        return False     # only "Extras" / "Specials": a film's bonus material ("Hot Fuzz [2007]\\Extras"), not seasons
     return len({_season_title_part(n) for n in seasonal} - {""}) <= 1
 
 

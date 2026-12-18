@@ -446,6 +446,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `/en/<code>`; og:title must start with the code, else it is javmenu's "You May Like" page; title often Chinese,
   "Published on" date, og:image cover, small for FC2). Not used, on purpose: supjav.com and missav (Cloudflare
   browser check on every request), javdb.com, fc2ppvdb.com and FC2's own store (robots.txt disallows Claude).
+- A film folder whose only sub-folders are `Extras` / `Specials` ("Hot Fuzz [2007]\\Extras") is one film, its size
+  the whole folder: `has_season_subdirs` needs a numbered season; Extras / Specials only join a series that has one.
 - A scan marks entries anime when the scan starts in an anime folder or the entry sits in one below it.
 - CSS colours derived from the accent use `rgba(var(--accent-rgb), a)` so the CineVaultX theme changes them too.
 
