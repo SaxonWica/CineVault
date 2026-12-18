@@ -2,19 +2,15 @@
 
 Safety first: the copy kept must still be on disk (or, only when asked with offline=True, on a drive that is not
 connected now, which cannot be checked; a connected drive missing it still stops the delete), the target must be a title's own folder or file (not a disk
-root, not holding other catalogued titles), and files go to the Recycle Bin when Windows keeps one for that disk.
-A share of this computer (\\\\saxonnuc\\JK4TBB) is followed to its local folder, so the Recycle Bin of the disk
-is used; another computer's share cannot be recycled and is deleted for good, which the page says beforehand.
+root, not holding other catalogued titles). Files are deleted for good, never to the Recycle Bin (the user's choice:
+a recycled copy keeps taking the disk's space). A share of this computer (\\\\saxonnuc\\JK4TBB) is followed to its
+local folder, so the delete runs on the disk itself.
 """
-import ctypes
 import os
 import shutil
-import sys
 
 import drivetag
 import health
-
-DRIVE_FIXED = 3
 
 
 def _local(path):
@@ -26,16 +22,6 @@ def _local(path):
             if local and not problem:
                 return os.path.join(local, *parts[2:])
     return path
-
-
-def recyclable(path):
-    """Does Windows keep a Recycle Bin for the disk this (local) path is on?"""
-    if sys.platform != "win32" or path.startswith("\\\\"):
-        return False
-    try:
-        return ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(path)[0] + "\\") == DRIVE_FIXED
-    except Exception:
-        return False
 
 
 def folder_size(path):
@@ -103,38 +89,26 @@ def plan(conn, item_id, keep_id, offline=False):
     local = _local(path)
     size, files = folder_size(local)
     return {"id": it["id"], "title": it["title"], "drive": it["drive"], "path": path, "local_path": local,
-            "is_dir": os.path.isdir(local), "size": size, "files": files, "recycle": recyclable(local),
+            "is_dir": os.path.isdir(local), "size": size, "files": files, "recycle": False,
             "keep": {"id": keep["id"], "drive": keep["drive"], "path": kept["path"], "offline": keep_offline}}
 
 
-def _recycle(path):
-    """Move to the Recycle Bin with SHFileOperation (no dialogs). True when it worked."""
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [("hwnd", ctypes.c_void_p), ("wFunc", ctypes.c_uint), ("pFrom", ctypes.c_wchar_p),
-                    ("pTo", ctypes.c_wchar_p), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", ctypes.c_int),
-                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", ctypes.c_wchar_p)]
-    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 3, 4, 0x10, 0x40, 0x400
-    op = SHFILEOPSTRUCTW(None, FO_DELETE, os.path.abspath(path) + "\0", None,
-                         FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI, 0, None, None)
-    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.fAnyOperationsAborted
-
-
 def delete(conn, item_id, keep_id, offline=False):
-    """Delete the copy's files (checked again first) and its catalogue entry. Returns the plan plus 'recycled'."""
+    """Delete the copy's files for good (checked again first) and its catalogue entry. Returns the plan."""
     p = plan(conn, item_id, keep_id, offline)
     if p.get("error"):
         return p
     local = p["local_path"]
-    if p["recycle"]:
-        if not _recycle(local):            # promised the Recycle Bin: never fall back to deleting for good
-            return {**p, "error": "Windows could not move it to the Recycle Bin, so nothing was deleted."}
-        p["recycled"] = True
+    def writable(func, path, _exc):
+        os.chmod(path, 0o666)                       # read-only files would stop the delete
+        func(path)
+    if os.path.isdir(local):
+        shutil.rmtree(local, onexc=writable)
     else:
-        if os.path.isdir(local):
-            shutil.rmtree(local)
-        else:
-            os.remove(local)
-        p["recycled"] = False
+        if not os.access(local, os.W_OK):
+            os.chmod(local, 0o666)
+        os.remove(local)
+    p["recycled"] = False
     if os.path.exists(local):
         return {**p, "error": "Windows did not delete everything; some files are still there."}
     conn.execute("DELETE FROM items WHERE id = ?", (item_id,))

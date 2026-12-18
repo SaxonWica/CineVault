@@ -58,7 +58,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `sync.py` | Extra tools → Sync from server: copy another CineVault's database and posters onto this one |
 | `episodes.py` | A season's episode files (`items.files`, recorded by scans) and IMDb's episodes with ratings (OMDb season look-up) |
 | `mover.py` | Organize → Move files: copy a title to another drive, check by hash, record the new path, delete the original |
-| `filedelete.py` | Duplicates → Delete files: safety checks, Recycle Bin (SHFileOperation) or permanent delete |
+| `filedelete.py` | Duplicates → Delete files: safety checks, then a permanent delete (no Recycle Bin) |
 | `subsearch.py` | Find subtitles: OpenSubtitles.com REST API search (IMDb id + file hash) and download next to the video |
 | `subtitles.py` | Extra tools → Subtitle check: English subtitles inside MKV/MP4 (own header readers) or as files next to the video |
 | `static/app.js` | Single-page app, hash routing (`#/library`, `#/drive/<label>`, `#/scan`, ...) |
@@ -92,9 +92,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - Deleting an item only removes the catalogue entry, never files on disk. The one exception is Duplicates (cards view)
   → "Delete files…" (`/api/items/<id>/delete_files?keep=` / POST, `local_only`, `filedelete.py`): shown when that copy
   and another are on connected drives; the server re-checks that the kept copy is on disk, the target is not a disk
-  root and holds no other catalogued title, then moves it to the Recycle Bin (a share of this computer is followed
-  to its local disk; only fixed disks; never falls back to deleting for good) or, where there is none, deletes it
-  for good after saying so. The confirm window pulses red (`body.sensitive`, `.danger-modal`). It is also offered when
+  root and holds no other catalogued title, then deletes it for good (never to the Recycle Bin, as the user chose: a
+  recycled copy keeps taking the disk's space; a share of this computer is followed to its local disk). The confirm window pulses red (`body.sensitive`, `.danger-modal`). It is also offered when
   the kept copy is on another drive that is not connected (`offline=1` / `{offline: true}`): taken on the catalogue's word, the confirm needs an extra tick. A connected
   drive missing the kept folder still stops it (an unmarked drive counts as offline only when its recorded root is gone).
 - Kind `anime` covers anime shows, OVAs, specials and films alike and behaves as a series everywhere (grouping,
@@ -138,8 +137,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `offerImdbNames`) or file name (IMDb folder names: "X [2009] Disc 2.nrg") keeps the disc number. `init_db` put it
   back once (setting `disc_titles_v1`) on disc images that had lost it, a lone numberless sibling of Disc 2 as Disc 1.
 - The subtitle check calls a `tick` before every file: Stop (`job["cancel"]`) works inside a title with many files,
-  and a 5 ms pause per file keeps the server answering during big scans. The rescan page asks before scanning a
-  folder other than the drive's last scanned one.
+  and a 5 ms pause per file keeps the server answering during big scans.
+- Scan drive (sidebar, `#/scan`, `renderScan`; `?rescan=<label>` picks a drive, the drive page's "Rescan drive"):
+  the user picks one of the hdd drives (connected ones green, `state.mounted`) and it is read whole from its root now
+  (`/api/drives/<label>/last_scan` -> `root`) as a full refresh: `rescan_drive` plus `all_subs`, so every title's
+  subtitles and episode files are read again. "A new drive" (collapsed) still scans a chosen folder for a drive
+  not in the list. There is no partial (folder) rescan any more.
 - A scan also reads quality and edition from the folder it starts in and the folders above it (`scanner.folder_tags`:
   `\\saxonnuc\jk8tba\1080p TrueHD` -> 1080p, TrueHD) for entries whose own names do not say; a 3D or TrueHD
   folder also wins over WebRip.
@@ -177,8 +180,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
   sorts ready groups first, and can show only those ("Only what can be done now", localStorage `cv.orgnow`).
   Move files… (per group, or "Move all that can be done now…"; `/api/organize/move`, `local_only`, `mover.py`): the
-  server copies each title (folder, or a loose video with its "<name>.*" sidecars) to the same relative place on the
-  target drive and spot-checks it (`spot_pieces`: size, plus BLAKE2b of 8 MB pieces, all of a file up to ~0.8 GB,
+  server copies each title (folder, or a loose video with its "<name>.*" sidecars) into the folder where most of its
+  Organize group already is on the target drive (`mover.target_folder`; the page sends `members` with every group move;
+  planned again when each title starts, so the second of a franchise follows the first), else to the same relative place, and spot-checks it (`spot_pieces`: size, plus BLAKE2b of 8 MB pieces, all of a file up to ~0.8 GB,
   else first/last two and 100 spread evenly, hashed from the original while copying and read back from the copy;
   the user chose this over a full read-back for speed), then records the
   item on the new drive with its exact new `scan_path` (clears the action plan) and deletes the original for good
@@ -234,8 +238,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - A rescan pairs entries with the drive's titles first (`match_drive`) and runs the subtitle check only for new and
   changed ones: a folder with status `same` whose subtitles were checked before (a subtitle value, or `scanned_at` on
   or after `SUBS_CHECKED_SINCE`) keeps its recorded subtitle (`sub_status: skipped`). Folder sizes count subtitle
-  files, so an added .srt makes the folder `changed`; loose video files are always checked. `all_subs` (the rescan
-  page's "Check subtitles of unchanged titles too") checks everything.
+  files, so an added .srt makes the folder `changed`; loose video files are always checked. `all_subs` (always sent by Scan
+  drive) checks everything.
 - Scans run in the background: the page posts `/api/scan` with `background: true` and polls
   `/api/scan/job/<id>` (`DELETE` stops it) for phase (`read` folders, `subs` subtitle check, `compare`), done/total,
   current name and percent (`SCAN_PHASES`); `run_scan` does the work, `scanner.scan(path, progress)` reports per
@@ -246,8 +250,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   series (same IMDb id) answer to each other's titles, and series titles drop "Seasons 01-09"), returning `match`/`status` per entry and
   the drive's unmatched items as `missing`. Rescanning a folder inside the disk (`scanned`, compared without the
   drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
-  come back as `unknown_place` (kept unless ticked). Each import with a `path` stores it in `drives.last_scan_path`; the rescan page
-  offers it on the drive's current letter (`/api/drives/<label>/last_scan`, via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
+  come back as `unknown_place` (kept unless ticked). Each import with a `path` stores it in `drives.last_scan_path`; `/api/drives/<label>/last_scan`
+  gives it on the drive's current letter, and the drive's `root` now (via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
   fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
   An entry paired by path whose newly parsed title differs from the catalogued and IMDb title gets change
   `title` (not for `match_source='manual'`): the import (`retitle`) takes the new title and an automatic match is

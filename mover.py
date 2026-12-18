@@ -11,7 +11,8 @@ Safety: both drives must be connected; the title's folder must not be a disk roo
 title that is not moving along with it (the seasons of one series folder move together); nothing may be at the
 target yet, except an unfinished move of the same title, which carries on (files being written are "*.cvpart", a
 folder being filled has ".cvmove.json"); the target disk keeps 1% free. A share of this computer is followed to its
-local folder, so the copy runs disk to disk. Stop (or a restart) leaves the unfinished copy to be resumed, and the
+local folder, so the copy runs disk to disk. A title goes into the folder where its Organize group's titles
+already are on the target drive (target_folder), else to the same place as on its old drive. Stop (or a restart) leaves the unfinished copy to be resumed, and the
 original untouched.
 """
 import contextvars
@@ -96,9 +97,33 @@ def _files_of(src):
     return out, total
 
 
-def plan(conn, item_id, to, moving=()):
+def target_folder(conn, item_id, to, members):
+    """Where on drive `to` the item's group already lives: the folder (path below the disk root, "" for the root)
+    holding most of the group's titles there, e.g. "1080p\\[PACK] Ghostbusters" for Ghostbusters II when Ghostbusters
+    is in it. None when none of them is on that drive yet."""
+    ids = [int(m) for m in members or () if int(m) != item_id]
+    if not ids:
+        return None
+    rows = conn.execute(f"SELECT scan_path FROM items WHERE drive = ? AND scan_path IS NOT NULL AND scan_path != '' "
+                        f"AND id IN ({','.join('?' * len(ids))})", [to, *ids]).fetchall()
+    count = {}
+    for r in rows:
+        rel = drivetag.rel_to_root(r["scan_path"]).strip("\\/")
+        if rel:
+            folder = os.path.dirname(rel)
+            key = folder.lower()
+            n, _ = count.get(key, (0, folder))
+            count[key] = (n + 1, folder)
+    if not count:
+        return None
+    return max(sorted(count.items()), key=lambda kv: kv[1][0])[1][1]
+
+
+def plan(conn, item_id, to, moving=(), members=()):
     """What moving item_id to drive `to` would do, or {'error': ...}. Nothing changes.
-    moving: ids moving to the same drive too (seasons sharing one series folder may then go together)."""
+    moving: ids moving to the same drive too (seasons sharing one series folder may then go together).
+    members: the item's Organize group; the title goes into the folder where the group's titles already are on the
+    target drive (target_folder), else to the same place as on its old drive."""
     it = conn.execute("SELECT i.id, i.title, i.year, i.season, i.drive, i.scan_path, d.disk_id, d.last_root "
                       "FROM items i LEFT JOIN drives d ON d.label = i.drive WHERE i.id = ?", (item_id,)).fetchone()
     if not it:
@@ -128,7 +153,13 @@ def plan(conn, item_id, to, moving=()):
         return {"error": f"{name}: its folder also holds {len(stay)} other catalogued title(s) that are not being moved "
                          f"({', '.join(o['title'] + (f' season {o['season']}' if o['season'] else '') for o in stay[:3])})."}
     src_show = where["path"]
-    dst_show = os.path.join(root_to, rel)
+    new_rel = rel
+    folder = target_folder(conn, it["id"], to, members)
+    if folder is not None:
+        own = os.path.basename(rel)
+        # a series folder whose seasons already sit in a folder of the same name: that folder (refused below as taken)
+        new_rel = folder if os.path.basename(folder).lower() == own.lower() else os.path.join(folder, own)
+    dst_show = os.path.join(root_to, new_rel)
     src, dst = filedelete._local(src_show), filedelete._local(dst_show)
     if _norm(drivetag.disk_root(src)) == _norm(drivetag.disk_root(dst)):
         return {"error": f"{name}: {it['drive']} and {to} are the same disk here."}
@@ -157,7 +188,8 @@ def plan(conn, item_id, to, moving=()):
         return {"error": f"{name}: {to} has {usage.free / 1e9:.1f} GB free; {size / 1e9:.1f} GB does not fit "
                          "(1% of the disk is kept free)."}
     return {"id": it["id"], "title": it["title"], "name": name, "from": it["drive"], "to": to,
-            "src": src, "dst": dst, "src_show": src_show, "dst_show": dst_show, "root_to": root_to, "rel": rel,
+            "src": src, "dst": dst, "src_show": src_show, "dst_show": dst_show, "root_to": root_to, "rel": new_rel,
+            "scan_path": it["scan_path"], "with_group": folder is not None,
             "is_dir": is_dir, "files": len(files), "size": size, "resume": resume,
             "along": [o["id"] for o in others]}
 
@@ -182,11 +214,13 @@ class MoveJob:
         with self.lock:
             self.state.update(kw)
 
-    def add(self, conn, moves, groups=None):
+    def add(self, conn, moves, groups=None, members=None):
         """Queue [(item id, drive)]. groups: {item id: (franchise name, ids of its group)} for moves that bring a
-        franchise together (the titles together on the new drive then get the name as collection). Returns
+        franchise together (the titles together on the new drive then get the name as collection). members: {item id:
+        ids of its Organize group}, so it goes where the group already is on the new drive. Returns
         {queued, errors}. Starts the job when it is not running."""
         groups = groups or {}
+        members = members or {}
         with self.lock:
             queued_ids = {q["id"] for q in self.state["queue"]} | ({self.state["current"]["id"]} if self.state["current"] else set())
             queued_ids |= {a for q in self.state["queue"] for a in q["along"]}
@@ -194,13 +228,13 @@ class MoveJob:
         for item_id, to in moves:
             if item_id in covered or item_id in queued_ids:
                 continue
-            p = plan(conn, item_id, to, moving={i for i, t in moves if t == to})
+            p = plan(conn, item_id, to, moving={i for i, t in moves if t == to}, members=members.get(item_id))
             if p.get("error"):
                 errors.append({"id": item_id, "error": p["error"]})
                 continue
             covered |= {p["id"], *p["along"]}
             added.append({**{k: p[k] for k in ("id", "name", "from", "to", "size", "files", "along", "resume")},
-                          "group": groups.get(item_id)})
+                          "group": groups.get(item_id), "members": members.get(item_id) or []})
         # a season moving along with another one's folder is not moved separately
         added = [a for a in added if not any(a["id"] in b["along"] for b in added if b is not a)]
         with self.lock:
@@ -246,7 +280,7 @@ class MoveJob:
                 result = {"id": q["id"], "name": q["name"], "from": q["from"], "to": q["to"], "size": q["size"]}
                 try:
                     with db.connect() as conn:
-                        p = plan(conn, q["id"], q["to"], moving=set(q["along"]) | {q["id"]})
+                        p = plan(conn, q["id"], q["to"], moving=set(q["along"]) | {q["id"]}, members=q.get("members"))
                         if p.get("error"):
                             raise RuntimeError(p["error"])
                         self._move(p)
@@ -386,10 +420,11 @@ class MoveJob:
         titles together there get its name as collection."""
         rows = conn.execute(f"SELECT id, scan_path FROM items WHERE id IN ({','.join('?' * (1 + len(p['along'])))})",
                             [p["id"], *p["along"]]).fetchall()
-        for r in rows:
-            rel = drivetag.rel_to_root(r["scan_path"]).strip("\\/")
+        prefix = p["scan_path"].rstrip("\\/")
+        for r in rows:                              # seasons inside the moved folder keep their place inside it
+            inner = r["scan_path"].rstrip("\\/")[len(prefix):].strip("\\/") if r["scan_path"].lower().startswith(prefix.lower()) else ""
             conn.execute("UPDATE items SET drive = ?, scan_path = ?, action_plan = NULL, updated_at = datetime('now') "
-                         "WHERE id = ?", (p["to"], os.path.join(p["root_to"], rel), r["id"]))
+                         "WHERE id = ?", (p["to"], os.path.join(p["dst_show"], inner) if inner else p["dst_show"], r["id"]))
         if group:
             import organize
             organize.fill_collection(conn, group[0], [p["id"], *p["along"], *group[1]], p["to"])

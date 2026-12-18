@@ -348,19 +348,24 @@ def mounted_drives():
 @app.get("/api/drives/<path:label>/last_scan")
 def drive_last_scan(label):
     """The folder the last scan of this drive read, on the letter or share the drive has now: {path, recorded,
-    mounted}. path is the recorded one when the drive is not connected (or was never scanned: null)."""
+    mounted, root}. path is the recorded one when the drive is not connected (or was never scanned: null); root is
+    the drive's root now (Scan drive reads all of it), or null when it is not connected."""
     with db.connect() as conn:
         d = conn.execute("SELECT label, disk_id, last_root, last_scan_path FROM drives WHERE label = ?",
                          (label,)).fetchone()
-    if not d:
-        abort(404, f"Unknown drive {label}")
+        if not d:
+            abort(404, f"Unknown drive {label}")
+        sample = d["last_scan_path"] or (conn.execute(
+            "SELECT scan_path FROM items WHERE drive = ? AND scan_path IS NOT NULL AND scan_path != '' "
+            "ORDER BY scanned_at DESC LIMIT 1", (label,)).fetchone() or {"scan_path": None})["scan_path"]
     recorded = d["last_scan_path"]
+    root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], sample)
     if not recorded:
-        return jsonify({"path": None, "recorded": None, "mounted": False})
-    root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], recorded)
+        return jsonify({"path": None, "recorded": None, "mounted": bool(root), "root": root})
     if not root:
-        return jsonify({"path": recorded, "recorded": recorded, "mounted": False})
-    return jsonify({"path": os.path.join(root, drivetag.rel_to_root(recorded)), "recorded": recorded, "mounted": True})
+        return jsonify({"path": recorded, "recorded": recorded, "mounted": False, "root": None})
+    return jsonify({"path": os.path.join(root, drivetag.rel_to_root(recorded)), "recorded": recorded, "mounted": True,
+                    "root": root})
 
 
 @app.get("/api/drives/<path:label>/health")
@@ -1140,6 +1145,12 @@ def organize_apply():
     return jsonify({"updated": len(moves)})
 
 
+def _move_members(data):
+    """{item id: ids of its Organize group} from moves sent with "members" (where the group is on the new drive)."""
+    return {int(m["id"]): [int(x) for x in m.get("members") or [] if str(x).isdigit()]
+            for m in data.get("moves") or [] if m.get("id") and m.get("members")}
+
+
 def _move_groups(data):
     """{item id: (franchise name, ids of its group)} from moves sent with "collection" and "members"."""
     out = {}
@@ -1166,21 +1177,22 @@ def organize_move():
     if not moves:
         abort(400, "Nothing to move")
     with db.connect() as conn:
+        members = _move_members(data)
         if data.get("check"):
             plans, errors, seen = [], [], set()
             for item_id, to in moves:
                 if item_id in seen:
                     continue
-                pl = mover.plan(conn, item_id, to, moving={i for i, t in moves if t == to})
+                pl = mover.plan(conn, item_id, to, moving={i for i, t in moves if t == to}, members=members.get(item_id))
                 if pl.get("error"):
                     errors.append({"id": item_id, "error": pl["error"]})
                     continue
                 seen |= {pl["id"], *pl["along"]}
                 plans.append({k: pl[k] for k in ("id", "name", "from", "to", "src_show", "dst_show", "is_dir",
-                                                  "files", "size", "resume", "along")})
+                                                  "files", "size", "resume", "along", "with_group")})
             plans = [a for a in plans if not any(a["id"] in b["along"] for b in plans if b is not a)]
             return jsonify({"plans": plans, "errors": errors, "size": sum(pl["size"] for pl in plans)})
-        r = mover.job.add(conn, moves, _move_groups(data))
+        r = mover.job.add(conn, moves, _move_groups(data), members)
     return jsonify({**r, **mover.job.status()})
 
 

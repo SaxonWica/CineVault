@@ -410,7 +410,7 @@ async function renderDrives() {
         discs.length ? ` · <a href="#/discs">${fmtInt(discs.length)} discs</a>` : ""}</div></div>
       <div class="inline">
         <div class="seg"><button data-dv="cards" class="${mode === "cards" ? "on" : ""}">Cards</button><button data-dv="manage" class="${mode === "manage" ? "on" : ""}">Manage</button></div>
-        <a class="btn" href="#/scan">Scan folder</a>
+        <a class="btn" href="#/scan">Scan drive</a>
         <button class="btn primary" id="newDrive"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add drive</button>
       </div></div>
     <div id="drivesBody"></div>`;
@@ -550,8 +550,7 @@ async function renderDrive(label) {
         </div>
         <div class="inline">
           <a class="btn" href="#/library?drive=${encodeURIComponent(d.label)}&view=table">Open as table</a>
-          ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?drive=${encodeURIComponent(d.label)}">Scan folder</a>
-            <a class="btn" href="#/scan?rescan=${encodeURIComponent(d.label)}" title="Scan the drive again: update sizes, add new titles, remove titles no longer on it">Rescan drive</a>`}
+          ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?rescan=${encodeURIComponent(d.label)}" title="Read the whole drive again: refresh sizes, files and subtitles, add new titles, remove titles no longer on it">Rescan drive</a>`}
           ${VAULT ? `<button class="btn" id="fetchDrive" title="Look this drive's JAV titles up on jav.guru, trying again the ones not found so far (needs the VPN on the server)">Fetch JAV info</button>`
             : `<button class="btn" id="fetchDrive" title="Match this drive's titles with IMDb, trying again the ones with no match so far">Fetch movie info</button>`}
           <button class="btn" id="editDrive">Edit drive</button>
@@ -2306,8 +2305,9 @@ async function renderOrganize() {
   };
 
   const movesOf = g => [...(g.make_room || []), ...(g.moves || []).map(m => withFranchise(g, m))];
-  // a film franchise brought together: the titles together on the new drive get its name as collection
-  const withFranchise = (g, m) => g.kind === "films" ? { ...m, collection: g.name, members: g.members.map(x => x.id) } : m;
+  // members: the title goes into the folder where its group already is on the new drive; a film franchise brought
+  // together also gives the titles together there its name as collection
+  const withFranchise = (g, m) => ({ ...m, members: g.members.map(x => x.id), ...(g.kind === "films" ? { collection: g.name } : {}) });
   // Can a move be done now? Only when both its drives are connected to the computer running CineVault.
   const online = d => !!(state.mounted || {})[d];
   const canMove = m => online(m.drive) && online(m.to);
@@ -2586,13 +2586,11 @@ async function deleteCopyFiles(g, c, onDone) {
             <div class="danger-text">${esc(p.keep.drive)} is not connected, so this copy cannot be checked. Only the catalogue says it is there.</div>
             <label class="inline" style="margin-top:6px;gap:6px"><input type="checkbox" id="offlineOk"> I know the copy on ${esc(p.keep.drive)} is still there</label>`
           : `<div><code>${esc(p.keep.path)}</code></div><div class="faint">Found on disk just now.</div>`}</div>
-        <p class="${p.recycle ? "" : "danger-text"}" style="margin-top:12px">${p.recycle
-          ? "The files go to the Recycle Bin of that disk, so they can be restored from there until it is emptied."
-          : "<b>This disk has no Recycle Bin here: the files are deleted for good.</b>"}
+        <p class="danger-text" style="margin-top:12px"><b>The files are deleted for good, not to the Recycle Bin, so the space is free at once and they cannot be restored.</b>
           The catalogue entry of this copy is removed too.</p>`}
       </div>
       <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button>
-        ${p.error ? "" : `<button class="btn danger" data-act="go" ${p.keep.offline ? "disabled" : ""}>${p.recycle ? "Move to Recycle Bin" : "Delete for good"}</button>`}</div>`);
+        ${p.error ? "" : `<button class="btn danger" data-act="go" ${p.keep.offline ? "disabled" : ""}>Delete for good</button>`}</div>`);
     $("#keepSel", m.el)?.addEventListener("change", e => { keep = others.find(o => o.id === Number(e.target.value)); show(); });
     $("#offlineOk", m.el)?.addEventListener("change", e => { $("[data-act=go]", m.el).disabled = !e.target.checked; });
   };
@@ -2601,7 +2599,7 @@ async function deleteCopyFiles(g, c, onDone) {
     b.disabled = true; b.textContent = "Deleting…";
     try {
       const r = await api(`/api/items/${c.id}/delete_files`, { method: "POST", body: { keep: keep.id, offline: !!keep.offline } });
-      toast(`${r.recycled ? "Moved to the Recycle Bin" : "Deleted"}: ${g.title} on ${c.drive} (${fmtBytes(r.size)})`, "ok");
+      toast(`Deleted for good: ${g.title} on ${c.drive} (${fmtBytes(r.size)})`, "ok");
       m.close();
       refreshAfterChange();
       onDone && onDone();
@@ -2680,91 +2678,127 @@ function renderDupTable(groups, facets, onDrive = () => false) {
 
 let lastScan = null;   // the scan being confirmed, kept while you move around the app
 
+// Scan drive: pick one of your drives and read all of it again from its root (a full refresh: every title's files,
+// sizes and subtitles are read again; titles no longer there can be removed). A new drive is scanned from a folder.
 async function renderScan(params) {
   const drives = await loadDrives();
   const facets = await loadFacets();
   const p = new URLSearchParams(params);
-  const rescan = p.get("rescan") || "";
-  if (lastScan && !p.get("new") && !(rescan && lastScan.rescan_drive !== rescan)) return renderScanConfirm(lastScan, drives, facets);
+  const want = p.get("rescan") || p.get("drive") || "";
+  if (lastScan && !p.get("new") && !(p.get("rescan") && lastScan.rescan_drive !== p.get("rescan"))) return renderScanConfirm(lastScan, drives, facets);
+  try { state.mounted = await api("/api/drives/mounted"); } catch { /* another computer */ }
+  const hdds = drives.filter(d => d.media !== "disc" && !["retired", "failed"].includes(d.status));
+  const on = d => !!(state.mounted || {})[d.label];
+  let pick = hdds.find(d => d.label.toLowerCase() === want.toLowerCase())?.label || "";
   const recent = JSON.parse(localStorage.getItem("cv.scanPaths") || "[]");
   const byDrive = JSON.parse(localStorage.getItem("cv.scanPathByDrive") || "{}");
-  // A rescan starts from the folder the drive's last scan read, on the letter or share the drive has now.
-  let last = null;
-  if (rescan) { try { last = await api(`/api/drives/${encodeURIComponent(rescan)}/last_scan`); } catch (e) { /* none */ } }
-  const startPath = p.get("path") || (rescan && (last?.path || byDrive[rescan])) || recent[0] || "";
+  const sorted = [...hdds].sort((x, y) => (on(y) - on(x)) || x.label.localeCompare(y.label, undefined, { numeric: true }));
   view.innerHTML = `
-    ${rescan ? `<a class="back-link" href="#/drive/${encodeURIComponent(rescan)}"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>${esc(rescan)}</a>` : ""}
-    <div class="page-head"><div><h1>${rescan ? `Rescan ${esc(rescan)}` : "Scan folder"}</h1>
-      <div class="sub">${rescan
-        ? `Scan the drive again to bring its list up to date: sizes and file details are refreshed, new titles are added, and titles no longer on the drive can be removed. Titles found again keep their IMDb info, poster, collection, action plan and notes. Nothing changes until you confirm.`
-        : "Read a folder or a whole disk and record what is in it on one of your drives. Nothing is recorded until you confirm."}</div></div></div>
+    <div class="page-head"><div><h1>Scan drive</h1>
+      <div class="sub">Pick a drive to read all of it again from its root: every title's files, sizes, quality and subtitles
+        are read afresh, new titles are added, and titles no longer on the drive can be removed. Titles found again keep
+        their IMDb info, poster, collection, action plan and notes. Nothing changes until you confirm.</div></div></div>
     <div class="card-panel scan-panel">
-      <div class="field"><label>Folder to scan${rescan ? ` <span class="faint">(the root of ${esc(rescan)}, or the folder that holds everything on it)</span>` : ""}</label>
-        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(startPath)}">
-          <button class="btn" id="browse">Browse…</button></div>
-        ${rescan && last?.path && !p.get("path") ? `<div class="faint" style="margin-top:4px">The folder the last scan of ${esc(rescan)} read${
-          last.mounted ? (last.path !== last.recorded ? ` (it was <code>${esc(last.recorded)}</code>; the drive is now at another letter)` : "")
-            : ` · <span style="color:#ff8b8b">${esc(rescan)} does not seem to be connected</span>`}.</div>` : ""}</div>
-      ${rescan ? `<input type="hidden" id="scanDrive" value="${esc(rescan)}">` : `<div class="field"><label>Record on drive <span class="faint">(you can change it on the next page)</span></label>
-        <input type="text" id="scanDrive" list="scanDrives" placeholder="Drive label, e.g. 4TB-G" style="width:220px" value="${esc(p.get("drive") || "")}">
-        <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>`}
+      <div class="sd-grid">${sorted.map(d => `<button class="sd-drive ${on(d) ? "on" : ""} ${d.label === pick ? "sel" : ""}" data-sd="${esc(d.label)}" ${on(d) ? "" : `title="${esc(d.label)} is not connected"`}>
+          <b>${esc(d.label)}</b><span class="faint">${fmtInt(d.items)} titles · ${fmtBytes(d.used_bytes)}</span>
+          <span class="sd-at">${on(d) ? esc(state.mounted[d.label]) : "not connected"}</span></button>`).join("")}</div>
+      <div id="sdPanel" class="sd-panel"></div>
+    </div>
+    <details class="card-panel scan-panel sd-new" ${p.get("drive") && !pick ? "open" : ""}><summary><b>A new drive</b> <span class="faint">· record what is in a folder or disk on a drive not in your list yet</span></summary>
+      <div class="field" style="margin-top:12px"><label>Folder to scan</label>
+        <div class="inline"><input type="text" id="scanPath" placeholder="e.g. G:\\ or G:\\Movies" style="flex:1" value="${esc(p.get("path") || recent[0] || "")}">
+          <button class="btn" id="browse">Browse…</button></div></div>
+      <div class="field"><label>Record on drive <span class="faint">(you can change it on the next page)</span></label>
+        <input type="text" id="scanDrive" list="scanDrives" placeholder="Drive label, e.g. 4TB-G" style="width:220px" value="${esc(!pick ? p.get("drive") || "" : "")}">
+        <datalist id="scanDrives">${drives.map(d => `<option value="${esc(d.label)}">`).join("")}</datalist></div>
       <div class="faint" style="margin:-4px 0 14px">Each sub-folder becomes one title, and so does each video file lying directly in the folder.
         A folder named "[PACK] Name" is a collection: the titles inside it get that collection.</div>
-      ${rescan ? `<label class="inline faint" style="margin:-6px 0 12px" title="A rescan normally checks subtitles only for new and changed titles. Tick this after adding subtitle files next to loose video files, or to re-read everything.">
-        <input type="checkbox" id="allSubs"> Check subtitles of unchanged titles too <span class="faint">(slower)</span></label>` : ""}
       <button class="btn primary" id="scanGo">Scan</button>
       <div id="scanProg" class="srv-progress scan-prog" hidden></div>
       ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
-    </div>`;
+    </details>`;
+
+  // What a finished scan leads to: the confirm page (rescan: compared with the drive's titles).
+  const finished = (r, label, btn, idle) => {
+    localStorage.setItem("cv.scanPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
+    r.drive = label || r.suggested_drive || "";
+    r.entries.forEach((e, i) => {
+      e.i = i;
+      if (e.match) {   // found again: keep the title as catalogued, not as guessed from the folder name
+        // ...unless the name now reads as another title than the catalogued one and IMDb's (the scanner learned
+        // to read it): then the new title (and year) is offered, and an automatic match is looked up again
+        const retitle = (e.changes || []).includes("title"), rekind = (e.changes || []).includes("kind");
+        if (retitle) { e.retitle = true; e.year = e.year ?? e.match.year; }
+        else { e.title = e.match.title; e.year = e.match.year ?? e.year; }
+        if (!rekind) e.kind = e.match.kind || e.kind;
+        e.collection = e.match.collection ?? e.collection;
+      }
+    });
+    if (r.rescan_drive) {
+      byDrive[r.rescan_drive] = r.path;
+      localStorage.setItem("cv.scanPathByDrive", JSON.stringify(byDrive));
+      r.removeIds = new Set((r.missing || []).filter(m => !m.unknown_place).map(m => m.id));
+    }
+    lastScan = r;
+    if (!r.entries.length) {   // never offer to wipe a drive because a folder was empty or unreachable
+      lastScan = null;
+      toast(r.rescan_drive ? "Nothing found on the drive. Check that it is the right disk: nothing was changed." : "No folders or video files found there", "err");
+      idle(); return;
+    }
+    if (location.hash.startsWith("#/scan")) { if (location.hash === "#/scan") route(); else go("scan"); }
+    else toast(`Scan finished: ${r.entries.length} titles found. Open “Scan drive” to check and record them.`, "ok");
+  };
+
+  // The drive picked: where it is now, and Scan.
+  const panel = $("#sdPanel");
+  const showPick = async () => {
+    $$("[data-sd]", view).forEach(b => b.classList.toggle("sel", b.dataset.sd === pick));
+    if (!pick) { panel.innerHTML = `<div class="faint">Pick a drive above. Connected drives are green.</div>`; return; }
+    const label = pick;
+    panel.innerHTML = `<div class="loading">Finding ${esc(label)}…</div>`;
+    let last = null;
+    try { last = await api(`/api/drives/${encodeURIComponent(label)}/last_scan`); } catch (e) { last = { error: e.message }; }
+    if (pick !== label) return;
+    if (!last?.root) {
+      panel.innerHTML = `<div class="danger-text">${esc(label)} is not connected to the computer running CineVault${last?.error ? ` (${esc(last.error)})` : ""}.</div>
+        <div class="faint">Connect it (or share it on the server) and pick it again.</div>`;
+      return;
+    }
+    panel.innerHTML = `<div class="sd-root">Reads all of <b>${esc(label)}</b> from <code>${esc(last.root)}</code>${
+        last.recorded && drivetagRel(last.recorded) ? ` <span class="faint">(the last scan read only <code>${esc(last.path)}</code>)</span>` : ""}</div>
+      <div class="faint" style="margin:6px 0 12px">Every title's subtitles and episode files are read again, so a full drive takes a while. Stop at any time: nothing changes until you confirm.</div>
+      <button class="btn primary" id="sdGo">Scan ${esc(label)}</button>
+      <div id="sdProg" class="srv-progress scan-prog" hidden></div>`;
+    $("#sdGo").onclick = async () => {
+      const btn = $("#sdGo");
+      const idle = () => { if (btn.isConnected) { btn.disabled = false; btn.textContent = `Scan ${label}`; } };
+      btn.disabled = true; btn.textContent = "Scanning…";
+      try {
+        const r = await scanWithProgress({ path: last.root, rescan_drive: label, all_subs: true }, $("#sdProg"));
+        if (!r) return idle();     // stopped
+        finished(r, label, btn, idle);
+      } catch (e) { toast(e.message, "err"); idle(); }
+    };
+  };
+  const drivetagRel = path => path.replace(/^[a-z]:[\\/]*/i, "").replace(/^\\\\[^\\]+\\[^\\]+\\?/, "").replace(/[\\/]+$/, "");
+  $$("[data-sd]", view).forEach(b => b.onclick = () => { pick = b.dataset.sd; showPick(); });
+  showPick();
+
+  // A new drive: a folder of your choice.
   $$("[data-path]", view).forEach(a => a.onclick = e => { e.preventDefault(); $("#scanPath").value = a.dataset.path; });
-  $("#browse").onclick = () => browseFolders($("#scanPath").value, path => { $("#scanPath").value = path; },
-    () => rescan || $("#scanDrive")?.value);
+  $("#browse").onclick = () => browseFolders($("#scanPath").value, path => { $("#scanPath").value = path; }, () => $("#scanDrive")?.value);
   $("#scanPath").onkeydown = e => { if (e.key === "Enter") $("#scanGo").click(); };
   $("#scanGo").onclick = async () => {
     const path = $("#scanPath").value.trim();
     if (!path) return toast("Type or browse to a folder first", "err");
-    const normP = x => x.replace(/[\\/]+$/, "").toLowerCase();
-    if (rescan && last?.path && last.mounted && normP(path) !== normP(last.path)
-        && !confirm(`The last scan of ${rescan} read\n${last.path}\n\nYou chose\n${path}\n\n`
-          + `${normP(last.path).startsWith(normP(path) + "\\") ? "That is the whole drive (or a bigger part of it), so the scan takes longer. " : ""}`
-          + `Scan the folder you chose? Cancel to go back and change it.`)) return;
     const btn = $("#scanGo");
-    btn.disabled = true;
-    btn.textContent = "Scanning…";
+    const idle = () => { if (btn.isConnected) { btn.disabled = false; btn.textContent = "Scan"; } };
+    btn.disabled = true; btn.textContent = "Scanning…";
     try {
-      const r = await scanWithProgress({ path, rescan_drive: rescan || undefined, all_subs: $("#allSubs")?.checked || undefined }, $("#scanProg"));
-      if (!r) { btn.disabled = false; btn.textContent = "Scan"; return; }     // stopped
-      localStorage.setItem("cv.scanPaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
-      r.drive = $("#scanDrive").value.trim() || r.suggested_drive || "";
-      r.entries.forEach((e, i) => {
-        e.i = i;
-        if (e.match) {   // found again: keep the title as catalogued, not as guessed from the folder name
-          // ...unless the name now reads as another title than the catalogued one and IMDb's (the scanner learned
-          // to read it): then the new title (and year) is offered, and an automatic match is looked up again
-          const retitle = (e.changes || []).includes("title"), rekind = (e.changes || []).includes("kind");
-          if (retitle) { e.retitle = true; e.year = e.year ?? e.match.year; }
-          else { e.title = e.match.title; e.year = e.match.year ?? e.year; }
-          if (!rekind) e.kind = e.match.kind || e.kind;
-          e.collection = e.match.collection ?? e.collection;
-        }
-      });
-      if (r.rescan_drive) {
-        byDrive[r.rescan_drive] = r.path;
-        localStorage.setItem("cv.scanPathByDrive", JSON.stringify(byDrive));
-        r.removeIds = new Set((r.missing || []).filter(m => !m.unknown_place).map(m => m.id));
-      }
-      lastScan = r;
-      if (!r.entries.length) {   // never offer to wipe a drive because a folder was empty or unreachable
-        lastScan = null;
-        toast(rescan ? "Nothing found there. Check the folder: nothing was changed." : "No folders or video files found there", "err");
-        btn.disabled = false; btn.textContent = "Scan"; return;
-      }
-      if (location.hash.startsWith("#/scan")) { if (location.hash === "#/scan") route(); else go("scan"); }
-      else toast(`Scan finished: ${r.entries.length} titles found. Open “Scan folder” to check and record them.`, "ok");
-    } catch (e) {
-      toast(e.message, "err");
-      if (btn.isConnected) { btn.disabled = false; btn.textContent = "Scan"; }
-    }
+      const r = await scanWithProgress({ path }, $("#scanProg"));
+      if (!r) return idle();
+      finished(r, $("#scanDrive").value.trim(), btn, idle);
+    } catch (e) { toast(e.message, "err"); idle(); }
   };
 }
 
@@ -3636,7 +3670,7 @@ async function moveFilesDialog(moves, label) {
   document.body.classList.add("sensitive");
   m.el.classList.add("danger-modal");
   let r;
-  try { r = await api("/api/organize/move", { method: "POST", body: { check: true, moves: moves.map(x => ({ id: x.id, to: x.to })) } }); }
+  try { r = await api("/api/organize/move", { method: "POST", body: { check: true, moves: moves.map(x => ({ id: x.id, to: x.to, members: x.members })) } }); }
   catch (e) { r = { plans: [], errors: [{ error: e.message }], size: 0 }; }
   const n = r.plans.length;
   m.set(`<div class="modal-body">
@@ -3644,12 +3678,13 @@ async function moveFilesDialog(moves, label) {
       ${n ? `<table class="org-moves mv-plan"><tbody>${r.plans.map(p => `<tr>
           <td><b>${esc(p.name)}</b>${p.along.length ? ` <span class="faint">with ${p.along.length} more season${p.along.length === 1 ? "" : "s"} in its folder</span>` : ""}
             ${p.resume ? ` <span class="chip">continues an unfinished copy</span>` : ""}
-            <div class="mv-path"><code>${esc(p.src_show)}</code><span class="faint"> → </span><code>${esc(p.dst_show)}</code></div></td>
+            <div class="mv-path"><code>${esc(p.src_show)}</code><span class="faint"> → </span><code>${esc(p.dst_show)}</code>${p.with_group ? ` <span class="faint">(beside the others there)</span>` : ""}</div></td>
           <td class="drive-cell">${esc(p.from)} → ${esc(p.to)}</td>
           <td class="num">${fmtBytes(p.size)}<div class="faint">${fmtInt(p.files)} file${p.files === 1 ? "" : "s"}</div></td></tr>`).join("")}</tbody></table>` : ""}
       ${r.errors.length ? `<div class="mv-errors"><div class="faint">${n ? "Left out" : "Nothing can be moved"}:</div>
           ${r.errors.map(e => `<div class="danger-text">${esc(e.error)}</div>`).join("")}</div>` : ""}
-      ${n ? `<p style="margin-top:12px">Each title is copied to the same place on its new drive and the copy is spot-checked
+      ${n ? `<p style="margin-top:12px">Each title is copied into the folder where the rest of its group already is on the new drive (else to the same
+          place as on its old drive), and the copy is spot-checked
           against the original: its size, and the hashes of its start, its end and a hundred pieces spread through it (small
           files in full). When it matches, the catalogue records the title on the new drive and
           <b class="danger-text">the original is deleted for good</b> (not to the Recycle Bin).
