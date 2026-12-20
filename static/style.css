@@ -899,7 +899,7 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 /* Scan drive: pick a drive */
 .sd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin-bottom: 14px; }
 .sd-drive { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 11px; text-align: left;
-  background: var(--panel-2, rgba(255,255,255,.03)); border: 1px solid var(--line, rgba(255,255,255,.08)); border-radius: 8px;
+  background: var(--panel-2, rgba(255,255,255,.03)); border: 1px solid var(--line); border-radius: 8px;
   color: inherit; cursor: pointer; opacity: .55; font: inherit; }
 .sd-drive.on { opacity: 1; border-color: rgba(80, 200, 120, .45); }
 .sd-drive:hover { border-color: rgba(var(--accent-rgb), .6); }
@@ -918,3 +918,6 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 .kept-list summary { cursor: pointer; color: var(--muted, #9aa3b2); }
 .kept-rows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0 14px; }
 .kept-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Settings: IMDb's ratings file */
+.imdbr { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }

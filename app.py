@@ -23,6 +23,7 @@ import drivetag
 import episodes
 import filedelete
 import health
+import imdbratings
 import jav
 import metadata
 import mover
@@ -54,7 +55,7 @@ VAULT_READY = set()               # vault databases created / upgraded since sta
 # Requests that look titles up online: refused in CineVaultX (its titles are not on IMDb). Its own look-up is
 # jav.guru (jav.py): /api/metadata/bulk runs that one there, and /api/items/<id>/jav looks one title up.
 VAULT_OFFLINE = re.compile(r"^/api/(omdb/|items/\d+/(fetch|match|refresh|episodes/fetch)$|metadata/recheck$|posters/missing$|"
-                           r"organize/tmdb$|tools/(rename/tmdb|imdbtitles|foldernames)|items/confirm_bulk$)")
+                           r"organize/tmdb$|tools/(rename/tmdb|imdbtitles|foldernames)|items/confirm_bulk$|imdb_ratings$)")
 
 
 def vault_phrase_ok(phrase):
@@ -2194,6 +2195,18 @@ def bulk_stop():
     return jsonify(metadata.bulk.status())
 
 
+@app.get("/api/imdb_ratings")
+def imdb_ratings_status():
+    return jsonify(imdbratings.status())
+
+
+@app.post("/api/imdb_ratings")
+def imdb_ratings_start():
+    """Download IMDb's ratings file now (if newer) and store every catalogued title's rating."""
+    started = imdbratings.start(force=True)
+    return jsonify({"started": started, **imdbratings.status()})
+
+
 # ---------------------------------------------------------------- settings & export
 
 
@@ -2978,6 +2991,7 @@ if __name__ == "__main__":
         threading.Thread(target=watch_parent, args=(int(os.environ["CINEVAULT_PARENT_PID"]),), daemon=True).start()
     threading.Thread(target=repair_years_once, daemon=True).start()
     threading.Thread(target=fill_originals_once, daemon=True).start()
+    threading.Thread(target=imdbratings.loop, daemon=True).start()
     sync.stale_temp_files()
     print(f"CineVault running at http://{args.host}:{args.port}"
           + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))

@@ -3486,6 +3486,12 @@ async function renderSettings() {
         <button class="btn" id="bulkStop">Stop</button>
       </div>
       <div id="bulkStatus"></div>
+      <div class="imdbr" id="imdbRatings">
+        <div><b>IMDb ratings</b> <span class="faint">come from IMDb's own ratings file, published daily
+          (OMDb often has none for newer films). Checked every day and after every fetch.</span></div>
+        <div class="inline" style="margin-top:6px"><span id="imdbrInfo" class="muted">…</span>
+          <button class="btn small" id="imdbrStart">Update IMDb ratings now</button></div>
+      </div>
     </div>
 
     <div class="card-panel">
@@ -3573,7 +3579,37 @@ Titles you matched by hand are not touched. This uses up to a few OMDb lookups p
   $("#bulkStop").onclick = async () => { await api("/api/metadata/bulk", { method: "DELETE" }); toast("Stopping after the current title"); };
   showBulk(bulk);
   setupServerPanel();
+  setupImdbRatings();
   if (bulk.running) pollBulk();
+}
+
+// Settings → Fetch movie information: IMDb's ratings file (imdbratings.py)
+async function setupImdbRatings() {
+  const info = $("#imdbrInfo"), btn = $("#imdbrStart");
+  if (!info) return;
+  const show = r => {
+    if (!$("#imdbrInfo")) return;
+    btn.disabled = r.running;
+    const l = r.last, parts = [];
+    if (r.running) parts.push(esc(r.message || "Updating…"));
+    else if (r.message) parts.push(`<span class="danger-text">${esc(r.message)}</span>`);
+    if (r.modified) parts.push(`IMDb's file of ${esc(new Date(r.modified).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))}`);
+    if (l) parts.push(`last update ${esc(l.at.replace("T", " ").slice(0, 16))}: ${fmtInt(l.filled)} filled, ${fmtInt(l.updated)} refreshed${l.episodes_filled ? `, ${fmtInt(l.episodes_filled)} episodes filled` : ""} · ${fmtInt(l.unrated)} titles IMDb has no rating for`);
+    if (!r.running && !r.modified && !l && !r.message) parts.push("Not downloaded yet.");
+    info.innerHTML = parts.join(" · ");
+  };
+  const poll = async () => {
+    const r = await api("/api/imdb_ratings").catch(() => null);
+    if (!r) return;
+    show(r);
+    if (r.running && $("#imdbrInfo")) setTimeout(poll, 1500);
+  };
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { show(await api("/api/imdb_ratings", { method: "POST" })); } catch (e) { toast(e.message, "err"); }
+    setTimeout(poll, 800);
+  };
+  poll();
 }
 
 function showBulk(b) {

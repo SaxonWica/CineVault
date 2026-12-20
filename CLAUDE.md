@@ -46,6 +46,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `db.py` | SQLite schema (`drives`, `titles`, `items`, `settings`), migrations in `init_db()`, `norm()` |
 | `importer.py` | Reads the HDD sheet (`source='HDD'`) and Series sheet (`source='Series'`, discs) |
 | `metadata.py` | OMDb client, title matching, poster download (OMDb link, then TMDB), `BulkFetcher` thread |
+| `imdbratings.py` | IMDb ratings and votes from IMDb's official daily `title.ratings.tsv.gz` (OMDb's are often missing or old) |
 | `scanner.py` | Folder scan: detects titles and guesses title/year/quality/edition from names |
 | `organize.py` | Organize page: groups franchises/series spread over drives and plans moves; TMDB franchise look-up job |
 | `drivetag.py` | CineVault-drive.json at each disk root: recognise a disk on any letter, find a title's folder now |
@@ -459,6 +460,15 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   the whole folder: `has_season_subdirs` needs a numbered season; Extras / Specials only join a series that has one.
 - A folder with no video file under 100 MB (`scanner.NOT_A_TITLE_BYTES`) is not a title: the disk maker's "Seagate"
   folder at a drive root, backups, notes. A rescan then offers to remove such entries recorded before.
+- IMDb ratings (`imdbratings.py`): OMDb gives "N/A" for many films months after release and keeps old vote counts.
+  IMDb's ratings file (about 1.7 million lines, 9 MB) is downloaded to `data/imdb/` when IMDb has a newer one
+  (`If-Modified-Since`, checked at most every 20 h; an older copy from another download server never replaces a
+  newer one) by an hourly thread at server start (`imdbratings.loop`) and at the end of every movie info fetch, which
+  also applies it to titles just matched (`refresh(always_apply=True)`). `apply` sets `titles.imdb_rating` /
+  `imdb_votes` and `episodes.rating` (by `episode_imdb_id`) from it, in about 7 s; the outcome is in the
+  `imdb_ratings_result` setting. `save_title` keeps a stored rating unless OMDb's has at least as many votes.
+  Settings → Fetch movie information shows the file's date and the last update, with "Update IMDb ratings now"
+  (`GET`/`POST /api/imdb_ratings`). Main catalogue only (refused in CineVaultX).
 - A scan marks entries anime when the scan starts in an anime folder or the entry sits in one below it.
 - CSS colours derived from the accent use `rgba(var(--accent-rgb), a)` so the CineVaultX theme changes them too.
 
@@ -469,7 +479,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `ITEM_FIELDS` / `LIST_COLS` in `app.py`.
 - Front-end helpers to reuse: `api`, `toast`, `modal`, `esc`, `fmtBytes`, `mountBulkbar` (move/delete bar for
   table views), `SHEET_COLS` (library table columns), `posterHtml`.
-- Metadata comes from OMDb and TMDB official APIs only. Do not scrape IMDb or Rotten Tomatoes pages.
+- Metadata comes from OMDb and TMDB official APIs, plus IMDb's official ratings dataset
+  (`https://datasets.imdbws.com/title.ratings.tsv.gz`, personal and non-commercial use; the user chose it because
+  OMDb has no rating for many newer films). Do not scrape IMDb or Rotten Tomatoes pages.
   OMDb's free key allows 1,000 lookups a day (the user now has a paid key); the bulk fetcher stops when OMDb
   reports a limit. It looks up `BulkFetcher.WORKERS` (6) titles at once and saves results one at a time.
 

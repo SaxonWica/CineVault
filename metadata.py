@@ -495,7 +495,13 @@ def save_title(conn, data, download_poster=True):
     for k, v in row.items():
         if v == "N/A":
             row[k] = None
-    existing = conn.execute("SELECT poster_url, poster_local FROM titles WHERE imdb_id = ?", (imdb_id,)).fetchone()
+    existing = conn.execute("SELECT poster_url, poster_local, imdb_rating, imdb_votes FROM titles WHERE imdb_id = ?",
+                            (imdb_id,)).fetchone()
+    # OMDb often has no rating for newer films and keeps old vote counts: a rating from IMDb's own ratings file
+    # (imdbratings.py) stays unless OMDb's has at least as many votes (votes only grow)
+    if existing and existing["imdb_rating"] is not None and (row["imdb_rating"] is None or
+                                                             (row["imdb_votes"] or 0) < (existing["imdb_votes"] or 0)):
+        row["imdb_rating"], row["imdb_votes"] = existing["imdb_rating"], existing["imdb_votes"]
     if existing and existing["poster_local"] and os.path.exists(poster_path(imdb_id)):
         # Keep a poster that is already saved (it may be one you chose yourself).
         row["poster_url"], row["poster_local"] = existing["poster_url"], 1
@@ -1085,6 +1091,10 @@ class BulkFetcher:
                 pool.shutdown(wait=False, cancel_futures=True)
             if not self.stop_flag.is_set():
                 self._fetch_episodes(key, drive, only_ids)
+            if not self.stop_flag.is_set() and not db.in_vault():
+                self._set(message="Updating IMDb ratings…", current="")
+                import imdbratings              # OMDb's ratings are often missing or old: IMDb's own file
+                imdbratings.refresh(always_apply=True)
             self._set(message="Stopped." if self.stop_flag.is_set() else "Finished.")
             try:                     # newly matched films may fulfil wishes
                 import wishlist
