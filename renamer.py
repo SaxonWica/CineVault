@@ -2,7 +2,9 @@
 
 Suggestions come from the folder name (scanner.parse_name: "Toy.Story.5.2026.REPACK.1080p.BluRay.x264-KNiVES"
 -> "Toy Story 5 [2026]"), optionally checked against TMDB. Only the folders (and, if asked, video files lying
-directly in the folder) are renamed, never what is inside them. Each batch can be undone.
+directly in the folder) are renamed, never what is inside them. A loose video can instead be put into a new folder
+of that name, with its own files ("Film.srt", "Film.en.srt", "Film.nfo"), all named after the folder. Each batch can be
+undone.
 """
 import os
 import re
@@ -61,7 +63,9 @@ def name_problem(name):
     return None
 
 
-def scan(path, files=False, add_edition=True):
+def scan(path, files=False, add_edition=True, folders=False):
+    """Entries of `path` with a suggested name. folders: each loose video file is to go into a folder of its own
+    ("folder": True; the suggestion is the folder's name, also for a file already named "Title [Year]")."""
     path = os.path.abspath(os.path.expanduser((path or "").strip().strip('"')))
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
@@ -89,12 +93,16 @@ def scan(path, files=False, add_edition=True):
         else:
             tag = f" {e['edition']}" if add_edition and e["edition"] else ""
             e.update(suggested=f"{e['title']} [{info['year']}]{tag}{ext}", status="rename")
+        if folders and not is_dir:
+            e.update(folder=True, file_ext=ext, ext="", suggested=e["suggested"][: len(e["suggested"]) - len(ext)])
+            if e["status"] == "named":
+                e["status"] = "folder"
         entries.append(e)
     # two folders wanting the same name, or a name already taken by another folder
     taken = {n.lower() for n, _ in found}
     want = {}
     for e in entries:
-        if e["status"] == "rename":
+        if e["status"] in ("rename", "folder"):
             want.setdefault(e["suggested"].lower(), []).append(e)
     for key, group in want.items():
         clash = len(group) > 1 or (key in taken and key not in {g["name"].lower() for g in group})
@@ -133,8 +141,37 @@ def tmdb_check(key, items):
         return dict(pool.map(one, items))
 
 
+def _own_files(path, name):
+    """A loose video's own files next to it: "Film.srt", "Film.en.srt", "Film.nfo" (its name + "."), not other videos."""
+    stem = os.path.splitext(name)[0].lower() + "."
+    try:
+        return sorted(f for f in os.listdir(path) if f != name and f.lower().startswith(stem)
+                      and os.path.isfile(os.path.join(path, f)) and os.path.splitext(f)[1].lower() not in scanner.VIDEO_EXT)
+    except OSError:
+        return []
+
+
+def _into_folder(path, old, new):
+    """Put the video `old` (and its own files) into a new folder `new`, each named after it. [(from, to)] moved."""
+    stem_old = os.path.splitext(old)[0]
+    os.mkdir(os.path.join(path, new))
+    moved = []
+    try:
+        for f in [old] + _own_files(path, old):
+            rel = os.path.join(new, new + f[len(stem_old):])         # "Film.en.srt" -> "<new>\<new>.en.srt"
+            os.rename(os.path.join(path, f), os.path.join(path, rel))
+            moved.append((f, rel))
+    except OSError:
+        for f, rel in reversed(moved):                                # put back what moved, then give up
+            os.rename(os.path.join(path, rel), os.path.join(path, f))
+        os.rmdir(os.path.join(path, new))
+        raise
+    return moved
+
+
 def apply(path, renames):
-    """Rename entries of `path`: renames = [{from, to}]. Returns (results, undo token)."""
+    """Rename entries of `path`: renames = [{from, to, folder}]. With folder, `from` is a loose video that goes into
+    a new folder named `to`. Returns (results, undo token)."""
     path = os.path.abspath((path or "").strip().strip('"'))
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
@@ -162,15 +199,20 @@ def apply(path, renames):
             res["error"] = f"{new} already exists in this folder."
             continue
         targets[new.lower()] = old
+        into = bool(r.get("folder")) and os.path.isfile(os.path.join(path, old))
         try:
-            os.rename(os.path.join(path, old), os.path.join(path, new))
+            if into:
+                moved = _into_folder(path, old, new)
+                res["moved"] = len(moved)
+            else:
+                os.rename(os.path.join(path, old), os.path.join(path, new))
         except OSError as e:
             res["error"] = f"Windows refused: {e.strerror or e}"
             continue
         existing.discard(old.lower())
         existing.add(new.lower())
         res["ok"] = True
-        done.append((old, new))
+        done.append({"dir": new, "moved": moved} if into else (old, new))
     token = None
     if done:
         token = uuid.uuid4().hex
@@ -375,7 +417,25 @@ def undo(token):
     if not batch:
         raise ValueError("This rename can no longer be undone (the server restarted, or it was undone already).")
     results = []
-    for old, new in reversed(batch["pairs"]):
+    for pair in reversed(batch["pairs"]):
+        if isinstance(pair, dict):                      # a video put into its own folder: move it back out
+            res = {"from": pair["dir"], "to": pair["moved"][0][0], "ok": False}
+            try:
+                for f, rel in reversed(pair["moved"]):
+                    if os.path.exists(os.path.join(batch["path"], f)):
+                        raise OSError(f"{f} exists again")
+                for f, rel in reversed(pair["moved"]):
+                    os.rename(os.path.join(batch["path"], rel), os.path.join(batch["path"], f))
+                try:
+                    os.rmdir(os.path.join(batch["path"], pair["dir"]))
+                except OSError:
+                    pass                                # something else was put in it meanwhile: keep the folder
+                res["ok"] = True
+            except OSError as e:
+                res["error"] = f"Could not move it back: {e.strerror or e}"
+            results.append(res)
+            continue
+        old, new = pair
         res = {"from": new, "to": old, "ok": False}
         src, dst = os.path.join(batch["path"], new), os.path.join(batch["path"], old)
         if not os.path.exists(src):

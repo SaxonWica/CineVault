@@ -276,7 +276,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   TrueHD, 2160p and `WebR`. Every web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is one thing:
   `scanner.parse_name` returns `web=True` and remark `WebRip` (the catalogue's name), the renamer writes `WebR`
   (the folders' name); a bare "web" only counts after the title, so "Charlotte's Web" stays a title. Folders already named `Title [Year]...` are left alone.
-  Only the entries themselves are renamed, never their contents; undo tokens live in memory (last 20 batches,
+  With "…and put each one in a folder of its own" (`folders`, on by default), a loose video goes into a new
+  `Title [Year]` folder with its own files ("<name>.srt", ".en.srt", ".nfo"; `_own_files`), all named after the folder;
+  a file already named so gets status `folder`. Undo moves them back out and removes the folder if empty.
+  Otherwise only the entries themselves are renamed, never their contents; undo tokens live in memory (last 20 batches,
   lost on restart). The page gets a pulsing red frame (`body.sensitive`) because it changes real files.
 
 - Drive tags (`drivetag.py`): importing a scan with `mark_disk` writes a hidden `CineVault-drive.json` (`{id, label}`)

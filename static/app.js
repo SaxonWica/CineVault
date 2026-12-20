@@ -2071,7 +2071,7 @@ function renameProblem(name) {
 
 async function renderRenamer(params) {
   const recent = JSON.parse(localStorage.getItem("cv.renamePaths") || "[]");
-  const opts = JSON.parse(localStorage.getItem("cv.renameOpts") || '{"add_edition":true,"files":false,"hide_named":true}');
+  const opts = { folders: true, ...JSON.parse(localStorage.getItem("cv.renameOpts") || '{"add_edition":true,"files":false,"hide_named":true}') };
   view.innerHTML = `
     <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
     <div class="page-head"><div><h1>Renamer</h1>
@@ -2086,6 +2086,8 @@ async function renderRenamer(params) {
         <label class="inline"><input type="checkbox" id="renEdition" ${opts.add_edition ? "checked" : ""}> Add the edition after the year for TrueHD, 3D, 2160p and WebR (WEB / WEBRip)
           <span class="faint">("Godzilla Minus One [2023] TrueHD")</span></label>
         <label class="inline"><input type="checkbox" id="renFiles" ${opts.files ? "checked" : ""}> Also rename video files lying directly in the folder</label>
+        <label class="inline" id="renFoldersRow" ${opts.files ? "" : "hidden"}><input type="checkbox" id="renFolders" ${opts.folders ? "checked" : ""}> …and put each one in a folder of its own
+          <span class="faint">(with its subtitles and other files of the same name)</span></label>
       </div>
       <button class="btn primary" id="renScan">Read folder names</button>
       ${recent.length ? `<div class="recent-paths"><span class="faint">Recent:</span> ${recent.map(r => `<a href="#" data-path="${esc(r)}">${esc(r)}</a>`).join("")}</div>` : ""}
@@ -2097,7 +2099,8 @@ async function renderRenamer(params) {
   $("#renBrowse").onclick = () => browseFolders($("#renPath").value, p => { $("#renPath").value = p; });
   $("#renPath").onkeydown = e => { if (e.key === "Enter") $("#renScan").click(); };
   $("#renEdition").onchange = e => { opts.add_edition = e.target.checked; saveOpts(); };
-  $("#renFiles").onchange = e => { opts.files = e.target.checked; saveOpts(); };
+  $("#renFiles").onchange = e => { opts.files = e.target.checked; $("#renFoldersRow").hidden = !opts.files; saveOpts(); };
+  $("#renFolders").onchange = e => { opts.folders = e.target.checked; saveOpts(); };
 
   const scan = async () => {
     const path = $("#renPath").value.trim();
@@ -2106,9 +2109,9 @@ async function renderRenamer(params) {
     btn.disabled = true;
     btn.textContent = "Reading…";
     try {
-      const r = await api("/api/tools/rename/scan", { method: "POST", body: { path, files: opts.files, add_edition: opts.add_edition } });
+      const r = await api("/api/tools/rename/scan", { method: "POST", body: { path, files: opts.files, folders: opts.folders, add_edition: opts.add_edition } });
       localStorage.setItem("cv.renamePaths", JSON.stringify([r.path, ...recent.filter(x => x !== r.path)].slice(0, 6)));
-      r.entries.forEach((e, i) => { e.i = i; e.to = e.suggested; e.tick = e.status === "rename"; });
+      r.entries.forEach((e, i) => { e.i = i; e.to = e.suggested; e.tick = e.status === "rename" || e.status === "folder"; });
       lastRename = r;
       drawList();
     } catch (e) { toast(e.message, "err"); }
@@ -2139,6 +2142,7 @@ async function renderRenamer(params) {
 
   const statusText = e => ({
     named: `<span class="faint">Already named</span>`,
+    folder: `<span class="faint">Already named: goes into a folder of that name</span>`,
     no_year: `<span class="chip warn">No year found: add it</span>`,
     conflict: `<span class="chip warn">Another folder gets this name</span>`,
   })[e.status] || "";
@@ -2151,7 +2155,7 @@ async function renderRenamer(params) {
       <td><input type="checkbox" data-tick ${e.tick ? "checked" : ""}></td>
       <td class="ren-old" title="${esc(e.name)}">${e.is_dir ? "📁" : "🎞"} ${esc(e.name)}</td>
       <td class="faint">→</td>
-      <td><input class="cell-in ren-new ${probs.has(e.i) ? "bad" : ""}" data-new value="${esc(e.to)}" spellcheck="false">
+      <td>${e.folder ? `<div class="faint" style="font-size:11.5px">📁 new folder, holding the video${e.file_ext ? ` as “…${esc(e.file_ext)}”` : ""}:</div>` : ""}<input class="cell-in ren-new ${probs.has(e.i) ? "bad" : ""}" data-new value="${esc(e.to)}" spellcheck="false">
         ${probs.has(e.i) ? `<div class="ren-err">${esc(probs.get(e.i))}</div>` : ""}</td>
       <td class="ren-status">${statusText(e)}
         ${tmName && tmName !== e.to ? `<div class="ren-tmdb">TMDB: ${esc(tm.title)} (${esc(tm.year ?? "?")})
@@ -2194,7 +2198,7 @@ async function renderRenamer(params) {
       </div>`;
 
     $("#renHide").onchange = ev => { opts.hide_named = ev.target.checked; saveOpts(); drawList(); };
-    $("#renAll").onclick = () => { r.entries.forEach(e => { if (e.status !== "named") e.tick = true; }); drawList(); };
+    $("#renAll").onclick = () => { r.entries.forEach(e => { if (e.status !== "named") e.tick = true; }); drawList(); };   // "folder" rows too
     $("#renNone").onclick = () => { r.entries.forEach(e => e.tick = false); drawList(); };
     $("#renTmdb").onclick = async ev => {
       const b = ev.target;
@@ -2241,15 +2245,16 @@ async function renderRenamer(params) {
     const r = lastRename;
     const m = modal(`<div class="modal-body">
         <h2>Rename ${todo.length} ${todo.length === 1 ? "entry" : "entries"}?</h2>
-        <p class="faint">In <code>${esc(r.path)}</code>. Only the names change; nothing inside the folders is touched.</p>
-        <div class="ren-confirm"><table>${todo.map(e => `<tr><td>${esc(e.name)}</td><td class="faint">→</td><td><b>${esc(e.to)}</b></td></tr>`).join("")}</table></div>
+        <p class="faint">In <code>${esc(r.path)}</code>. Only the names change; nothing inside the folders is touched.${
+          todo.some(e => e.folder) ? " Videos marked 📁 go into a new folder of that name, together with their subtitles and other files of the same name, all named after the folder." : ""}</p>
+        <div class="ren-confirm"><table>${todo.map(e => `<tr><td>${esc(e.name)}</td><td class="faint">→</td><td><b>${e.folder ? `📁 ${esc(e.to)}\\${esc(e.to + (e.file_ext || ""))}` : esc(e.to)}</b></td></tr>`).join("")}</table></div>
       </div>
       <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="go">Rename</button></div>`);
     m.on("cancel", m.close);
     m.on("go", async b => {
       b.disabled = true; b.textContent = "Renaming…";
       try {
-        const res = await api("/api/tools/rename/apply", { method: "POST", body: { path: r.path, renames: todo.map(e => ({ from: e.name, to: e.to })) } });
+        const res = await api("/api/tools/rename/apply", { method: "POST", body: { path: r.path, renames: todo.map(e => ({ from: e.name, to: e.to, folder: !!e.folder })) } });
         m.close();
         showRenameResult(res, r.path);
       } catch (err) { toast(err.message, "err"); b.disabled = false; b.textContent = "Rename"; }
@@ -2263,7 +2268,7 @@ async function renderRenamer(params) {
         ${bad ? `<p style="color:#ff8b8b">${bad} could not be ${undone ? "changed back" : "renamed"}; see below.</p>` : ""}
         <div class="ren-confirm"><table>${res.results.map(x => `<tr>
           <td>${x.ok ? "✓" : `<span style="color:#ff8b8b">✗</span>`}</td>
-          <td>${esc(x.from)}</td><td class="faint">→</td><td><b>${esc(x.to)}</b>${x.error ? `<div class="ren-err">${esc(x.error)}</div>` : ""}</td></tr>`).join("")}</table></div>
+          <td>${esc(x.from)}</td><td class="faint">→</td><td><b>${esc(x.to)}</b>${x.moved > 1 ? ` <span class="faint">(${x.moved} files moved in)</span>` : ""}${x.error ? `<div class="ren-err">${esc(x.error)}</div>` : ""}</td></tr>`).join("")}</table></div>
       </div>
       <div class="modal-foot">${res.undo ? `<button class="btn ghost" data-act="undo">Undo these renames</button>` : ""}
         <button class="btn primary" data-act="done">Done</button></div>`, { onClose: () => scan() });

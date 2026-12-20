@@ -1348,7 +1348,8 @@ def rename_scan():
         abort(400, "Choose a folder first")
     try:
         path, entries = renamer.scan(data["path"], files=bool(data.get("files")),
-                                     add_edition=data.get("add_edition", True) is not False)
+                                     add_edition=data.get("add_edition", True) is not False,
+                                     folders=bool(data.get("files")) and bool(data.get("folders")))
     except ValueError as e:
         abort(400, str(e))
     return jsonify({"path": path, "entries": entries})
