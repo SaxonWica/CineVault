@@ -1849,8 +1849,10 @@ def scan_import():
                 conn.execute(f"UPDATE items SET {', '.join(f'{c} = ?' for c in upd)}, scanned_at = datetime('now'), "
                              "subtitle = CASE WHEN ? IS NOT NULL AND (subtitle IS NULL OR subtitle = '' "
                              "  OR (subtitle = 'NoSub' AND ? = 'EN')) THEN ? ELSE subtitle END, "
-                             "audio = COALESCE(audio, ?), updated_at = datetime('now') "
-                             "WHERE id = ?", list(upd.values()) + [sub, sub, sub, lang, int(match_id)])
+                             "audio = COALESCE(audio, ?), "
+                             # a title moved into a "[PACK] X" folder gets X as collection when it has none
+                             "collection = COALESCE(NULLIF(collection, ''), ?), updated_at = datetime('now') "
+                             "WHERE id = ?", list(upd.values()) + [sub, sub, sub, lang, item.get("collection"), int(match_id)])
                 updated += 1
             else:
                 cols = list(item) + ["drive", "source", "meta_status", "scanned_at"]

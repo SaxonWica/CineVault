@@ -254,7 +254,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
   come back as `unknown_place` (kept unless ticked). Each import with a `path` stores it in `drives.last_scan_path`; `/api/drives/<label>/last_scan`
   gives it on the drive's current letter, and the drive's `root` now (via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
-  fields only; kind, collection, note, subtitle, IMDb match and poster are kept) and deletes `remove_ids`.
+  fields only; kind, collection, note, subtitle, IMDb match and poster are kept; an empty collection takes the scan's, so
+  a title moved into "[PACK] X" gets X) and deletes `remove_ids`.
   An entry paired by path whose newly parsed title differs from the catalogued and IMDb title gets change
   `title` (not for `match_source='manual'`, except a pack's running number left in the catalogued title,
   "05 - The Mysterious Island", which is always taken out): the import (`retitle`) takes the new title and an automatic
