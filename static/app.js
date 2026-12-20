@@ -1283,9 +1283,14 @@ async function renderWishlist() {
 }
 
 // Update Collection → Missing films: a TMDB franchise's films and which you have (any drive, any version).
+// kept a minute only: a scan or a fetch meanwhile can make a franchise complete
 const missingCache = {};
 async function loadMissing(cid) {
-  return missingCache[cid] || (missingCache[cid] = api(`/api/tools/collections/missing/${cid}`).catch(e => { delete missingCache[cid]; return { error: e.message }; }));
+  const c = missingCache[cid];
+  if (c && Date.now() - c.at < 60000) return c.p;
+  const p = api(`/api/tools/collections/missing/${cid}`).catch(e => { delete missingCache[cid]; return { error: e.message }; });
+  missingCache[cid] = { p, at: Date.now() };
+  return p;
 }
 function missingHtml(r, { all = false } = {}) {
   if (r.error) return `<div class="danger-text">${esc(r.error)}</div>`;
@@ -3465,12 +3470,14 @@ async function renderSettings() {
       Progress is saved as it goes, so you can stop at any time and pick up where you left off.</p>
       <div class="tiles" style="margin-bottom:14px">
         <div class="tile"><div class="k">Matched</div><div class="v" id="stMatched">${fmtInt(stats.matched)}</div></div>
-        <div class="tile"><div class="k">Not fetched</div><div class="v" id="stPending">${fmtInt(stats.pending)}</div></div>
+        <div class="tile"><div class="k">Not fetched</div><div class="v" id="stPending">${fmtInt(stats.pending)}</div>
+          ${stats.pending ? `<div class="s"><a href="#/library?meta=pending&view=table" style="color:var(--accent)">See which titles</a></div>` : ""}</div>
         <div class="tile"><div class="k">No match found</div><div class="v">${fmtInt(stats.not_found)}</div>
           <div class="s"><a href="#/library?meta=not_found&view=table" style="color:var(--accent)">Review and match by hand</a></div></div>
         <div class="tile"><div class="k">Doubtful matches</div><div class="v">${fmtInt(stats.suspect)}</div>
           <div class="s">${stats.suspect ? `<a href="#/review" style="color:var(--accent)">Review</a> · <a href="#" id="recheck" style="color:var(--accent)">Re-check automatically</a>` : "Few votes, wrong year or not a film"}</div></div>
-        <div class="tile"><div class="k">Ignored</div><div class="v">${fmtInt(stats.ignored)}</div></div>
+        <div class="tile"><div class="k">Ignored</div><div class="v">${fmtInt(stats.ignored)}</div>
+          ${stats.ignored ? `<div class="s"><a href="#/library?meta=ignored&view=table" style="color:var(--accent)">See which titles</a></div>` : ""}</div>
       </div>
       <div class="inline">
         <select id="bulkDriveSel"><option value="">All drives</option>${state.drives.map(d => `<option>${esc(d.label)}</option>`).join("")}</select>
