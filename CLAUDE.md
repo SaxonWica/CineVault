@@ -298,7 +298,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   matched to an IMDb series or episode: those are series folders or clips) with a
   `scan_path` on a connected drive (`drivetag.root_now`, once per drive), suggests `clean_title(IMDb title) [IMDb
   year]` plus what the current name has after the year, or for names not in that form the catalogue's tags
-  (`catalogue_tag`: language, NoSub, edition). Lists only names that differ; spelling fixes (`likely`) start
+  (`catalogue_tag`: language, NoSub, edition). Lists only names that differ other than in letter case; spelling fixes (`likely`) start
   ticked. Folders recording several items are skipped. Renaming updates `scan_path` / `scan_name` (and paths
   recorded inside the folder); undo restores files and records. Same pulsing red frame as the Renamer.
 - Extra tools → IMDb titles (`#/tools/imdbtitles?drive=<label>`, `/api/tools/imdbtitles`, `/apply`, `/undo`;

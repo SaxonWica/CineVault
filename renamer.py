@@ -298,8 +298,8 @@ def imdb_plan(conn, drive):
         r["path"] = path
         r["name"] = os.path.basename(path)
         r["suggested"] = imdb_name(r, r["name"])
-        if r["suggested"] == r["name"]:
-            continue
+        if r["suggested"].lower() == r["name"].lower():
+            continue                     # only the letter case differs ("Heart Of The Beast"): the same name
         cur = FORMAT_RX.match(os.path.splitext(r["name"])[0] if not r["is_dir"] else r["name"])
         cur_title = cur["title"] if cur else scanner.parse_name(r["name"])["title"]
         cur_year = int(cur["year"]) if cur else scanner.parse_name(r["name"])["year"]
