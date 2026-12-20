@@ -395,6 +395,9 @@ def _inherit(entries, quality, remark):
     return entries
 
 
+NOT_A_TITLE_BYTES = 100_000_000     # a folder without videos smaller than this is skipped
+
+
 def scan(path, progress=None):
     """Detect the titles in a folder. Returns a list of entries (nothing is written).
     progress(done, total, name) is called before each entry of the folder is read (it may raise to stop)."""
@@ -402,6 +405,9 @@ def scan(path, progress=None):
     if not os.path.isdir(path):
         raise ValueError(f"Folder not found: {path}")
     path_out, entries = _scan(path, progress)
+    # a small folder with no video in it is not a title: the disk maker's software ("Seagate", "WD SmartWare"),
+    # backups, notes. A film still packed in RAR files is big, so it stays.
+    entries = [e for e in entries if not (e.get("is_dir") and e.get("videos") == 0 and (e.get("size_bytes") or 0) < NOT_A_TITLE_BYTES)]
     entries = _inherit(entries, *folder_tags(path))
     anime_start = is_anime_path(path)
     for e in entries:

@@ -1461,6 +1461,16 @@ def imdbtitles_plan():
             abort(400, str(e))
 
 
+@app.post("/api/items/keep_name")
+def items_keep_name():
+    """{ids, keep}: keep the catalogued title and folder name of these titles (and their copies): IMDb titles and
+    IMDb folder names stop offering IMDb's. keep false offers it again."""
+    data = request.get_json(force=True) or {}
+    with db.connect() as conn:
+        n = renamer.keep_name(conn, data.get("ids"), data.get("keep", True) is not False)
+    return jsonify({"changed": n})
+
+
 @app.post("/api/tools/imdbtitles/apply")
 def imdbtitles_apply():
     """{drive, changes: [{ids, title?, year?}], copies}: give these catalogue entries IMDb's title and/or year."""

@@ -268,7 +268,7 @@ def imdb_plan(conn, drive):
         raise ValueError(f"Unknown drive {drive}")
     rows = [dict(r) for r in conn.execute(
         "SELECT i.id, i.title, i.year, i.kind, i.quality, i.remark, i.audio, i.subtitle, i.scan_path, i.imdb_id, "
-        "i.drive, i.poster_file, t.title AS imdb_title, t.year AS imdb_year_text, t.poster_local, t.poster_url "
+        "i.drive, i.poster_file, i.keep_name, t.title AS imdb_title, t.year AS imdb_year_text, t.poster_local, t.poster_url "
         "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
         f"WHERE i.drive = ? AND i.meta_status = 'matched' AND i.kind NOT IN {db.SERIES_SQL} AND i.scan_path IS NOT NULL "
         # a "movie" matched to an IMDb series is a series folder or a clip of one: IMDb's name does not fit it
@@ -281,8 +281,12 @@ def imdb_plan(conn, drive):
     shared = {}
     for r in rows:
         shared[_rel_key(r["scan_path"])] = shared.get(_rel_key(r["scan_path"]), 0) + 1
-    out, gone = [], 0
+    out, gone, kept = [], 0, []
     for r in rows:
+        if r["keep_name"]:                   # the user keeps this name ("Rumah Dara", not IMDb's "Macabre")
+            kept.append({"id": r["id"], "title": r["title"], "year": r["year"], "imdb_title": r["imdb_title"],
+                         "name": os.path.basename(r["scan_path"].rstrip("\\/"))})
+            continue
         r["imdb_year"] = _imdb_year(r["imdb_year_text"])
         if not r["imdb_title"] or not r["imdb_year"] or shared[_rel_key(r["scan_path"])] > 1:
             continue                     # no IMDb year, or several titles recorded in one folder
@@ -304,7 +308,7 @@ def imdb_plan(conn, drive):
             not cur_year or abs(cur_year - r["imdb_year"]) <= 1)
         r["only_year"] = db.norm(cur_title) == db.norm(clean_title(r["imdb_title"]))
         out.append(r)
-    return {"drive": drive, "root": root, "checked": len(rows), "not_found": gone, "entries": out}
+    return {"drive": drive, "root": root, "checked": len(rows), "not_found": gone, "entries": out, "kept": kept}
 
 
 def _rel_key(path):
@@ -463,7 +467,7 @@ def title_plan(conn, drive):
         raise ValueError(f"Unknown drive {drive}")
     rows = conn.execute(
         "SELECT i.id, i.title, i.year, i.kind, i.season, i.imdb_id, i.match_source, i.meta_status, i.poster_file, "
-        "i.drive, t.title AS imdb_title, t.year AS imdb_year_text, t.type AS imdb_type, t.imdb_votes, "
+        "i.drive, i.keep_name, t.title AS imdb_title, t.year AS imdb_year_text, t.type AS imdb_type, t.imdb_votes, "
         "t.poster_local, t.poster_url "
         "FROM items i JOIN titles t ON t.imdb_id = i.imdb_id "
         "WHERE i.drive = ? AND i.meta_status = 'matched' AND COALESCE(t.type, '') != 'episode' "
@@ -471,9 +475,14 @@ def title_plan(conn, drive):
     groups = {}
     for r in rows:
         groups.setdefault((r["imdb_id"], r["title"], r["year"]), []).append(dict(r))
-    out, checked = [], len(groups)
+    out, checked, kept = [], len(groups), []
     for (imdb_id, title, year), items in groups.items():
         r = items[0]
+        if any(x["keep_name"] for x in items):      # the user keeps this title: never offered IMDb's again
+            if (r["imdb_title"] or "").strip().lower() != (title or "").strip().lower():
+                kept.append({"id": r["id"], "ids": [x["id"] for x in items], "title": title, "year": year,
+                             "imdb_title": r["imdb_title"]})
+            continue
         series = db.is_series(r["kind"])
         imdb_title = (r["imdb_title"] or "").strip()
         imdb_year = None if series else _imdb_year(r["imdb_year_text"])
@@ -497,7 +506,24 @@ def title_plan(conn, drive):
                     "manual": r["match_source"] == "manual", "doubt": doubt,
                     "likely": r["match_source"] == "manual" or (close and not doubt),
                     "poster_file": r["poster_file"], "poster_local": r["poster_local"], "poster_url": r["poster_url"]})
-    return {"drive": drive, "checked": checked, "entries": out}
+    return {"drive": drive, "checked": checked, "entries": out, "kept": kept}
+
+
+def keep_name(conn, ids, keep=True):
+    """Keep (or stop keeping) the catalogued title and folder name of these items and their copies with the same
+    title and IMDb match on any drive. Returns the number of items changed."""
+    ids = [int(i) for i in ids or []]
+    if not ids:
+        return 0
+    rows = conn.execute(f"SELECT DISTINCT imdb_id, title FROM items WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    n = 0
+    for r in rows:
+        n += conn.execute("UPDATE items SET keep_name = ?, updated_at = datetime('now') WHERE title = ? AND imdb_id IS ?",
+                          (1 if keep else 0, r["title"], r["imdb_id"])).rowcount
+    n += conn.execute(f"UPDATE items SET keep_name = ? WHERE id IN ({','.join('?' * len(ids))}) AND keep_name IS NOT ?",
+                      [1 if keep else 0, *ids, 1 if keep else 0]).rowcount
+    conn.commit()
+    return n
 
 
 def title_apply(conn, drive, changes, copies=False):

@@ -306,7 +306,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   page lists one drive's matched entries (one per catalogued title: seasons and same-drive copies together; IMDb
   episodes skipped) whose title or year differs from IMDb's and sets IMDb's on the ticked ones. Series keep their
   years. Ticked at first (`likely`): confirmed (`match_source='manual'`) or a close spelling with a year at most one
-  off and no `doubt_reasons`. Optionally the same title (IMDb id, title, year) on other drives too. Catalogue only,
+  off and no `doubt_reasons`. Optionally the same title (IMDb id, title, year) on other drives too. "Keep my name" (both
+  this page and IMDb folder names; `POST /api/items/keep_name`, `renamer.keep_name`) sets `items.keep_name` on the title and
+  its copies (same title and IMDb id, any drive): it is never offered IMDb's title or folder name again ("Rumah Dara",
+  not "Macabre"); both pages list the kept ones (`kept`) with "Ask again". Catalogue only,
   no files, no `local_only`; undo tokens in memory like the Renamer's.
 - Extra tools → Update Collection (`#/tools/collections`, `/api/tools/collections`, `/apply`, `/undo`;
   `organize.collection_plan` / `collection_apply` / `collection_undo`): film franchises grouped as Organize does (one
@@ -454,6 +457,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   browser check on every request), javdb.com, fc2ppvdb.com and FC2's own store (robots.txt disallows Claude).
 - A film folder whose only sub-folders are `Extras` / `Specials` ("Hot Fuzz [2007]\\Extras") is one film, its size
   the whole folder: `has_season_subdirs` needs a numbered season; Extras / Specials only join a series that has one.
+- A folder with no video file under 100 MB (`scanner.NOT_A_TITLE_BYTES`) is not a title: the disk maker's "Seagate"
+  folder at a drive root, backups, notes. A rescan then offers to remove such entries recorded before.
 - A scan marks entries anime when the scan starts in an anime folder or the entry sits in one below it.
 - CSS colours derived from the accent use `rgba(var(--accent-rgb), a)` so the CineVaultX theme changes them too.
 

@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS items (
     episodes    TEXT,
     imdb_id     TEXT REFERENCES titles(imdb_id) ON DELETE SET NULL,
     poster_file TEXT,  -- custom poster for an item with no IMDb match
+    keep_name INTEGER DEFAULT 0,  -- 1: keep the catalogued title and folder name (IMDb titles / IMDb folder names skip it)
     match_source TEXT, -- auto | manual
     meta_status TEXT NOT NULL DEFAULT 'pending', -- pending | matched | not_found | ignored
     source      TEXT,
@@ -264,6 +265,8 @@ def init_db():
             conn.execute("ALTER TABLE items ADD COLUMN poster_file TEXT")
         if "match_source" not in have:
             conn.execute("ALTER TABLE items ADD COLUMN match_source TEXT")
+        if "keep_name" not in have:
+            conn.execute("ALTER TABLE items ADD COLUMN keep_name INTEGER DEFAULT 0")
         have_t = {r["name"] for r in conn.execute("PRAGMA table_info(titles)")}
         for col, ddl in (("tmdb_collection_id", "INTEGER"), ("tmdb_collection", "TEXT"), ("tmdb_checked_at", "TEXT"),
                          ("original_title", "TEXT"), ("original_language", "TEXT"), ("original_checked_at", "TEXT")):

@@ -1601,9 +1601,11 @@ async function renderFolderNames(params) {
   const ticked = new Set(list.filter(d => d.likely).map(d => d.id));
   let filter = "", onlyOdd = false;
   const body = $("#fnBody");
+  bindKeep(body, () => renderFolderNames(params));
   if (!list.length) {
     body.innerHTML = `<div class="empty"><h2>Every folder already has IMDb's name</h2>
-      <p>${plan.checked} matched films checked on ${esc(drive)}${plan.not_found ? `; ${plan.not_found} were not found where the last scan saw them (rescan the drive)` : ""}.</p></div>`;
+      <p>${plan.checked} matched films checked on ${esc(drive)}${plan.not_found ? `; ${plan.not_found} were not found where the last scan saw them (rescan the drive)` : ""}.</p></div>
+      ${keptHtml(plan.kept, "folder name")}`;
     return;
   }
   body.innerHTML = `
@@ -1616,6 +1618,7 @@ async function renderFolderNames(params) {
       <button class="btn small" data-fn="likely" title="Tick the spelling fixes">Tick spelling fixes</button>
       <label class="inline"><input type="checkbox" id="fnOdd"> Only really different names</label>
     </div>
+    ${keptHtml(plan.kept, "folder name")}
     <div class="rv-grid" id="fnGrid"></div>
     <div class="bulkbar scan-foot"><b id="fnCount"></b><span class="spacer" style="flex:1"></span>
       <button class="btn primary" id="fnGo"></button></div>`;
@@ -1647,6 +1650,7 @@ async function renderFolderNames(params) {
           ${p && ticked.has(d.id) ? `<div class="ren-err">${esc(p)}</div>` : ""}
           <div class="inline" style="margin-top:8px;gap:6px">
             <button class="btn small ghost" data-open>Open · Wrong movie?</button>
+            <button class="btn small ghost" data-keep="${d.id}" title="Keep this name (e.g. the Indonesian title); IMDb titles and IMDb folder names stop asking">Keep my name</button>
             ${d.to !== d.suggested ? `<button class="btn small ghost" data-reset>Back to IMDb's name</button>` : ""}
           </div>
         </div>
@@ -1728,6 +1732,29 @@ async function renderFolderNames(params) {
   draw();
 }
 
+// Names the user keeps (IMDb titles, IMDb folder names): a fold-out list with "Ask again" per title.
+function keptHtml(kept, what) {
+  if (!kept?.length) return "";
+  return `<details class="kept-list"><summary>${kept.length} ${kept.length === 1 ? "title keeps" : "titles keep"} your ${what} <span class="faint">(not offered IMDb's)</span></summary>
+    <div class="kept-rows">${kept.map(k => `<div class="kept-row"><b>${esc(k.name || k.title)}</b>${k.year ? ` <span class="faint">${esc(k.year)}</span>` : ""}
+      <span class="faint">· IMDb: ${esc(k.imdb_title || "")}</span>
+      <button class="btn small ghost" data-unkeep="${(k.ids || [k.id]).join(",")}">Ask again</button></div>`).join("")}</div></details>`;
+}
+function bindKeep(box, reload) {
+  box.addEventListener("click", async e => {
+    const keep = e.target.closest("[data-keep]"), un = e.target.closest("[data-unkeep]");
+    if (!keep && !un) return;
+    e.preventDefault(); e.stopPropagation();
+    const b = keep || un, ids = b.dataset.keep ? b.dataset.keep.split(",").map(Number) : b.dataset.unkeep.split(",").map(Number);
+    b.disabled = true;
+    try {
+      await api("/api/items/keep_name", { method: "POST", body: { ids, keep: !!keep } });
+      toast(keep ? "Kept: this name is not offered IMDb's again (also for its copies)" : "It is offered IMDb's name again", "ok");
+      reload();
+    } catch (err) { toast(err.message, "err"); b.disabled = false; }
+  }, true);
+}
+
 /* IMDb titles: give a drive's catalogue entries IMDb's title and year (the catalogue only; files are not touched). */
 async function renderImdbTitles(params) {
   const drives = (state.drives || []).filter(d => d.media !== "disc").map(d => d.label);
@@ -1748,8 +1775,10 @@ async function renderImdbTitles(params) {
   try { plan = await api(`/api/tools/imdbtitles?drive=${encodeURIComponent(drive)}`); }
   catch (e) { $("#itBody").innerHTML = `<div class="empty"><h2>Could not compare</h2><p>${esc(e.message)}</p></div>`; return; }
   const list = plan.entries, body = $("#itBody");
+  bindKeep(body, () => renderImdbTitles(params));
   if (!list.length) {
-    body.innerHTML = `<div class="empty"><h2>Every title already matches IMDb</h2><p>${plan.checked} matched titles checked on ${esc(drive)}.</p></div>`;
+    body.innerHTML = `<div class="empty"><h2>Every title already matches IMDb</h2><p>${plan.checked} matched titles checked on ${esc(drive)}.</p></div>
+      ${keptHtml(plan.kept, "title")}`;
     return;
   }
   const ticked = new Set(list.filter(d => d.likely).map(d => d.id));
@@ -1766,6 +1795,7 @@ async function renderImdbTitles(params) {
       <button class="btn small" data-it="likely">Tick the likely ones</button>
       <label class="inline"><input type="checkbox" id="itOdd"> Only unticked-at-first</label>
     </div>
+    ${keptHtml(plan.kept, "title")}
     <div class="rv-grid" id="itGrid"></div>
     <div class="bulkbar scan-foot"><b id="itCount"></b><span class="spacer" style="flex:1"></span>
       ${elsewhere ? `<label class="inline" title="Copies with the same catalogued title and IMDb match on other drives"><input type="checkbox" id="itCopies"> Also change copies on other drives</label>` : ""}
@@ -1797,7 +1827,9 @@ async function renderImdbTitles(params) {
           ${d.seasons ? `<div class="faint">${d.seasons} season${d.seasons === 1 ? "" : "s"} on this drive</div>` : ""}
           ${d.copies_elsewhere ? `<div class="faint">${d.copies_elsewhere} cop${d.copies_elsewhere === 1 ? "y" : "ies"} on other drives</div>` : ""}
           ${d.doubt.length ? `<div class="danger-text" style="font-size:12px;margin-top:4px">Doubtful match: ${esc(d.doubt.join(", "))}</div>` : ""}
-          <button class="btn small ghost" data-open style="margin-top:8px">Open · Wrong movie?</button>
+          <div class="inline" style="margin-top:8px;gap:6px">
+            <button class="btn small ghost" data-open>Open · Wrong movie?</button>
+            <button class="btn small ghost" data-keep="${d.ids.join(",")}" title="Keep this title (e.g. the Indonesian one); IMDb titles and IMDb folder names stop asking">Keep my name</button></div>
         </div>
       </div>`).join("") || `<div class="muted">Nothing matches the filter.</div>`;
     count();
