@@ -2350,6 +2350,7 @@ async function renderOrganize() {
         as your folders are by resolution. A film already on that drive in the same resolution (in one file or on two discs) is not moved, and extra copies
         stay where they are. Discs, 3D, TrueHD and UltraHD (2160p) copies are left alone: you keep those in their own places.</div></div></div>
     <div id="orgTmdb"></div>
+    <div id="orgAdvice"></div>
     <div class="tiles" id="orgTiles" style="margin:14px 0"></div>
     <div class="filters">
       <div class="seg" id="orgKind">
@@ -2475,7 +2476,59 @@ async function renderOrganize() {
     }, 1500);
   };
 
+  // Which drives to connect: the set of drives, as many as are connected now, that makes the most moves possible
+  // (swap one connected drive for another while that adds moves), and the one drive that adds the most if connected too.
+  const drawAdvice = () => {
+    const box = $("#orgAdvice");
+    if (!box) return;
+    const moves = data.groups.filter(g => !g.hidden && g.status !== "no_room").flatMap(movesOf);
+    if (!moves.length) { box.innerHTML = ""; return; }
+    const score = set => {
+      let n = 0, bytes = 0;
+      for (const m of moves) if (set.has(m.drive) && set.has(m.to)) { n++; bytes += m.size || 0; }
+      return { n, bytes };
+    };
+    const better = (a, b) => a.n > b.n || (a.n === b.n && a.bytes > b.bytes);
+    const involved = [...new Set(moves.flatMap(m => [m.drive, m.to]))];
+    const now = new Set(Object.keys(state.mounted || {}));
+    const base = score(now);
+    // swaps: start from what is connected, keep the swap that adds most, until none adds anything
+    let best = new Set(now), bestScore = base;
+    for (let round = 0; round < 20; round++) {
+      let pick = null;
+      for (const out of best) for (const inn of involved) {
+        if (best.has(inn)) continue;
+        const t = new Set(best); t.delete(out); t.add(inn);
+        const sc = score(t);
+        if (better(sc, pick ? pick.sc : bestScore)) pick = { t, sc };
+      }
+      if (!pick) break;
+      best = pick.t; bestScore = pick.sc;
+    }
+    const connect = [...best].filter(d => !now.has(d)).sort(), disconnect = [...now].filter(d => !best.has(d)).sort();
+    // one more drive on top of the connected ones
+    let add = null;
+    for (const d of involved) if (!now.has(d)) {
+      const t = new Set(now); t.add(d);
+      const sc = score(t);
+      if (sc.n > base.n && (!add || better(sc, add.sc))) add = { d, sc };
+    }
+    const idle = [...now].filter(d => !involved.includes(d)).sort();
+    const amount = sc => `<b>${fmtInt(sc.n)}</b> move${sc.n === 1 ? "" : "s"} (${fmtBytes(sc.bytes)})`;
+    const list = ds => ds.map(d => `<b>${esc(d)}</b>`).join(", ");
+    const lines = [];
+    lines.push(`With the ${fmtInt(now.size)} drive${now.size === 1 ? "" : "s"} connected now: ${amount(base)} of ${fmtInt(moves.length)} can be done.`);
+    if (connect.length) lines.push(`<span class="org-rec">Swap</span> Disconnect ${list(disconnect)} and connect ${list(connect)}:
+      ${amount(bestScore)} with the same number of drives.`);
+    if (add && (!connect.length || add.sc.n > bestScore.n || connect.length > 1 || connect[0] !== add.d))
+      lines.push(`<span class="org-rec">Add</span> Connect ${list([add.d])} as well: ${amount(add.sc)}.`);
+    if (!connect.length && !add) lines.push(`The connected drives already make the most moves possible.`);
+    if (idle.length) lines.push(`<span class="faint">Connected but not needed for any move: ${idle.map(esc).join(", ")}.</span>`);
+    box.innerHTML = `<div class="org-note org-advice"><b>Which drives to connect</b>${lines.map(l => `<div>${l}</div>`).join("")}</div>`;
+  };
+
   const draw = () => {
+    drawAdvice();
     const s = data.summary;
     $("#orgTiles").innerHTML = `
       <div class="tile"><div class="k">Spread groups</div><div class="v">${fmtInt(s.groups)}</div><div class="s">on more than one drive</div></div>

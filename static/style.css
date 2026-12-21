@@ -921,3 +921,7 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 
 /* Settings: IMDb's ratings file */
 .imdbr { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* Organize: which drives to connect */
+.org-advice { margin-top: 12px; display: grid; gap: 4px; }
+.org-advice .org-rec { margin-right: 4px; }

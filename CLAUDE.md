@@ -182,6 +182,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   groups are kept in the `organize_hidden` setting. The page marks each move possible now when both its drives are connected
   (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
   sorts ready groups first, and can show only those ("Only what can be done now", localStorage `cv.orgnow`).
+  "Which drives to connect" at the top (`drawAdvice`, browser only): how many moves the connected drives allow, the
+  swap of connected drives for others (same number connected; best swap repeated until none adds moves) that allows
+  the most, the one drive that adds the most if connected too, and connected drives no move needs.
   Move files… (per group, or "Move all that can be done now…"; `/api/organize/move`, `local_only`, `mover.py`): the
   server copies each title (folder, or a loose video with its "<name>.*" sidecars) into the folder where most of its
   Organize group already is on the target drive (`mover.target_folder`; the page sends `members` with every group move;
