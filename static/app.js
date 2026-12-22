@@ -2480,8 +2480,28 @@ function toastCollections(list) {
 async function renderOrganize() {
   view.innerHTML = `<div class="loading">Analysing your drives…</div>`;
   const kind = localStorage.getItem("cv.orgkind") || "all";
-  let [data] = await Promise.all([api(`/api/organize?kind=${kind}`), loadMounted()]);
+  let [data, moveNow] = await Promise.all([api(`/api/organize?kind=${kind}`), api("/api/organize/move").catch(() => null), loadMounted()]);
   let filter = "", showHidden = false, poll = null, onlyNow = localStorage.getItem("cv.orgnow") === "1";
+  // Titles in the running Move files job (id -> "current" | "queued" | "done"): their cards are greyed out and offer
+  // no Move files, so nothing is queued twice. Kept up to date by watchMoves' "cv:moves" event.
+  let moving = new Map();
+  const setMoving = s => {
+    const m = new Map();
+    if (s?.running) {
+      for (const r of s.results || []) if (r.ok) m.set(r.id, "done");
+      if (s.current) for (const id of [s.current.id, ...(s.current.along || [])]) m.set(id, "current");
+      for (const q of s.queue || []) for (const id of [q.id, ...(q.along || [])]) if (!m.has(id)) m.set(id, "queued");
+    }
+    const changed = [...m].join() !== [...moving].join();
+    moving = m;
+    return changed;
+  };
+  setMoving(moveNow || moveLast);
+  const onMoves = e => {
+    if (!document.body.contains($("#orgList"))) return document.removeEventListener("cv:moves", onMoves);
+    if (setMoving(e.detail) && e.detail.running) draw();     // the finish itself redraws the whole page
+  };
+  document.addEventListener("cv:moves", onMoves);
 
   view.innerHTML = `
     <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
@@ -2524,7 +2544,7 @@ async function renderOrganize() {
   const withFranchise = (g, m) => ({ ...m, members: g.members.map(x => x.id), ...(g.kind === "films" ? { collection: g.name } : {}) });
   // Can a move be done now? Only when both its drives are connected to the computer running CineVault.
   const online = d => !!(state.mounted || {})[d];
-  const canMove = m => online(m.drive) && online(m.to);
+  const canMove = m => online(m.drive) && online(m.to) && !moving.has(m.id);
   const readiness = g => {
     const all = g.hidden || g.status === "no_room" ? [] : movesOf(g);
     const now = all.filter(canMove).length;
@@ -2558,16 +2578,21 @@ async function renderOrganize() {
     else proposal = `${rec} Move ${g.moves.length} title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) to <b>${esc(g.target)}</b>
         <span class="faint">· ${fmtBytes(g.target_free)} free there</span>`;
     const r = readiness(g);
-    const ready = r.state === "ready" ? `<div class="org-ready ready">Can be done now: ${r.all === 1 ? "both drives are" : "every drive involved is"} connected</div>`
+    const mv = g.hidden ? [] : movesOf(g).map(m => moving.get(m.id)).filter(Boolean);
+    const busy = mv.length > 0;
+    const ready = busy ? `<div class="org-ready moving"><span class="job-dot"></span> ${mv.includes("current") ? "Moving now" : "Waiting to be moved"}:
+        ${mv.filter(x => x === "done").length} of ${mv.length} title${mv.length === 1 ? "" : "s"} done${mv.length < total ? ` · ${total - mv.length} more not queued (drives not connected)` : ""}
+        · <a href="#/moves">See progress</a></div>`
+      : r.state === "ready" ? `<div class="org-ready ready">Can be done now: ${r.all === 1 ? "both drives are" : "every drive involved is"} connected</div>`
       : r.state === "partly" ? `<div class="org-ready partly">${r.now} of ${r.all} moves can be done now · connect ${r.offline.map(esc).join(", ")} for the rest</div>`
       : r.state === "later" ? `<div class="org-ready later">Not possible now: connect ${r.offline.map(esc).join(", ")}</div>` : "";
-    return `<div class="org-card ${g.hidden ? "hidden-group" : ""} org-st-${r.state}" data-key="${esc(g.key)}">
+    return `<div class="org-card ${g.hidden ? "hidden-group" : ""} org-st-${r.state} ${busy ? "org-moving" : ""}" data-key="${esc(g.key)}">
       <div class="org-head">
         <h3>${esc(g.name)} <span class="org-res">${esc(g.res || "")}</span></h3>
         ${g.signals.map(s => `<span class="chip">${esc(s)}</span>`).join("")}
         <span class="faint">${g.titles} titles · ${g.entries} entries · ${fmtBytes(g.bytes)}</span>
         <span class="spacer"></span>
-        ${g.hidden ? `<button class="btn small" data-org="unhide">Show again</button>` : `
+        ${busy ? `<span class="chip">In progress</span>` : g.hidden ? `<button class="btn small" data-org="unhide">Show again</button>` : `
           ${total && g.status !== "no_room" ? (planned(g)
             ? `<button class="btn small" data-org="unplan">Remove from action plan</button>`
             : `<button class="btn small ghost" data-org="plan" title="Write &quot;Move to …&quot; in the action plan of these titles (asks first)">Add to action plan…</button>`) : ""}
@@ -2578,7 +2603,7 @@ async function renderOrganize() {
       <div class="org-drives">${g.drives.map(d => `<span class="org-drive ${d.drive === g.target ? "target" : ""} ${online(d.drive) ? "on" : ""}" title="${online(d.drive) ? "Connected" : "Not connected"}">
           <b>${esc(d.drive)}</b> ${d.titles} ${d.titles === 1 ? "entry" : "entries"} · ${fmtBytes(d.bytes)}</span>`).join("")}</div>
       <div class="org-proposal">${proposal}</div>
-      ${!g.hidden && g.choices?.length > 1 ? `<div class="org-pick"><label class="faint">Bring together on
+      ${!g.hidden && !busy && g.choices?.length > 1 ? `<div class="org-pick"><label class="faint">Bring together on
         <select class="plain" data-org-target>
           <option value="" ${g.chosen ? "" : "selected"}>${g.chosen ? "the recommended drive" : `${esc(g.target || "")} (recommended)`}</option>
           ${g.choices.filter(c => c.drive !== (g.chosen ? "" : g.target)).map(c => `<option value="${esc(c.drive)}" ${c.drive === g.chosen ? "selected" : ""}>${esc(c.drive)}: move ${c.moves} title${c.moves === 1 ? "" : "s"} (${fmtBytes(c.move_bytes)})${c.holds ? "" : " · holds none yet"}${c.fits ? "" : " · not enough free space"}</option>`).join("")}
@@ -2694,9 +2719,10 @@ async function renderOrganize() {
     // what can be done now first (all moves, then some), then the rest in the plan's own order
     const list = [...data.groups, ...(showHidden ? data.hidden : [])]
       .filter(g => !f || g.name.toLowerCase().includes(f) || g.members.some(m => m.title.toLowerCase().includes(f)))
-      .filter(g => !onlyNow || ["ready", "partly"].includes(readiness(g).state))
+      .filter(g => !onlyNow || ["ready", "partly"].includes(readiness(g).state) || movesOf(g).some(m => moving.has(m.id)))
       .map((g, i) => ({ g, i, r: readiness(g) }))
-      .sort((a, b) => RANK[a.r.state] - RANK[b.r.state] || (b.r.now - a.r.now) || a.i - b.i)
+      .map(x => ({ ...x, busy: movesOf(x.g).some(m => moving.has(m.id)) }))
+      .sort((a, b) => (b.busy - a.busy) || RANK[a.r.state] - RANK[b.r.state] || (b.r.now - a.r.now) || a.i - b.i)
       .map(x => x.g);
     $("#orgList").innerHTML = list.length ? list.map(card).join("")
       : `<div class="empty"><h2>${data.groups.length ? "Nothing matches" : "Everything is together"}</h2>
@@ -3933,6 +3959,7 @@ async function watchMoves() {
     } else chip.hidden = true;
   }
   moveLast = s || moveLast;
+  if (s) document.dispatchEvent(new CustomEvent("cv:moves", { detail: s }));     // the Organize page marks what is moving
   moveTimer = setTimeout(watchMoves, moveLast?.running ? 1500 : Date.now() < moveDoneUntil ? 5000 : 60000);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) watchMoves(); });

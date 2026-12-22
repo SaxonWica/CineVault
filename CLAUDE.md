@@ -205,7 +205,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   is refused. One title at a time in a background job (`mover.job`; top-bar `#moveChip`, `watchMoves`: speed, time
   left, Stop). The chip opens `#/moves` (`renderMoves`): the title being copied with its own progress
   (`current_done`), the waiting titles, each with Cancel (`DELETE /api/organize/move/<id>`, `mover.job.drop`; not the one
-  being copied), Cancel all waiting, Stop moving, and this job's results. When the whole queue is done the page plays a chime
+  being copied), Cancel all waiting, Stop moving, and this job's results. While a job runs, Organize cards with titles in it (queued, being copied or done) are greyed out
+  with "In progress" and no buttons, listed first (`setMoving`, `cv:moves` event from `watchMoves`); `canMove` skips them, so
+  nothing is queued twice (the server also ignores titles already queued). When the whole queue is done the page plays a chime
   (`sfxDone`, Web Audio; two falling notes if any failed, nothing after Stop); it keeps polling while the tab is hidden
   during a move, and the first click or key on any page opens the audio so browsers allow it. Files are written as `*.cvpart` with a `.cvmove.json` marker, so a stopped or interrupted move
   resumes (the copied part is hashed from the original again); the original is untouched until its copy checks out.

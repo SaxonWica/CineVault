@@ -951,3 +951,8 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 .org-pick { margin-top: 6px; font-size: 13px; }
 .org-pick select { width: auto; max-width: 460px; margin-left: 6px; padding: 3px 6px; font-size: 13px; }
 .org-rec.mine { color: #7cc4ff; border-color: rgba(124, 196, 255, .4); }
+.org-card.org-moving { opacity: .55; }
+.org-card.org-moving:hover { opacity: .8; }
+.org-card.org-moving button { pointer-events: none; }
+.org-ready.moving { color: var(--accent); background: rgba(var(--accent-rgb), .09); display: flex; align-items: center; gap: 6px; }
+.org-ready.moving a { color: var(--accent); text-decoration: underline; }
