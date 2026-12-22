@@ -1164,6 +1164,8 @@ const TOOLS = [
     text: "Film franchises with all their titles together on one drive get the franchise's name as their collection (\"Harry Potter\"), where they have none. You tick which franchises and can edit the name, and can undo it. Also lists the films of each franchise you are missing (TMDB)." },
   { id: "wishlist", name: "Wish List", icon: "♡",
     text: "Films to look for, added from Update Collection → Missing films. A film leaves the list by itself once a scan (or a movie info fetch) finds it on one of your drives." },
+  { id: "health", name: "Drive Health Check", icon: "♥",
+    text: "The health of every connected drive on one page: Windows' status and, with smartmontools installed, SMART details such as reallocated and pending sectors, temperature and age. Drives not connected show their last check." },
   { id: "sync", name: "Sync from server", icon: "⟳",
     text: "Copy the home server's catalogue onto this computer: its database (drives, titles, matches) and posters. Replaces what is here (a backup is kept). Video files are not copied." },
   { id: "subtitles", name: "Subtitle check", icon: `<span style="font-size:14px;font-weight:700">CC</span>`,
@@ -1899,12 +1901,100 @@ async function renderTools(parts, params) {
   if (parts[1] === "collections") return renderCollections(params);
   if (parts[1] === "sync") return renderSync();
   if (parts[1] === "wishlist") return renderWishlist();
+  if (parts[1] === "health") return renderHealthCheck();
   view.innerHTML = `
     <div class="page-head"><div><h1>Extra tools</h1>
       <div class="sub">Helpers for looking after the files themselves.</div></div></div>
     <div class="tool-grid">${TOOLS.filter(t => !(VAULT && t.lookup)).map(t => `
       <a class="tool-card" href="${t.href || `#/tools/${t.id}`}"><div class="tool-icon">${t.icon}</div>
         <div><h3>${esc(t.name)}</h3><p>${esc(t.text)}</p></div></a>`).join("")}</div>`;
+}
+
+/* Drive Health Check: every hard drive's health on one page; the connected ones are checked again, one at a time. */
+let healthRun = 0;                     // a newer visit stops the checks of an older one
+async function renderHealthCheck() {
+  const run = ++healthRun;
+  view.innerHTML = `<div class="loading">Loading drives…</div>`;
+  let list;
+  try { [list] = await Promise.all([api("/api/tools/health"), loadMounted()]); }
+  catch (e) { view.innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(e.message)}</p></div>`; return; }
+  const drives = list.drives, on = d => !!(state.mounted || {})[d.label];
+  const checking = new Set(), fresh = {}, failed = {};
+  view.innerHTML = `
+    <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
+    <div class="page-head"><div><h1>Drive Health Check</h1>
+      <div class="sub">Every connected drive is asked for its health, one after another (a sleeping disk takes a few seconds to spin up).
+        Drives that are not connected show their last check.</div></div>
+      <div class="inline"><button class="btn small ghost" id="hcRecheck" title="Check again which drives are connected">Recheck drives</button>
+        <button class="btn small primary" id="hcAll">Check all connected now</button></div></div>
+    <div class="tiles" id="hcTiles" style="margin:14px 0"></div>
+    <div id="hcProgress" class="faint" style="margin-bottom:10px"></div>
+    <div id="hcList"></div>`;
+
+  const last = d => fresh[d.label] || d.health;
+  const age = h => h?.checked_at ? Math.round((Date.now() - new Date(h.checked_at.replace(" ", "T"))) / 86400000) : null;
+  const row = d => {
+    const h = last(d), w = h?.windows || {}, sm = h?.smart && !h.smart.error ? h.smart : null;
+    const temp = sm?.temperature ?? w.temperature, hours = sm?.power_on_hours ?? w.power_on_hours;
+    const counts = sm?.counts ? Object.entries(sm.counts).filter(([, v]) => v).map(([k, v]) => `${esc(k)} ${fmtInt(v)}`) : [];
+    const state_ = checking.has(d.label) ? `<span class="hbadge">Checking…</span>`
+      : h ? `<span class="hbadge ${h.level}">${HEALTH_LABEL[h.level] || esc(h.level)}</span>` : `<span class="hbadge">Never checked</span>`;
+    const when = !h ? "" : fresh[d.label] ? "checked just now" : `last checked ${age(h) === 0 ? "today" : `${fmtInt(age(h))} day${age(h) === 1 ? "" : "s"} ago`}`;
+    return `<details class="hc-row ${on(d) ? "on" : "off"} ${h ? `lvl-${h.level}` : ""}">
+      <summary>
+        <span class="hc-state">${state_}</span>
+        <b class="hc-label">${esc(d.label)}</b>
+        <span class="hc-what">${esc([sm?.model || w.model || [d.brand, d.model].filter(Boolean).join(" "), d.capacity_bytes ? fmtBytes(d.capacity_bytes, 1) : ""].filter(Boolean).join(" · "))}</span>
+        <span class="hc-nums">${temp != null ? `<span title="Temperature">${temp} °C</span>` : ""}${hours != null ? `<span title="Powered on">${hours < 8766 ? `${fmtInt(hours)} h on` : `${(hours / 8766).toFixed(1)} years on`}</span>` : ""}</span>
+        <span class="hc-why">${failed[d.label] ? `<span class="danger-text">${esc(failed[d.label])}</span>` : esc((h?.reasons || []).join(" · ") || counts.join(" · "))}</span>
+        <span class="hc-when faint">${on(d) ? "" : `<span class="chip">Not connected</span> `}${when}</span>
+      </summary>
+      <div class="hc-body">${h ? healthHtml(h) : `<span class="faint">${on(d) ? "Not checked yet." : "Never checked: connect the drive to the computer running CineVault."}</span>`}</div>
+    </details>`;
+  };
+  const RANK = { failing: 0, watch: 1, unknown: 2, ok: 3 };
+  const draw = () => {
+    if (run !== healthRun || !$("#hcList")) return;
+    const lv = d => last(d)?.level || "none";
+    const n = l => drives.filter(d => on(d) && lv(d) === l).length;
+    const conn = drives.filter(on);
+    $("#hcTiles").innerHTML = `
+      <div class="tile"><div class="k">Connected</div><div class="v">${fmtInt(conn.length)}</div><div class="s">of ${fmtInt(drives.length)} hard drives</div></div>
+      <div class="tile"><div class="k">Healthy</div><div class="v" style="color:var(--ok)">${fmtInt(n("ok"))}</div></div>
+      <div class="tile"><div class="k">Watch</div><div class="v" style="color:#f0b44c">${fmtInt(n("watch"))}</div><div class="s">early signs of wear</div></div>
+      <div class="tile"><div class="k">Failing</div><div class="v" style="color:var(--danger)">${fmtInt(n("failing"))}</div><div class="s">copy its titles off</div></div>
+      <div class="tile"><div class="k">Unknown</div><div class="v">${fmtInt(n("unknown") + n("none"))}</div><div class="s">could not be read</div></div>`;
+    const sort = arr => arr.sort((a, b) => (RANK[lv(a)] ?? 4) - (RANK[lv(b)] ?? 4) || a.label.localeCompare(b.label, undefined, { numeric: true }));
+    const off = sort(drives.filter(d => !on(d)));
+    $("#hcList").innerHTML = (conn.length ? `<div class="hc-list">${sort(conn).map(row).join("")}</div>`
+        : `<div class="empty"><h2>No drive is connected</h2><p>Connect drives to the computer running CineVault and press Recheck drives.</p></div>`)
+      + (off.length ? `<details class="hc-offline"><summary>Not connected: ${fmtInt(off.length)} drive${off.length === 1 ? "" : "s"} (last check)</summary>
+          <div class="hc-list">${off.map(row).join("")}</div></details>` : "");
+  };
+  const checkAll = async () => {
+    const todo = drives.filter(on);
+    $("#hcAll").disabled = true;
+    for (const [i, d] of todo.entries()) {
+      if (run !== healthRun || !$("#hcList")) return;
+      checking.add(d.label); delete failed[d.label];
+      $("#hcProgress").textContent = `Checking ${d.label} (${i + 1} of ${todo.length})…`;
+      draw();
+      try {
+        const r = await api(`/api/drives/${encodeURIComponent(d.label)}/health`, { method: "POST" });
+        if (r.connected) fresh[d.label] = r.result;
+        else failed[d.label] = "Not connected any more";
+      } catch (e) { failed[d.label] = e.message; }
+      checking.delete(d.label);
+      draw();
+    }
+    if (run !== healthRun || !$("#hcList")) return;
+    $("#hcProgress").textContent = todo.length ? `Checked ${todo.length} drive${todo.length === 1 ? "" : "s"}.` : "";
+    $("#hcAll").disabled = false;
+  };
+  $("#hcAll").onclick = checkAll;
+  $("#hcRecheck").onclick = async e => { e.target.disabled = true; await loadMounted(); draw(); e.target.disabled = false; toast(`${Object.keys(state.mounted || {}).length} drives connected`, "ok"); };
+  draw();
+  checkAll();
 }
 
 /* Sync from server: copy another CineVault's catalogue (database and posters) onto this one. */

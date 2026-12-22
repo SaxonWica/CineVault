@@ -270,12 +270,17 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   other computers' shares cannot be checked), then volume GUID -> `Get-Partition` -> disk number. Reads Windows'
   `Get-PhysicalDisk` health (plus reliability counters with admin rights) and, when smartmontools' `smartctl` is
   found (PATH, Program Files, or the `smartctl_path` setting), `smartctl -j -a /dev/pdN` (again with `-d sat` for USB
-  bridges; needs admin). Verdict `ok` / `watch` (reallocated, pending, uncorrectable sectors > 0, hot, Windows
-  warning) / `failing` (SMART failed, Unhealthy) / `unknown`; counts that rose since the last check say so. The last
+  bridges; needs admin). Verdict `ok` / `watch` (reallocated, pending, uncorrectable sectors > 0, hot, a temperature attribute past its
+  limit only in the past, Windows warning; stored checks are judged again by `health.relevel`) / `failing` (SMART failed, Unhealthy) / `unknown`; counts that rose since the last check say so. The last
   check is kept in `drives.health` (JSON) / `health_at` and shown when the drive is not connected.
   A check also fills the drive's empty brand, model, serial and purchased (`health.disk_facts`: SMART's model and
   serial before Windows' (which may be the USB enclosure's), brand from model family/name, purchased = today minus
   power-on hours); typed values are never replaced, and the open Edit window shows the filled values so Save keeps them.
+- Extra tools → Drive Health Check (`#/tools/health`, `renderHealthCheck`; `GET /api/tools/health` lists every hdd
+  drive with its last check): on opening, the page checks every connected drive again one at a time (`POST
+  /api/drives/<label>/health`, which also keeps the result and fills empty brand/model/serial/purchased), sorted
+  failing, watch, unknown, healthy; each row opens the full report (`healthHtml`). Drives not connected are listed
+  collapsed with their last check. "Check all connected now" runs it again.
 - Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):
   renames folders (and optionally loose video files) in one folder to `Title [Year]`, plus a tag for 3D,
   TrueHD, 2160p and `WebR`. Every web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is one thing:

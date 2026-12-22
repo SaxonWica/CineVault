@@ -406,7 +406,20 @@ def drive_health(label):
         d = conn.execute("SELECT health FROM drives WHERE label = ?", (label,)).fetchone()
     if not d:
         abort(404, f"Unknown drive {label}")
-    return jsonify(json.loads(d["health"]) if d["health"] else None)
+    return jsonify(health.relevel(json.loads(d["health"])) if d["health"] else None)
+
+
+@app.get("/api/tools/health")
+def all_drive_health():
+    """Extra tools → Drive Health Check: every hard drive with its last health check (the page checks the
+    connected ones again, one at a time, with POST /api/drives/<label>/health)."""
+    with db.connect() as conn:
+        out = [{"label": r["label"], "status": r["status"], "brand": r["brand"], "model": r["model"],
+                "capacity_bytes": r["capacity_bytes"], "purchased": r["purchased"], "health_at": r["health_at"],
+                "health": health.relevel(json.loads(r["health"])) if r["health"] else None}
+               for r in conn.execute("SELECT label, status, brand, model, capacity_bytes, purchased, health, health_at "
+                                     "FROM drives WHERE media = 'hdd' ORDER BY label COLLATE NOCASE")]
+    return jsonify({"drives": out})
 
 
 @app.post("/api/drives/<path:label>/health")
@@ -422,7 +435,7 @@ def check_drive_health(label):
     previous = json.loads(d["health"]) if d["health"] else None
     root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], d["last_scan_path"])
     if not root:
-        return jsonify({"connected": False, "last": previous})
+        return jsonify({"connected": False, "last": health.relevel(previous)})
     result = health.check(root, smartctl_path, previous)
     filled = {}
     if result.get("windows") or result.get("smart"):      # keep checks that reached the disk

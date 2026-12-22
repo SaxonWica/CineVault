@@ -209,6 +209,15 @@ def smart(exe, number):
     return out
 
 
+def relevel(h):
+    """A stored check judged by today's rules (a past temperature limit used to count as failing)."""
+    sm = (h or {}).get("smart")
+    if h and sm and "error" not in sm and sm.get("failed_attrs"):
+        h = dict(h)
+        h["level"], h["reasons"] = verdict(h.get("windows"), sm)
+    return h
+
+
 def verdict(win, sm, previous=None):
     """('ok' | 'watch' | 'failing' | 'unknown', reasons)."""
     level, reasons = "ok", []
@@ -224,7 +233,11 @@ def verdict(win, sm, previous=None):
         if sm.get("passed") is False:
             bump("failing", "The disk's own SMART check says it is failing. Copy what matters off it now.")
         for a in sm.get("failed_attrs", []):
-            bump("failing", f"SMART attribute past its limit: {a}.")
+            if "temperature" in a.lower() and a.endswith("(past)"):
+                # it got too hot at some time: a warning, not a disk wearing out
+                bump("watch", f"The disk was hotter than its limit at some time ({a}). Give it more air.")
+            else:
+                bump("failing", f"SMART attribute past its limit: {a}.")
         prev = ((previous or {}).get("smart") or {}).get("counts") or {}
         for name, n in sm["counts"].items():
             if n:

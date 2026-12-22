@@ -925,3 +925,18 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 /* Organize: which drives to connect */
 .org-advice { margin-top: 12px; display: grid; gap: 4px; }
 .org-advice .org-rec { margin-right: 4px; }
+
+/* Extra tools → Drive Health Check */
+.hc-list { display: grid; gap: 6px; }
+.hc-row { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.hc-row.lvl-failing { border-color: rgba(239, 91, 91, .55); }
+.hc-row.lvl-watch { border-color: rgba(240, 180, 76, .45); }
+.hc-row summary { display: grid; grid-template-columns: 120px 90px minmax(180px, 1.2fr) 170px minmax(160px, 2fr) auto; gap: 12px;
+  align-items: center; padding: 10px 14px; cursor: pointer; list-style: none; }
+.hc-row summary::-webkit-details-marker { display: none; }
+.hc-nums { display: flex; gap: 10px; color: var(--muted); font-size: 13px; }
+.hc-what, .hc-why { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hc-when { font-size: 12px; text-align: right; white-space: nowrap; }
+.hc-body { padding: 4px 16px 14px; border-top: 1px solid var(--line); }
+.hc-offline { margin-top: 18px; }
+.hc-offline > summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
