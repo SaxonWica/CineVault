@@ -421,6 +421,17 @@ def drive_space(label):
             abort(400, str(e))
 
 
+@app.post("/api/drives/<path:label>/recycle_bin")
+def drive_empty_recycle_bin(label):
+    """Empty the drive's $RECYCLE.BIN for good (every account's part)."""
+    local_only("Emptying a Recycle Bin")
+    with db.connect() as conn:
+        try:
+            return jsonify(diskspace.empty_recycle_bin(conn, label))
+        except (ValueError, OSError) as e:
+            abort(400, str(e))
+
+
 @app.get("/api/tools/health")
 def all_drive_health():
     """Extra tools → Drive Health Check: every hard drive with its last health check (the page checks the

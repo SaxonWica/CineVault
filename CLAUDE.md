@@ -292,6 +292,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`shutil.disk_usage`; Explorer counts in GiB), what the catalogued titles take on disk, and every folder or file that
   is not a catalogued title (folders above titles are walked into), biggest first, with notes for `$RECYCLE.BIN`,
   `System Volume Information` and leftovers of an unfinished move (`*.cvpart`). Under 1 MB is not listed.
+  The `$RECYCLE.BIN` row has "Empty this Recycle Bin…" (`POST /api/drives/<label>/recycle_bin`, `local_only`,
+  `diskspace.empty_recycle_bin`): deletes for good everything inside that folder at the disk root, every account's
+  `S-1-5-…` part (other computers' and accounts' too, which no Recycle Bin window shows; needs admin rights for those).
 - Extra tools → Drive Health Check (`#/tools/health`, `renderHealthCheck`; `GET /api/tools/health` lists every hdd
   drive with its last check): on opening, the page checks every connected drive again one at a time (`POST
   /api/drives/<label>/health`, which also keeps the result and fills empty brand/model/serial/purchased), sorted

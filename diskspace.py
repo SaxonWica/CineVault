@@ -41,7 +41,7 @@ def _size(path, errors):
     return total
 
 
-def check(conn, label):
+def _drive_root(conn, label):
     d = conn.execute("SELECT label, capacity_bytes, disk_id, last_root, last_scan_path FROM drives WHERE label = ?",
                      (label,)).fetchone()
     if not d:
@@ -52,6 +52,50 @@ def check(conn, label):
     root, _ = drivetag.root_now(label, d["disk_id"], d["last_root"], sample)
     if not root:
         raise ValueError(f"{label} is not connected to the computer running CineVault.")
+    return d, rows, root
+
+
+def empty_recycle_bin(conn, label):
+    """Delete everything in the drive's $RECYCLE.BIN for good: every account's part, also those of other computers
+    and accounts that no Recycle Bin window shows. Only that folder at the disk root is touched (a share of this
+    computer is followed to its own disk). Windows makes a fresh one when something is next deleted there."""
+    import filedelete
+    _d, _rows, root = _drive_root(conn, label)
+    local = filedelete._local(root.rstrip("\\/") + "\\")
+    name = next((e.name for e in os.scandir(local) if e.name.lower() == "$recycle.bin" and e.is_dir()), None)
+    if not name:
+        return {"drive": label, "path": os.path.join(root, "$RECYCLE.BIN"), "freed": 0, "left": 0, "found": False}
+    path = os.path.join(local, name)
+    errors = []
+    before = _size(path, errors)
+    free_before = shutil.disk_usage(local).free
+
+    def writable(func, p, _exc):
+        try:
+            os.chmod(p, 0o666)                  # read-only/system files would stop the delete
+            func(p)
+        except OSError:
+            errors.append(p)
+    with os.scandir(path) as it:
+        entries = list(it)
+    for e in entries:                           # one folder per account (S-1-5-21-…), plus desktop.ini
+        try:
+            if e.is_dir(follow_symlinks=False):
+                shutil.rmtree(e.path, onexc=writable)
+            else:
+                os.chmod(e.path, 0o666)
+                os.remove(e.path)
+        except OSError:
+            errors.append(e.path)
+    left_errors = []
+    left = _size(path, left_errors) if os.path.exists(path) else 0
+    return {"drive": label, "path": os.path.join(root, name), "found": True, "before": before, "left": left,
+            "freed": max(shutil.disk_usage(local).free - free_before, 0), "disk_free": shutil.disk_usage(local).free,
+            "problems": len(errors) + len(left_errors)}
+
+
+def check(conn, label):
+    d, rows, root = _drive_root(conn, label)
     usage = shutil.disk_usage(root)
 
     # catalogued places on this disk, relative to its root, and every folder above them

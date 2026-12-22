@@ -591,6 +591,7 @@ async function checkSpace(label) {
   catch (e) { out.innerHTML = `<div class="danger-text">${esc(e.message)}</div>`; return; }
   const gib = b => `${(b / 2 ** 30).toFixed(1)} GB`;
   const gap = r.catalogue_free != null ? r.catalogue_free - r.disk_free : null;
+  const isBin = o => o.kind === "system" && /[\\/]\$recycle\.bin$/i.test(o.path);
   const KIND = { system: "Windows", move: "Unfinished move", folder: "Folder", file: "File", unreadable: "Unreadable" };
   out.classList.remove("faint");
   out.innerHTML = `
@@ -602,12 +603,27 @@ async function checkSpace(label) {
     </div>
     ${gap != null && gap > 1e9 ? `<p>The catalogue thinks <b>${fmtBytes(gap)}</b> more is free than the disk says. ${r.capacity > r.disk_total ? `Part of it: the capacity ${fmtBytes(r.capacity)} is more than the disk's formatted size ${fmtBytes(r.disk_total)}. ` : ""}What takes it is listed below: things on the disk that are not catalogued titles.</p>` : ""}
     ${r.other.length ? `<table class="space-list"><thead><tr><th>Not a catalogued title</th><th class="num">Size</th></tr></thead><tbody>
-      ${r.other.map(o => `<tr><td><code>${esc(o.path)}</code>${o.note ? `<div class="faint"><span class="chip ${o.kind === "move" || o.kind === "system" ? "warn" : ""}">${esc(KIND[o.kind] || o.kind)}</span> ${esc(o.note)}</div>` : ""}</td>
-        <td class="num">${o.bytes == null ? "?" : fmtBytes(o.bytes)}</td></tr>`).join("")}</tbody></table>
+      ${r.other.map(o => `<tr><td><code>${esc(o.path)}</code>${o.note ? `<div class="faint"><span class="chip ${o.kind === "move" || o.kind === "system" ? "warn" : ""}">${esc(KIND[o.kind] || o.kind)}</span> ${esc(o.note)}</div>` : ""}
+          ${isBin(o) && o.bytes ? `<button class="btn small danger-ghost" data-empty-bin style="margin-top:6px" title="Delete everything in it for good, every account's part">Empty this Recycle Bin…</button>` : ""}</td>
+        <td class="num" ${isBin(o) ? "data-bin-size" : ""}>${o.bytes == null ? "?" : fmtBytes(o.bytes)}</td></tr>`).join("")}</tbody></table>
       ${r.other_count > r.other.length ? `<div class="faint">and ${fmtInt(r.other_count - r.other.length)} smaller ones</div>` : ""}
       ${r.small_bytes ? `<div class="faint">Files under 1 MB (${fmtBytes(r.small_bytes)} together) are not listed.</div>` : ""}` : `<p class="faint">Nothing on the disk besides the catalogued titles.</p>`}
     ${r.missing_count ? `<p class="faint">${fmtInt(r.missing_count)} catalogued title${r.missing_count === 1 ? " is" : "s are"} not at their recorded place (${r.missing.slice(0, 5).map(x => esc(x.title)).join(", ")}${r.missing_count > 5 ? "…" : ""}): rescan the drive.</p>` : ""}
     ${r.unreadable ? `<p class="faint">${fmtInt(r.unreadable)} folders or files could not be read (Windows keeps some to itself), so their size is not counted.</p>` : ""}`;
+  const binBtn = $("[data-empty-bin]", out);
+  if (binBtn) binBtn.onclick = async () => {
+    const bin = r.other.find(isBin);
+    if (!confirm(`Empty the Recycle Bin of ${label}?\n\n${fmtBytes(bin.bytes)} in ${bin.path} is deleted for good: the files of every account and every computer that deleted something on this disk, also the ones no Recycle Bin window shows. They cannot be restored.`)) return;
+    binBtn.disabled = true;
+    binBtn.textContent = "Emptying…";
+    try {
+      const x = await api(`/api/drives/${encodeURIComponent(label)}/recycle_bin`, { method: "POST" });
+      $("[data-bin-size]", out).textContent = fmtBytes(x.left || 0);
+      binBtn.remove();
+      toast(`${label}: Recycle Bin emptied, ${fmtBytes(x.freed || x.before - x.left)} freed · ${fmtBytes(x.disk_free)} free now`, "ok");
+      if (x.left) toast(`${fmtBytes(x.left)} could not be deleted (${fmtInt(x.problems)} items): CineVault may need to run as administrator`, "err");
+    } catch (e) { toast(e.message, "err"); binBtn.disabled = false; binBtn.textContent = "Empty this Recycle Bin…"; }
+  };
 }
 
 // One disk health check (health.py) as a small report: verdict, what the disk is, the numbers that matter.
