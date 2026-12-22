@@ -2530,13 +2530,16 @@ async function renderOrganize() {
     const total = movesOf(g).length;
     const roomBytes = (g.make_room || []).reduce((a, m) => a + m.size, 0);
     let proposal;
+    const rec = g.chosen ? `<span class="org-rec mine">Your choice</span>` : `<span class="org-rec">Recommendation</span>`;
     if (g.hidden) proposal = `<span class="faint">Hidden: left out of the plan.</span>`;
-    else if (g.status === "no_room") proposal = `<span class="org-warn">No drive has room for this group.</span>
+    else if (g.status === "no_room") proposal = g.chosen
+        ? `<span class="org-warn">${esc(g.chosen)} has no room for this group.</span> It would need ${fmtBytes(g.short_by)} more free space, and the other titles on it cannot be moved elsewhere.`
+        : `<span class="org-warn">No drive has room for this group.</span>
         ${g.target ? `${esc(g.target)} would need ${fmtBytes(g.short_by)} more free space, and the other titles on it cannot be moved elsewhere.` : ""}`;
-    else if (g.status === "make_room") proposal = `<span class="org-rec">Recommendation</span> <b>${esc(g.target)}</b> is full: first move ${g.make_room.length} other
+    else if (g.status === "make_room") proposal = `${rec} <b>${esc(g.target)}</b> is full: first move ${g.make_room.length} other
         title${g.make_room.length === 1 ? "" : "s"} (${fmtBytes(roomBytes)}) off it, then move ${g.moves.length}
         title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) onto it.`;
-    else proposal = `<span class="org-rec">Recommendation</span> Move ${g.moves.length} title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) to <b>${esc(g.target)}</b>
+    else proposal = `${rec} Move ${g.moves.length} title${g.moves.length === 1 ? "" : "s"} (${fmtBytes(g.move_bytes)}) to <b>${esc(g.target)}</b>
         <span class="faint">· ${fmtBytes(g.target_free)} free there</span>`;
     const r = readiness(g);
     const ready = r.state === "ready" ? `<div class="org-ready ready">Can be done now: ${r.all === 1 ? "both drives are" : "every drive involved is"} connected</div>`
@@ -2558,7 +2561,12 @@ async function renderOrganize() {
       </div>
       <div class="org-drives">${g.drives.map(d => `<span class="org-drive ${d.drive === g.target ? "target" : ""} ${online(d.drive) ? "on" : ""}" title="${online(d.drive) ? "Connected" : "Not connected"}">
           <b>${esc(d.drive)}</b> ${d.titles} ${d.titles === 1 ? "entry" : "entries"} · ${fmtBytes(d.bytes)}</span>`).join("")}</div>
-      <div class="org-proposal">${proposal}</div>${ready}
+      <div class="org-proposal">${proposal}</div>
+      ${!g.hidden && g.choices?.length > 1 ? `<div class="org-pick"><label class="faint">Bring together on
+        <select class="plain" data-org-target>
+          <option value="" ${g.chosen ? "" : "selected"}>${g.chosen ? "the recommended drive" : `${esc(g.target || "")} (recommended)`}</option>
+          ${g.choices.filter(c => c.drive !== (g.chosen ? "" : g.target)).map(c => `<option value="${esc(c.drive)}" ${c.drive === g.chosen ? "selected" : ""}>${esc(c.drive)}: move ${c.moves} title${c.moves === 1 ? "" : "s"} (${fmtBytes(c.move_bytes)})${c.holds ? "" : " · holds none yet"}${c.fits ? "" : " · not enough free space"}</option>`).join("")}
+        </select></label></div>` : ""}${ready}
       ${!g.hidden && total ? `<table class="org-moves"><tbody>${moveRows(g.make_room || [], true)}${moveRows(g.moves || [], false)}</tbody></table>` : ""}
       <details class="org-members"><summary>All ${g.entries} entries</summary>
         <table class="org-moves"><tbody>${g.members.map(m => `<tr>
@@ -2707,6 +2715,19 @@ async function renderOrganize() {
     if (!confirm(`Add every recommendation to the action plan?\n\nThis writes "Move to <drive>" in the Action plan column of ${moves.length} titles (${groups.length} groups). Nothing is moved.`)) return;
     try { await apply("plan", moves, `${moves.length} moves added to the action plan`); } catch (e) { toast(e.message, "err"); }
   };
+  $("#orgList").addEventListener("change", async e => {
+    const sel = e.target.closest("[data-org-target]");
+    if (!sel) return;
+    const key = sel.closest(".org-card").dataset.key;
+    const g = data.groups.find(x => x.key === key);
+    sel.disabled = true;
+    try {
+      if (g && planned(g)) await api("/api/organize/apply", { method: "POST", body: { action: "unplan", moves: movesOf(g).map(m => ({ id: m.id, to: m.to })) } });
+      await api("/api/organize/target", { method: "POST", body: { key, drive: sel.value } });
+      toast(sel.value ? `${g?.name || "This group"} will be brought together on ${sel.value}` : `${g?.name || "This group"}: back to the recommended drive`, "ok");
+      await reload();
+    } catch (err) { toast(err.message, "err"); sel.disabled = false; }
+  });
   $("#orgList").addEventListener("click", async e => {
     const open = e.target.closest("[data-open]");
     if (open) { e.preventDefault(); return openItem(Number(open.dataset.open)); }
@@ -3857,7 +3878,8 @@ let moveTimer = null, moveLast = null, moveDoneUntil = 0;
 async function watchMoves() {
   clearTimeout(moveTimer);
   let s = null;
-  try { s = document.hidden ? moveLast : await api("/api/organize/move"); } catch { /* another computer: not offered */ }
+  // keeps asking while hidden during a move, so the finish sound plays even when another tab is in front
+  try { s = document.hidden && !moveLast?.running ? moveLast : await api("/api/organize/move"); } catch { /* another computer: not offered */ }
   const chip = $("#moveChip");
   if (s && chip) {
     if (moveLast?.running && !s.running) {            // just finished
@@ -3867,6 +3889,7 @@ async function watchMoves() {
       for (const r of s.results.filter(r => r.warning)) toast(`${r.name}: ${r.warning}`, "err");
       if (location.hash.startsWith("#/organize")) renderOrganize();
       if (location.hash.startsWith("#/moves")) renderMoves();
+      if (!/^Stopped/.test(s.message || "")) sfxDone(s.results.some(r => r.error || r.warning));
     }
     const all = s.results.length + s.queue.length + (s.current ? 1 : 0);
     if (s.running) {
@@ -4956,6 +4979,22 @@ function sfxClank(delay = 0, heavy = true) {
   [1, 2.76, 5.40, 8.93, 13.34].forEach((k, i) =>
     sfxTone(ac, out, i ? "sine" : "triangle", base * k, base * k * 0.985, t, (heavy ? 0.9 : 0.35) / (1 + i * 0.5), 0.22 / (1 + i)));
 }
+// the whole Move files queue is done: a bright rising three-note chime, or two falling notes when some failed
+function sfxDone(bad = false) {
+  const ac = sfx();
+  if (!ac) return;
+  const t = ac.currentTime + 0.05, out = ac.createGain();
+  out.gain.value = 0.5;
+  out.connect(ac.destination);
+  const notes = bad ? [587.3, 415.3] : [659.3, 830.6, 987.8];
+  notes.forEach((f, i) => {
+    sfxTone(ac, out, "sine", f, f, t + i * 0.16, bad ? 0.5 : 0.7, 0.35);
+    sfxTone(ac, out, "sine", f * 2, f * 2, t + i * 0.16, 0.3, 0.06);
+  });
+}
+// Browsers allow sound only after the user acted on the page: the first click or key opens the audio, so a move
+// that finishes later (started from another page load, or after a reload) can still be heard.
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => { if (!SFX_AC) sfx(); }, { once: true, capture: true });
 // an old TV switching off: an electric buzz that sags, a whine falling away and a click
 function sfxBzzt() {
   const ac = sfx();

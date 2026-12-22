@@ -948,3 +948,6 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 .space-list th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px; }
 .space-list td { padding: 6px; border-top: 1px solid var(--line); vertical-align: top; word-break: break-all; }
 .space-list td.num, .space-list th.num { text-align: right; white-space: nowrap; }
+.org-pick { margin-top: 6px; font-size: 13px; }
+.org-pick select { width: auto; max-width: 460px; margin-left: 6px; padding: 3px 6px; font-size: 13px; }
+.org-rec.mine { color: #7cc4ff; border-color: rgba(124, 196, 255, .4); }

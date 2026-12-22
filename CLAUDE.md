@@ -185,7 +185,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Move files title, at the end of the TMDB franchise look-up, and 30 s after server start. TMDB names lose
   " Collection" and trailing dashes (`franchise_name`: "Comic 8 - Collection" -> "Comic 8").
   Buttons write "Move to <drive>" into `action_plan`, or record the move after the files were moved; hidden
-  groups are kept in the `organize_hidden` setting. The page marks each move possible now when both its drives are connected
+  groups are kept in the `organize_hidden` setting. Each card's "Bring together on" picker (`choices`: every target drive with its
+  moves and bytes) overrides the recommended drive (`POST /api/organize/target`, setting `organize_target` {key: drive},
+  `chosen`; make-room moves if it is full; changing it takes the group's moves out of the action plan first). The page marks each move possible now when both its drives are connected
   (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
   sorts ready groups first, and can show only those ("Only what can be done now", localStorage `cv.orgnow`).
   "Which drives to connect" at the top (`drawAdvice`, browser only): how many moves the connected drives allow, the
@@ -203,7 +205,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   is refused. One title at a time in a background job (`mover.job`; top-bar `#moveChip`, `watchMoves`: speed, time
   left, Stop). The chip opens `#/moves` (`renderMoves`): the title being copied with its own progress
   (`current_done`), the waiting titles, each with Cancel (`DELETE /api/organize/move/<id>`, `mover.job.drop`; not the one
-  being copied), Cancel all waiting, Stop moving, and this job's results. Files are written as `*.cvpart` with a `.cvmove.json` marker, so a stopped or interrupted move
+  being copied), Cancel all waiting, Stop moving, and this job's results. When the whole queue is done the page plays a chime
+  (`sfxDone`, Web Audio; two falling notes if any failed, nothing after Stop); it keeps polling while the tab is hidden
+  during a move, and the first click or key on any page opens the audio so browsers allow it. Files are written as `*.cvpart` with a `.cvmove.json` marker, so a stopped or interrupted move
   resumes (the copied part is hashed from the original again); the original is untouched until its copy checks out.
 - Discs page "Delete all discs" (`/api/discs/delete_all`) removes disc drives and their items and sets the
   `import_skip_series` setting, so `importer.py` skips the Series sheet unless run with `--only series`.

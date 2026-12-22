@@ -29,6 +29,7 @@ SPECIAL_SQL = ("(UPPER(COALESCE(i.remark,'')) LIKE '3D%' OR UPPER(COALESCE(i.rem
                "OR COALESCE(i.quality,'') = '2160p')")
 MAX_MAKE_ROOM = 40            # at most this many unrelated titles moved off a drive to make room
 HIDDEN_SETTING = "organize_hidden"
+TARGET_SETTING = "organize_target"     # {group key: drive} the user picked instead of the recommended one
 
 ARTICLES = {"the", "a", "an"}
 STOP = {"the", "a", "an", "of", "and", "in", "on", "to", "for", "at", "by", "with", "from", "is", "my",
@@ -117,6 +118,23 @@ def set_hidden(conn, key, hidden):
     keys = _hidden(conn)
     (keys.add if hidden else keys.discard)(key)
     db.set_setting(conn, HIDDEN_SETTING, json.dumps(sorted(keys)))
+
+
+def _targets(conn):
+    try:
+        return dict(json.loads(db.get_setting(conn, TARGET_SETTING) or "{}"))
+    except (ValueError, TypeError):
+        return {}
+
+
+def set_target(conn, key, drive):
+    """The drive a group is to be brought together on (None/empty: back to the recommendation)."""
+    chosen = _targets(conn)
+    if drive:
+        chosen[key] = drive
+    else:
+        chosen.pop(key, None)
+    db.set_setting(conn, TARGET_SETTING, json.dumps(chosen, sort_keys=True))
 
 
 def _load(conn):
@@ -323,6 +341,7 @@ def _cost(units, drive):
 def analyze(conn, kind="all"):
     items, drives = _load(conn)
     hidden = _hidden(conn)
+    chosen_targets = _targets(conn)
     groups = _groups(items)
     in_group = {it["id"] for g in groups.values() for it in g["items"]}
     spread = []
@@ -363,9 +382,28 @@ def analyze(conn, kind="all"):
             cost, moves = _cost(g["units"], label)
             options.append((cost, label not in holders, -len(g["units"]) + len(moves), label, moves))
         options.sort(key=lambda o: o[:4])
+        # every drive the group could go to, for the card's drive picker (the drives holding some first)
+        out["choices"] = sorted(({"drive": o[3], "move_bytes": o[0], "moves": len(o[4]), "free": drives[o[3]]["free"],
+                                  "fits": o[0] <= drives[o[3]]["free"], "holds": o[3] in holders} for o in options),
+                                key=lambda c: (not c["holds"], c["move_bytes"], c["drive"]))
+        pick = chosen_targets.get(g["key"])
+        mine = next((o for o in options if o[3] == pick), None)
+        if mine:
+            out["chosen"] = pick
         fits = next((o for o in options if o[0] <= drives[o[3]]["free"]), None)
         make_room, status, choice = [], "no_room", None
-        if options and fits is options[0]:
+        if mine:
+            # the user's drive: moved there whatever it costs; make room on it when it is full
+            if mine[0] <= drives[pick]["free"]:
+                status, choice = "ok", mine
+            else:
+                room = _make_room(pick, mine[0] - drives[pick]["free"], items, in_group, planned, drives)
+                choice = mine
+                if room is not None:
+                    status, make_room = "make_room", room
+                else:
+                    out["short_by"] = mine[0] - drives[pick]["free"]
+        elif options and fits is options[0]:
             status, choice = "ok", fits
         elif options:
             # The drive needing the least moved onto it is full: free up room there, unless moving the

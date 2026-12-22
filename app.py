@@ -1348,6 +1348,18 @@ def organize_hide():
     return jsonify({"ok": True})
 
 
+@app.post("/api/organize/target")
+def organize_target():
+    """{key, drive}: bring this group together on that drive instead of the recommended one; no drive: back
+    to the recommendation."""
+    data = request.get_json(force=True) or {}
+    if not data.get("key"):
+        abort(400, "key is required")
+    with db.connect() as conn:
+        organize.set_target(conn, data["key"], (data.get("drive") or "").strip() or None)
+    return jsonify({"ok": True})
+
+
 @app.route("/api/organize/tmdb", methods=["GET", "POST", "DELETE"])
 def organize_tmdb():
     """Look up which TMDB franchise each matched film belongs to (POST starts, DELETE stops)."""
