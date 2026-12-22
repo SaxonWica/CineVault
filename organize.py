@@ -79,6 +79,12 @@ def res_class(quality):
 RES_LABEL = {"unknown": "resolution unknown"}
 
 
+def franchise_name(tmdb_name):
+    """TMDB's franchise name as a collection: "Harry Potter Collection" -> "Harry Potter", "Comic 8 - Collection" ->
+    "Comic 8"."""
+    return re.sub(r"[\s\-–—:,]+$", "", re.sub(r"\s+Collection$", "", (tmdb_name or "").strip()))
+
+
 def _own_name(conn, ids, drive):
     """The collection most of these titles on that drive already have (the user's own name wins over TMDB's)."""
     row = conn.execute(f"SELECT TRIM(collection) AS c, COUNT(*) AS n FROM items WHERE id IN ({','.join('?' * len(ids))}) "
@@ -270,7 +276,7 @@ def _name_and_key(members):
     if tmdb:
         best = max({it["tmdb_collection"] for it in tmdb}, key=lambda n: sum(i["tmdb_collection"] == n for i in tmdb))
         cid = min(it["tmdb_collection_id"] for it in tmdb if it["tmdb_collection"] == best)
-        return re.sub(r"\s+Collection$", "", best), f"tmdb:{cid}"
+        return franchise_name(best), f"tmdb:{cid}"
     cols = [it["collection"] for it in members if it["collection"]]
     if cols:
         best = max(set(cols), key=cols.count)
@@ -460,7 +466,37 @@ _coll_undo = {}
 _coll_lock = threading.Lock()
 
 
-def collection_plan(conn):
+def auto_collections(conn):
+    """Once every title of a film franchise (in one resolution) is on one drive, its titles there with no collection
+    get the franchise's name: TMDB's franchise or a collection some of them already have (a group only of similar
+    names is left to Update Collection). Typed collections are kept. Returns [(name, drive, count)]."""
+    done = []
+    for e in collection_plan(conn, details=False)["groups"]:
+        if not e["likely"]:
+            continue
+        ids = [m["id"] for m in e["members"]]
+        cur = conn.execute(f"UPDATE items SET collection = ?, updated_at = datetime('now') WHERE id IN ({','.join('?' * len(ids))}) "
+                           "AND drive = ? AND COALESCE(TRIM(collection), '') = ''", [e["name"], *ids, e["drive"]])
+        if cur.rowcount:
+            done.append((e["name"], e["drive"], cur.rowcount))
+    conn.commit()
+    return done
+
+
+def auto_collections_quietly():
+    """auto_collections in its own connection, never raising (called after scans, moves and the TMDB look-up)."""
+    try:
+        with db.connect() as conn:
+            done = auto_collections(conn)
+        for name, drive, n in done:
+            print(f"Collection set: {name} on {drive} ({n} title{'s' if n > 1 else ''})")
+        return done
+    except Exception as e:
+        print(f"Setting collections skipped: {e}")
+        return []
+
+
+def collection_plan(conn, details=True):
     """Film franchises (grouped as Organize groups them, one resolution at a time) with all of their titles (two or
     more) together on one drive, where some of those titles have no collection yet. One entry per franchise and drive.
     A franchise still spread over drives is left for Organize to bring together first."""
@@ -491,9 +527,9 @@ def collection_plan(conn):
                         "titles": len(by_unit), "of": len(units), "signals": g["signals"], "likely": sure,
                         "fill": len(todo),
                         "members": [dict(_brief(c), collection=(c["collection"] or "").strip() or None) for c in members],
-                        "elsewhere": _elsewhere(conn, g, cid, here)})
+                        "elsewhere": _elsewhere(conn, g, cid, here) if details else []})
     out.sort(key=lambda e: (e["name"].lower(), e["res"], e["drive"]))
-    return {"groups": out, "tmdb": tmdb_status(conn)}
+    return {"groups": out, "tmdb": tmdb_status(conn) if details else None}
 
 
 def _elsewhere(conn, g, cid, here):
@@ -767,6 +803,7 @@ class TmdbCollections:
                         self._set(done=done, found=found)
                 conn.commit()
             stopped = self.stop_flag.is_set()
+            auto_collections_quietly()          # franchises now known may already be together on one drive
             self._set(running=False, done=done, found=found,
                       message=("Stopped. " if stopped else "Done. ") + f"{found} of {done} films belong to a franchise.")
         except Exception as e:      # keep the job from dying silently

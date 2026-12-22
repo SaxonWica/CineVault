@@ -285,6 +285,8 @@ class MoveJob:
                             raise RuntimeError(p["error"])
                         self._move(p)
                         self._record(conn, p, q.get("group"))
+                    import organize                 # a franchise now all on one drive gets its name as collection
+                    organize.auto_collections_quietly()
                     result["ok"] = True
                     result["path"] = p["dst_show"]
                     try:

@@ -940,3 +940,11 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 .hc-body { padding: 4px 16px 14px; border-top: 1px solid var(--line); }
 .hc-offline { margin-top: 18px; }
 .hc-offline > summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+
+/* Drive page → Check space on disk */
+.space-sum { display: grid; grid-template-columns: auto auto 1fr; gap: 6px 14px; align-items: baseline; margin-bottom: 14px; }
+.space-sum > span:nth-child(3n+1) { color: var(--muted); }
+.space-list { width: 100%; border-collapse: collapse; font-size: 13px; }
+.space-list th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px; }
+.space-list td { padding: 6px; border-top: 1px solid var(--line); vertical-align: top; word-break: break-all; }
+.space-list td.num, .space-list th.num { text-align: right; white-space: nowrap; }

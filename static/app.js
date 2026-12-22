@@ -553,6 +553,7 @@ async function renderDrive(label) {
           ${d.media === "disc" ? "" : `<a class="btn" href="#/scan?rescan=${encodeURIComponent(d.label)}" title="Read the whole drive again: refresh sizes, files and subtitles, add new titles, remove titles no longer on it">Rescan drive</a>`}
           ${VAULT ? `<button class="btn" id="fetchDrive" title="Look this drive's JAV titles up on jav.guru, trying again the ones not found so far (needs the VPN on the server)">Fetch JAV info</button>`
             : `<button class="btn" id="fetchDrive" title="Match this drive's titles with IMDb, trying again the ones with no match so far">Fetch movie info</button>`}
+          <button class="btn" id="spaceDrive" title="Read the whole disk and show what takes its space besides the catalogued titles">Check space on disk</button>
           <button class="btn" id="editDrive">Edit drive</button>
         </div>
       </div>
@@ -568,6 +569,7 @@ async function renderDrive(label) {
     </div>
     <div id="driveLib"></div>`;
   $("#editDrive").onclick = () => editDrive(d);
+  $("#spaceDrive").onclick = () => checkSpace(d.label);
   $("#fetchDrive").onclick = async () => {
     // Asked for one drive: its titles with no match are tried again too, however recently they were tried.
     try { await startFetch({ drive: d.label, retry_not_found: true }, d.label); }
@@ -575,6 +577,37 @@ async function renderDrive(label) {
   };
   const params = new URLSearchParams(parseHash().params);
   renderLibrary($("#driveLib"), params, { fixed: { drive: d.label }, basePath: `drive/${encodeURIComponent(d.label)}` });
+}
+
+// Drive page → Check space on disk (diskspace.py): the disk's own free space against the catalogue's, and what
+// takes the difference.
+async function checkSpace(label) {
+  const m = modal(`<div class="modal-body"><h2>Space on ${esc(label)}</h2><div id="spaceOut" class="faint">Reading the whole disk… this takes a while on a full drive.</div></div>
+    <div class="modal-foot"><button class="btn primary" data-act="close">Close</button></div>`);
+  m.on("close", m.close);
+  const out = $("#spaceOut", m.el);
+  let r;
+  try { r = await api(`/api/drives/${encodeURIComponent(label)}/space`); }
+  catch (e) { out.innerHTML = `<div class="danger-text">${esc(e.message)}</div>`; return; }
+  const gib = b => `${(b / 2 ** 30).toFixed(1)} GB`;
+  const gap = r.catalogue_free != null ? r.catalogue_free - r.disk_free : null;
+  const KIND = { system: "Windows", move: "Unfinished move", folder: "Folder", file: "File", unreadable: "Unreadable" };
+  out.classList.remove("faint");
+  out.innerHTML = `
+    <div class="space-sum">
+      <span>Free on the disk</span><b>${fmtBytes(r.disk_free)}</b><span class="faint">${gib(r.disk_free)} as Windows Explorer counts it · ${fmtBytes(r.disk_total)} in all</span>
+      ${r.catalogue_free != null ? `<span>Free by the catalogue</span><b>${fmtBytes(r.catalogue_free)}</b><span class="faint">${fmtBytes(r.capacity)} capacity − ${fmtBytes(r.catalogued)} of catalogued titles</span>` : ""}
+      <span>Catalogued titles on disk</span><b>${fmtBytes(r.titles_on_disk)}</b><span class="faint">${r.titles_on_disk !== r.catalogued ? `the catalogue records ${fmtBytes(r.catalogued)}${Math.abs(r.titles_on_disk - r.catalogued) > 1e9 ? ": rescan the drive to update sizes" : ""}` : "as recorded"}</span>
+      <span>Everything else</span><b>${fmtBytes(r.other_bytes)}</b><span class="faint">${fmtInt(r.other_count)} folders and files that are not catalogued titles</span>
+    </div>
+    ${gap != null && gap > 1e9 ? `<p>The catalogue thinks <b>${fmtBytes(gap)}</b> more is free than the disk says. ${r.capacity > r.disk_total ? `Part of it: the capacity ${fmtBytes(r.capacity)} is more than the disk's formatted size ${fmtBytes(r.disk_total)}. ` : ""}What takes it is listed below: things on the disk that are not catalogued titles.</p>` : ""}
+    ${r.other.length ? `<table class="space-list"><thead><tr><th>Not a catalogued title</th><th class="num">Size</th></tr></thead><tbody>
+      ${r.other.map(o => `<tr><td><code>${esc(o.path)}</code>${o.note ? `<div class="faint"><span class="chip ${o.kind === "move" || o.kind === "system" ? "warn" : ""}">${esc(KIND[o.kind] || o.kind)}</span> ${esc(o.note)}</div>` : ""}</td>
+        <td class="num">${o.bytes == null ? "?" : fmtBytes(o.bytes)}</td></tr>`).join("")}</tbody></table>
+      ${r.other_count > r.other.length ? `<div class="faint">and ${fmtInt(r.other_count - r.other.length)} smaller ones</div>` : ""}
+      ${r.small_bytes ? `<div class="faint">Files under 1 MB (${fmtBytes(r.small_bytes)} together) are not listed.</div>` : ""}` : `<p class="faint">Nothing on the disk besides the catalogued titles.</p>`}
+    ${r.missing_count ? `<p class="faint">${fmtInt(r.missing_count)} catalogued title${r.missing_count === 1 ? " is" : "s are"} not at their recorded place (${r.missing.slice(0, 5).map(x => esc(x.title)).join(", ")}${r.missing_count > 5 ? "…" : ""}): rescan the drive.</p>` : ""}
+    ${r.unreadable ? `<p class="faint">${fmtInt(r.unreadable)} folders or files could not be read (Windows keeps some to itself), so their size is not counted.</p>` : ""}`;
 }
 
 // One disk health check (health.py) as a small report: verdict, what the disk is, the numbers that matter.
@@ -2422,6 +2455,12 @@ const ORG_STATUS = {
   no_room: "no drive has room",
 };
 
+// Franchises the server named because all their titles are now on one drive (organize.auto_collections)
+function toastCollections(list) {
+  if (!list?.length) return;
+  toast(`Collection set, all titles together now: ${list.map(c => `${c.name} on ${c.drive}`).join(", ")}`, "ok");
+}
+
 async function renderOrganize() {
   view.innerHTML = `<div class="loading">Analysing your drives…</div>`;
   const kind = localStorage.getItem("cv.orgkind") || "all";
@@ -2650,8 +2689,9 @@ async function renderOrganize() {
   $$("#orgKind button").forEach(b => b.onclick = () => { localStorage.setItem("cv.orgkind", b.dataset.k); renderOrganize(); });
 
   const apply = async (action, moves, msg) => {
-    await api("/api/organize/apply", { method: "POST", body: { action, moves: moves.map(m => ({ id: m.id, to: m.to, collection: m.collection, members: m.members })) } });
+    const r = await api("/api/organize/apply", { method: "POST", body: { action, moves: moves.map(m => ({ id: m.id, to: m.to, collection: m.collection, members: m.members })) } });
     toast(msg, "ok");
+    toastCollections(r.collections_set);
     if (action === "moved") refreshAfterChange();
     await reload();
   };
@@ -3296,6 +3336,7 @@ function renderScanConfirm(scan, drives, facets) {
       lastScan = null;
       if (r.tag?.error) toast(r.tag.error, "err");
       toast(isRescan ? `${r.drive} updated: ${r.added} added, ${r.updated} updated, ${r.removed} removed` : `Recorded ${r.added} titles on ${r.drive}`, "ok");
+      toastCollections(r.collections_set);
       if (r.wish_found?.length) toast(`Found from your wish list: ${r.wish_found.map(w => `${w.title}${w.year ? ` (${w.year})` : ""}`).join(", ")}. Taken off the wish list.`, "ok");
       refreshAfterChange();
       go(`drive/${encodeURIComponent(r.drive)}`);

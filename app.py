@@ -19,6 +19,7 @@ from datetime import datetime
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 
 import db
+import diskspace
 import drivetag
 import episodes
 import filedelete
@@ -407,6 +408,17 @@ def drive_health(label):
     if not d:
         abort(404, f"Unknown drive {label}")
     return jsonify(health.relevel(json.loads(d["health"])) if d["health"] else None)
+
+
+@app.get("/api/drives/<path:label>/space")
+def drive_space(label):
+    """Where the drive's space goes: the disk's own numbers, the catalogued titles, and everything else on it."""
+    local_only()
+    with db.connect() as conn:
+        try:
+            return jsonify(diskspace.check(conn, label))
+        except ValueError as e:
+            abort(400, str(e))
 
 
 @app.get("/api/tools/health")
@@ -1186,7 +1198,8 @@ def organize_apply():
                              "WHERE id = ?", (to, item_id))
                 if item_id in groups:          # a franchise brought together: its titles there get its name
                     organize.fill_collection(conn, groups[item_id][0], [item_id, *groups[item_id][1]], to)
-    return jsonify({"updated": len(moves)})
+    collections = organize.auto_collections_quietly() if action == "moved" else []
+    return jsonify({"updated": len(moves), "collections_set": [{"name": n, "drive": d, "titles": c} for n, d, c in collections]})
 
 
 def _move_members(data):
@@ -1891,8 +1904,10 @@ def scan_import():
             conn.execute("UPDATE drives SET last_scan_path = ? WHERE label = ?", (str(data["path"])[:1000], drive))
         conn.commit()
         wish_found = wishlist.prune(conn)    # wishes this scan fulfilled leave the wish list
+    collections = organize.auto_collections_quietly()    # franchises now together on one drive get their name
     return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag,
-                    "wish_found": wish_found})
+                    "wish_found": wish_found,
+                    "collections_set": [{"name": n, "drive": d, "titles": c} for n, d, c in collections]})
 
 
 def mark_disk(conn, drive, path):
@@ -3005,6 +3020,7 @@ if __name__ == "__main__":
     threading.Thread(target=repair_years_once, daemon=True).start()
     threading.Thread(target=fill_originals_once, daemon=True).start()
     threading.Thread(target=imdbratings.loop, daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(30), organize.auto_collections_quietly()), daemon=True).start()
     sync.stale_temp_files()
     print(f"CineVault running at http://{args.host}:{args.port}"
           + ("  (open it from other devices at http://<this computer's name or IP>:%d)" % args.port if args.host == "0.0.0.0" else ""))

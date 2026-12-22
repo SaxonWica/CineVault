@@ -178,6 +178,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Bringing a film franchise together (Move files, or "Mark as moved") gives its titles on the target drive the group's
   name as `collection` when they have none (`organize.fill_collection`; the page sends `collection` + `members` per
   move; make-room moves and series groups get none; typed collections are kept).
+  Once every title of a film franchise (one resolution) is on one drive, `organize.auto_collections` gives its titles
+  there with no collection the name Update Collection would suggest (only `likely` groups: TMDB franchise or a
+  collection some already have; groups of similar names only are left to Update Collection). It runs after
+  `/api/scan/import` and "Mark as moved" (both answer `collections_set`, toasted by `toastCollections`), after each
+  Move files title, at the end of the TMDB franchise look-up, and 30 s after server start. TMDB names lose
+  " Collection" and trailing dashes (`franchise_name`: "Comic 8 - Collection" -> "Comic 8").
   Buttons write "Move to <drive>" into `action_plan`, or record the move after the files were moved; hidden
   groups are kept in the `organize_hidden` setting. The page marks each move possible now when both its drives are connected
   (`state.mounted`, "Recheck drives"), labels each group ready / partly / not possible (naming the drives to connect),
@@ -276,6 +282,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   A check also fills the drive's empty brand, model, serial and purchased (`health.disk_facts`: SMART's model and
   serial before Windows' (which may be the USB enclosure's), brand from model family/name, purchased = today minus
   power-on hours); typed values are never replaced, and the open Edit window shows the filled values so Save keeps them.
+- Drive page → Check space on disk (`checkSpace`, `GET /api/drives/<label>/space`, `local_only`, `diskspace.py`):
+  the catalogue's free space is capacity minus catalogued sizes, so anything else on the disk is invisible to it.
+  This walks the whole disk once (read-only, from `drivetag.root_now`): the disk's own total/free
+  (`shutil.disk_usage`; Explorer counts in GiB), what the catalogued titles take on disk, and every folder or file that
+  is not a catalogued title (folders above titles are walked into), biggest first, with notes for `$RECYCLE.BIN`,
+  `System Volume Information` and leftovers of an unfinished move (`*.cvpart`). Under 1 MB is not listed.
 - Extra tools → Drive Health Check (`#/tools/health`, `renderHealthCheck`; `GET /api/tools/health` lists every hdd
   drive with its last check): on opening, the page checks every connected drive again one at a time (`POST
   /api/drives/<label>/health`, which also keeps the result and fills empty brand/model/serial/purchased), sorted
