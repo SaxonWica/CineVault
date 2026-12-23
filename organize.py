@@ -117,6 +117,13 @@ def _hidden(conn):
 def set_hidden(conn, key, hidden):
     keys = _hidden(conn)
     (keys.add if hidden else keys.discard)(key)
+    base = key.rsplit("|", 1)[0]
+    if not hidden and base != key and base in keys:
+        # hidden before groups were split by resolution: the old key hides every resolution; show this one again
+        # and keep the others hidden under their own keys
+        keys.discard(base)
+        keys |= {g["key"] for g in _groups(_load(conn)[0]).values()
+                 if g["key"].rsplit("|", 1)[0] == base and g["key"] != key}
     db.set_setting(conn, HIDDEN_SETTING, json.dumps(sorted(keys)))
 
 
