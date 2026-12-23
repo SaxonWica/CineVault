@@ -956,3 +956,18 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
 .org-card.org-moving button { pointer-events: none; }
 .org-ready.moving { color: var(--accent); background: rgba(var(--accent-rgb), .09); display: flex; align-items: center; gap: 6px; }
 .org-ready.moving a { color: var(--accent); text-decoration: underline; }
+/* search in progress: the magnifier turns into a spinner and a bar slides along the bottom of the box */
+.search::before { content: ""; position: absolute; left: 13px; top: 50%; width: 14px; height: 14px; margin-top: -9px;
+  border: 2px solid rgba(var(--accent-rgb), .25); border-top-color: var(--accent); border-radius: 50%; opacity: 0;
+  pointer-events: none; }
+.search::after { content: ""; position: absolute; left: 22px; right: 22px; bottom: 1px; height: 2px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat; background-size: 35% 100%;
+  opacity: 0; pointer-events: none; }
+.search.searching svg { opacity: 0; }
+.search.searching::before { opacity: 1; animation: spin .7s linear infinite; }
+.search.searching::after { opacity: 1; animation: searchSlide 1.1s ease-in-out infinite; }
+@keyframes searchSlide { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+.searching-line { display: inline-flex; align-items: center; gap: 8px; color: var(--faint); }
+.searching-line .spin { width: 12px; height: 12px; border: 2px solid rgba(var(--accent-rgb), .25); border-top-color: var(--accent);
+  border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

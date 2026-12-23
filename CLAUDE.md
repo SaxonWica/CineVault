@@ -115,6 +115,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   entries carry `group_drives`, every drive of the group).
 - Search (`q`): words of 3+ letters match anywhere, shorter words and numbers only whole words; apostrophes
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
+  While a search waits for results the search box spins and shows a sliding bar (`searchBusy`, class `searching`,
+  from the first key until page 1 of the results loads) and the result line says "Searching for …".
 - Category folders: a folder inside the scanned one that holds separate titles ("Series", "Movies", "1080p TrueHD",
   "Gundam" with several shows) is looked through, up to 3 levels (`scanner.is_category`: no year or season in its
   name, no film of its own, no season/episode/part sub-folders, sub-folders mostly titles; seasons of one show with

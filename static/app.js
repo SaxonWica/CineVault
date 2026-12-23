@@ -806,7 +806,7 @@ async function renderLibrary(container = view, params = parseHash().params, opts
         <button data-view="table" class="${mode === "table" ? "on" : ""}" title="Table">
         <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button></div>
     </div>
-    <div class="result-line" id="resultLine"></div>
+    <div class="result-line" id="resultLine">${container === view && p.get("q") ? `<span class="searching-line"><span class="spin"></span> Searching for “${esc(p.get("q"))}”…</span>` : ""}</div>
     <div id="results"></div>
     <div class="sentinel" id="sentinel"></div>`;
 
@@ -1016,6 +1016,7 @@ async function renderLibrary(container = view, params = parseHash().params, opts
       toast(e.message, "err");
     } finally {
       busy = false;
+      if (page === 1 && container === view) searchBusy(false);
     }
   }
 
@@ -4926,6 +4927,14 @@ async function route() {
 }
 
 const search = $("#globalSearch");
+// The search box spins and shows a sliding bar from the first key until the library has the results.
+let searchBusyTimer = null;
+function searchBusy(on) {
+  clearTimeout(searchBusyTimer);
+  search.parentElement.classList.toggle("searching", on);
+  if (on) searchBusyTimer = setTimeout(() => searchBusy(false), 20000);    // never spin forever
+}
+search.addEventListener("input", () => searchBusy(true));
 search.addEventListener("input", debounce(() => {
   const { parts, params } = parseHash();
   const p = parts[0] === "library" ? new URLSearchParams(params) : new URLSearchParams();
