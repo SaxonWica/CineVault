@@ -24,6 +24,7 @@ QUALITY_RX = [("2160p", r"2160p|\b4k\b|\buhd\b"), ("1080p", r"1080p"), ("1080i",
               ("720p", r"720p"), ("480p", r"480p|\bdvdrip\b|\bxvid\b|\bdivx\b"), ("576p", r"576p")]
 REMARK_RX = [("3D-HALFSBS", r"\b(h-?sbs|half[ -]?sbs)\b"), ("3D-FULLSBS", r"\b(f-?sbs|full[ -]?sbs)\b"),
              ("3D-HALFOU", r"\b(h-?ou|half[ -]?ou|half[ -]?tab)\b"), ("3D-OVERUNDER", r"\b(ou|tab|over-?under)\b"),
+             ("3D-ANAGLYPH", r"\b(anaglyph|red[ -]?(blue|cyan))\b"),
              ("TrueHD", r"truehd"),
              ("WebRip", r"\bweb[ ._-]?(rip|dl|hd)\b|\bwebr\b")]
 # Any web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is catalogued as WebRip and named "WebR" by the renamer.
@@ -39,7 +40,8 @@ SEASON_RX = re.compile(r"\b(?:s(\d{1,2})(?:e\d{1,3})?|season[ ._-]?(\d{1,2}))\b"
 # A download site's name in front: "www.UIndex.org    -    Backrooms 2026 ...", "[ www.Site.com ] - Title"
 SITE_PREFIX_RX = re.compile(r"^\s*\[?\s*(?:www\.[\w.-]+|[\w-]+\.(?:org|com|net|to|cc|xyz))\s*\]?\s*-\s+", re.I)
 # A performer's films named "<performer> - <year> - <title> - <tags>": "elvis presley - 1956 - love me tender - xvid.avi"
-PERFORMER_YEAR_RX = re.compile(r"^(?P<pre>[^\d\[\]()]{2,}?)\s+-\s+(?P<year>(?:19|20)\d\d)\s+-\s+(?P<rest>\S.*)$")
+# ...also with the pack's running number before the year: "Three Stooges - 001 - 1934 - Woman Haters.avi"
+PERFORMER_YEAR_RX = re.compile(r"^(?P<pre>[^\d\[\]()]{2,}?)\s+-\s+(?:\d{1,3}\s+-\s+)?(?P<year>(?:19|20)\d\d)\s+-\s+(?P<rest>\S.*)$")
 # The running number of a pack's entries: "01-Lupin III ...", "10 - The Great Longneck Migration"
 ORDER_RX = re.compile(r"^\s*\d{1,2}\s*[-.]\s*(?=[^\d\s])")
 # ...or only a space after a two-digit number: "01 The Lovebug", "02 Herbie Rides Again" (only when a pack is numbered
@@ -140,11 +142,17 @@ def parse_name(name, collection=None):
         title = re.sub(r"\s+", " ", re.sub(r"[._]", " ", base)).strip()
     quality = next((q for q, rx in QUALITY_RX if re.search(rx, low)), None)
     remark = None
-    if re.search(r"\b3d\b", low) or re.search(r"sbs|\bou\b|\btab\b", low):
-        remark = next((r for r, rx in REMARK_RX[:4] if re.search(rx, low)), "3D-HALFSBS" if re.search(r"\b3d\b", low) else None)
+    if re.search(r"\b3d\b|anaglyph", low) or re.search(r"sbs|\bou\b|\btab\b", low):
+        remark = next((r for r, rx in REMARK_RX[:5] if re.search(rx, low)), "3D-HALFSBS" if re.search(r"\b3d\b", low) else None)
     web = bool(re.search(REMARK_RX[-1][1], low) or WEB_RX.search(low[cut:]))
     if not remark:
-        remark = next((r for r, rx in REMARK_RX[4:-1] if re.search(rx, low)), None) or ("WebRip" if web else None)
+        remark = next((r for r, rx in REMARK_RX[5:-1] if re.search(rx, low)), None) or ("WebRip" if web else None)
+    if forced_year:
+        # remarks in brackets are not the title: "Pardon My Backfire (red-blue 3D version) (Shemp)",
+        # "Punch Drunks (Color DVD)"; the 3D stays the edition, the rest goes to the note
+        notes = [n.strip() for n in re.findall(r"\(([^()]*)\)", base) if n.strip() and not TAG_RX.search(n)]
+        title = re.sub(r"\s*\([^()]*(?:\)|$)", "", title).strip(" -_.") or title
+        note = note or (", ".join(notes) or None)
     if forced_year and title == title.lower():
         title = string.capwords(title)                   # "love me tender" -> "Love Me Tender"
     if media:
@@ -472,7 +480,7 @@ def _entries_of(e, report, depth=0):
                     s["collection"] = s.get("collection") or coll
                     out.append(s)
                 continue
-            if cdir and is_film_shelf(c.path):
+            if cdir and is_film_shelf(c.path, coll):
                 # "Charlie Chaplin Vol. 1" holding "A Busy Day 1914.mkv", "A Dogs Life 1918.mkv"...: each a title
                 for f in _listdir(c.path):
                     if not f.is_dir() and os.path.splitext(f.name)[1].lower() in VIDEO_EXT:
@@ -594,15 +602,16 @@ def is_category(path, name):
     return titled >= 2 and titled * 2 >= len(subs)
 
 
-def is_film_shelf(path):
+def is_film_shelf(path, collection=None):
     """A folder of loose films each named with its own year ("Charlie Chaplin Vol. 1": "A Busy Day 1914.mkv",
     "A Dogs Life 1918.mkv", ...): at least three big videos, nearly all with a year, of at least three titles, and
-    no episode numbers."""
+    no episode numbers. Inside a pack, videos named "<pack> - <year> - <title>" (the Three Stooges' "Movies",
+    "Special" and "3D" folders) are films of their own however few there are."""
     try:
         items = list(os.scandir(path))
     except OSError:
         return False
-    vids, dated, titles = 0, 0, set()
+    vids, dated, titles, named = 0, 0, set(), 0
     for i in items:
         try:
             if not i.is_file() or os.path.splitext(i.name)[1].lower() not in VIDEO_EXT or i.stat().st_size < BIG_VIDEO:
@@ -613,9 +622,14 @@ def is_film_shelf(path):
             return False
         vids += 1
         info = parse_name(i.name)
+        pm = PERFORMER_YEAR_RX.match(os.path.splitext(i.name)[0]) if collection else None
+        if pm and db.norm(pm["pre"]) and db.norm(pm["pre"]) in db.norm(collection):
+            named += 1
         if info["year"]:
             dated += 1
         titles.add(db.norm(info["title"]))
+    if named and named == vids and not any(i.is_dir() for i in items if not i.name.startswith(".")):
+        return True
     return vids >= 3 and len(titles) >= 3 and dated >= 0.8 * vids
 
 

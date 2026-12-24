@@ -83,7 +83,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   Drives cards and listed on `#/discs`; the Manage table shows both.
 - Series rows: `season` (e.g. "3") and `episodes` (a range like "13-24"). A copy or duplicate must match title,
   year, season and episodes, so different seasons or episode ranges are never counted as copies.
-- The edition lives in `remark` (`3D-HALFSBS`, `3D-OVERUNDER`, `TrueHD` (never `TrueHD Atmos`: scans, the importer and `init_db()` all turn it into `TrueHD`), `WebRip`, `DVD5`...).
+- The edition lives in `remark` (`3D-HALFSBS`, `3D-OVERUNDER`, `3D-ANAGLYPH` (red-blue / red-cyan), `TrueHD` (never `TrueHD Atmos`: scans, the importer and `init_db()` all turn it into `TrueHD`), `WebRip`, `DVD5`...).
   Quality is in `quality` (`2160p` = UltraHD).
 - Duplicates (`/api/duplicates`) group by IMDb id or norm(title)+year **and version**: 3D, UHD (2160p),
   TrueHD and regular copies are separate versions and not duplicates of each other. Different resolutions of
@@ -133,7 +133,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   a sub-folder that looks like a series is one series per volume (`VOLUME_RX`: "Mr Bean Vol 2" -> Mr Bean); a
   sub-folder of dated films (`is_film_shelf`: Charlie Chaplin Vol. 1) gives one title per video file.
   "<performer> - <year> - <title>" names (`PERFORMER_YEAR_RX`: "elvis presley - 1956 - love me tender - xvid.avi")
-  are read as title and year only when the performer is the pack/collection's name; all-lowercase titles get capitals.
+  are read as title and year only when the performer is the pack/collection's name, also with a running number
+  before the year ("Three Stooges - 001 - 1934 - Woman Haters.avi" in "[PACK] The Three Stooges Complete Collection");
+  all-lowercase titles get capitals and bracketed remarks go to `note` ("(Shemp)", "(Color DVD)"; a 3D one stays the
+  edition). A pack sub-folder whose videos are all named so ("3D", "Movies", "Special") gives one title per video,
+  however few (`is_film_shelf(path, collection)`).
   A pack whose entries (2+) start with their year (`YEAR_FIRST_RX`: "1970 - Hercules in New York", [PACK] Arnold
   Schwarzenegger / Asterix) is read year-first; a pack numbered with only a space ("01 The Lovebug", `SPACED_ORDER_RX`,
   2+ entries) loses the number. Dotted names ("06.Jubal.1956.DVDRip", [PACK] Charles Bronson) lose theirs too:
