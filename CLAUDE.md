@@ -117,6 +117,10 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   are ignored and a single word also matches hyphenated titles without the hyphen ("heman").
   While a search waits for results the search box spins and shows a sliding bar (`searchBusy`, class `searching`,
   from the first key until page 1 of the results loads) and the result line says "Searching for …".
+  A new search cancels the library request still loading (`libAbort`), so an older answer neither stops the spinner
+  nor draws over the newer one. SQL `norm()` is cached (`db._norm_sql`, lru_cache): search runs it over every row's
+  title, cast and director for each query of the page. The "other copies" count adds three indexed counts (same IMDb
+  id + same title and year - both; index `idx_items_title_year`) instead of an OR that read every item per row.
 - Category folders: a folder inside the scanned one that holds separate titles ("Series", "Movies", "1080p TrueHD",
   "Gundam" with several shows) is looked through, up to 3 levels (`scanner.is_category`: no year or season in its
   name, no film of its own, no season/episode/part sub-folders, sub-folders mostly titles; seasons of one show with

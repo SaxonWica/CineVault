@@ -753,8 +753,16 @@ const SHEET_COLS = [
   { f: "rt_rating", label: "RT", sort: "rt", cls: "num", show: it => it.rt_rating != null ? `<span class="rate rt">${it.rt_rating}%</span>` : "" },
 ];
 
+// The library page's item requests: a new search (each pause while typing) cancels the one still loading, so an
+// older, slower answer can neither stop the search box's spinner nor be drawn over the newer one.
+let libAbort = null;
 async function renderLibrary(container = view, params = parseHash().params, opts = {}) {
   const fixed = opts.fixed || {};
+  let mine = null;
+  if (container === view) {
+    libAbort?.abort();
+    mine = libAbort = new AbortController();
+  }
   // the green "connected" frame only where titles of many drives are mixed (not on a drive's own page)
   state.libAvail = !fixed.drive && !new URLSearchParams(params).get("drive");
   const basePath = opts.basePath || "library";
@@ -988,7 +996,7 @@ async function renderLibrary(container = view, params = parseHash().params, opts
     page++;
     query.set("page", page);
     try {
-      const data = await api(`/api/items?${query}`);
+      const data = await api(`/api/items?${query}`, mine ? { signal: mine.signal } : {});
       total = data.total;
       loaded += data.items.length;
       body.insertAdjacentHTML("beforeend", data.items.map(mode === "table" ? rowHtml : cardHtml).join(""));
@@ -1013,14 +1021,15 @@ async function renderLibrary(container = view, params = parseHash().params, opts
         results.innerHTML = `<div class="empty"><h2>Nothing found</h2><p>Try a different search or clear the filters.</p></div>`;
       }
     } catch (e) {
-      toast(e.message, "err");
+      if (e.name !== "AbortError") toast(e.message, "err");
     } finally {
       busy = false;
-      if (page === 1 && container === view) searchBusy(false);
+      if (page === 1 && container === view && !mine?.signal.aborted) searchBusy(false);
     }
   }
 
   await loadMore();
+  if (mine?.signal.aborted) return;          // a newer search took over the page
   // The table scrolls inside its own box (so the column titles stay in view); the grid scrolls with the page.
   const sheet = mode === "table" ? $(".sheet", results) : null;
   const sentinel = sheet ? $("#sheetSentinel", results) : $("#sentinel", container);

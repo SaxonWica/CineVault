@@ -727,10 +727,14 @@ def list_items():
     with db.connect() as conn:
         base = f"FROM items i LEFT JOIN titles t ON t.imdb_id = i.imdb_id{SERIES_JOIN}{where}"
         # Copies are counted for the page's rows only (pg): SQLite would count them for skipped rows too.
-        copies_sql = ("(SELECT COUNT(*) FROM items c WHERE c.id != pg.id AND "
-                      " ((pg.imdb_id IS NOT NULL AND c.imdb_id = pg.imdb_id) OR "
-                      "  (c.title = pg.title COLLATE NOCASE AND c.year IS pg.year)) "
-                      " AND c.season IS pg.season AND c.episodes IS pg.episodes) AS other_copies")
+        # A copy has the same IMDb id, or the same title and year. Counted as (same id) + (same title and year)
+        # - (both), so each count uses an index instead of reading every item once per row of the page.
+        same = "c.id != pg.id AND c.season IS pg.season AND c.episodes IS pg.episodes"
+        by_title = "c.title = pg.title COLLATE NOCASE AND c.year IS pg.year"
+        copies_sql = (f"((SELECT COUNT(*) FROM items c WHERE pg.imdb_id IS NOT NULL AND c.imdb_id = pg.imdb_id AND {same}) + "
+                      f" (SELECT COUNT(*) FROM items c WHERE {by_title} AND {same}) - "
+                      f" (SELECT COUNT(*) FROM items c WHERE {by_title} AND pg.imdb_id IS NOT NULL AND c.imdb_id = pg.imdb_id AND {same})"
+                      ") AS other_copies")
         page_order = re.sub(r"\b[it]\.", "", order_sql)
         group = args.get("group")
         if group in ("series", "titles"):

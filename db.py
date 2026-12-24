@@ -1,5 +1,6 @@
 """SQLite storage for CineVault."""
 import contextvars
+import functools
 import os
 import re
 import sqlite3
@@ -135,6 +136,8 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS idx_items_drive ON items(drive);
 CREATE INDEX IF NOT EXISTS idx_items_imdb ON items(imdb_id);
 CREATE INDEX IF NOT EXISTS idx_items_collection ON items(collection);
+-- the library's "other copies" count looks copies up by title and year
+CREATE INDEX IF NOT EXISTS idx_items_title_year ON items(title COLLATE NOCASE, year);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -213,6 +216,11 @@ def norm(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# SQL's norm(): library search runs it over every row's title, cast and director, several times per page (the count,
+# the sizes, the page itself). Those texts seldom change, so the answers are remembered (about 20 MB at most).
+_norm_sql = functools.lru_cache(maxsize=200_000)(norm)
+
+
 # The disc of a film split over several discs: "Arisan Disc 1.iso", "Arisan - Disc 2", "Movie.CD1.avi"; on a VCD a
 # bare number at the end counts too ("Selendang Rocker 2.nrg"). Discs of one film are parts, never duplicates.
 DISC_RX = re.compile(r"(?i)(?:^|[\s._-])(?:disc|disk|cd|dvd)[\s._-]?(\d{1,2})$")
@@ -246,7 +254,7 @@ def connect(path=None):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
-    conn.create_function("norm", 1, norm, deterministic=True)
+    conn.create_function("norm", 1, _norm_sql, deterministic=True)
     conn.create_function("discno", 2, disc_number, deterministic=True)
     return conn
 
