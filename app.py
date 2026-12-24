@@ -1894,11 +1894,15 @@ def scan_import():
             if match_id and int(match_id) in on_drive:
                 # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
                 keep_existing = ("collection", "note", "subtitle", "audio") + (() if rekind else ("kind",))
-                old = conn.execute("SELECT i.title, t.title AS imdb_title FROM items i LEFT JOIN titles t "
+                old = conn.execute("SELECT i.title, t.title AS imdb_title, t.year AS imdb_year FROM items i LEFT JOIN titles t "
                                    "ON t.imdb_id = i.imdb_id WHERE i.id = ?", (int(match_id),)).fetchone() if retitle else None
-                if retitle and old and db.norm(item.get("title") or "") in {
+                # only a pack's running number dropped ("01 - The Land Before Time"), or the new title is IMDb's with
+                # its year (give or take one): the match stands. "The Villain" 1979 matched to a 2014 film does not.
+                iy = re.match(r"\d{4}", str(old["imdb_year"] or "")) if old else None
+                year_ok = not (iy and item.get("year")) or abs(int(iy.group()) - int(item["year"])) <= 1
+                if retitle and old and year_ok and db.norm(item.get("title") or "") in {
                         db.norm(scanner.ORDER_RX.sub("", old["title"] or "")), db.norm(old["imdb_title"] or "")}:
-                    retitle = False        # only a pack's running number dropped ("01 - The Land Before Time"): the match stands
+                    retitle = False
                 if retitle:
                     # The name now reads as another title: an automatic match made from the old title is
                     # looked up again (a match made by hand keeps its match).

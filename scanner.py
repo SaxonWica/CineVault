@@ -42,6 +42,11 @@ SITE_PREFIX_RX = re.compile(r"^\s*\[?\s*(?:www\.[\w.-]+|[\w-]+\.(?:org|com|net|t
 PERFORMER_YEAR_RX = re.compile(r"^(?P<pre>[^\d\[\]()]{2,}?)\s+-\s+(?P<year>(?:19|20)\d\d)\s+-\s+(?P<rest>\S.*)$")
 # The running number of a pack's entries: "01-Lupin III ...", "10 - The Great Longneck Migration"
 ORDER_RX = re.compile(r"^\s*\d{1,2}\s*[-.]\s*(?=[^\d\s])")
+# ...or only a space after a two-digit number: "01 The Lovebug", "02 Herbie Rides Again" (only when a pack is numbered
+# so: "12 Strong" elsewhere is a title)
+SPACED_ORDER_RX = re.compile(r"^\s*\d{2}\s+(?=[A-Za-z])")
+# A pack whose entries start with their year: "1970 - Hercules in New York", "1967 - Asterix The Gaul"
+YEAR_FIRST_RX = re.compile(r"^\s*((?:19|20)\d\d)\s*[-.]\s+(?=\S)")
 VOLUME_RX = re.compile(r"(?i)[\s._-]*\b(?:vol(?:ume)?)\.?\s*\d{1,2}$")
 # Disc images named by their disc type in front: "DVD5 - Arisan Disc 1.iso", "VCD - Selendang Rocker 1.nrg"
 MEDIA_PREFIX_RX = re.compile(r"^\s*(DVD5|DVD9|DVD|SVCD|VCD|BD25|BD50)\s*-\s+", re.I)
@@ -455,6 +460,8 @@ def _entries_of(e, report, depth=0):
         children = [c for c in _listdir(e.path) if c.is_dir(follow_symlinks=False)
                     or os.path.splitext(c.name)[1].lower() in VIDEO_EXT]
         numbered = sum(bool(ORDER_RX.match(c.name)) for c in children) >= 2
+        spaced = not numbered and sum(bool(SPACED_ORDER_RX.match(c.name)) for c in children) >= 2
+        year_first = sum(bool(YEAR_FIRST_RX.match(c.name)) for c in children) >= 2
         for c in children:
             cdir = c.is_dir(follow_symlinks=False)
             report(f"{e.name} / {c.name}")
@@ -472,6 +479,17 @@ def _entries_of(e, report, depth=0):
                         out.append(_entry(f.path, f.name, False, coll))
                 continue
             ent = _entry(c.path, c.name, cdir, coll)
+            yf = YEAR_FIRST_RX.match(c.name) if year_first else None
+            if yf:
+                # "1970 - Hercules in New York": the year in front is the release year, unless the rest names one
+                rest = parse_name(c.name[yf.end():], coll)
+                if int(yf.group(1)) <= datetime.date.today().year + 1:
+                    ent["title"] = rest["title"]
+                    ent["year"] = rest["year"] or int(yf.group(1))
+                    for k in ("quality", "remark", "season"):
+                        ent[k] = ent.get(k) or rest[k]
+            elif spaced and SPACED_ORDER_RX.match(ent["title"]):
+                ent["title"] = SPACED_ORDER_RX.sub("", ent["title"]).strip() or ent["title"]
             if numbered:
                 t = ORDER_RX.sub("", ent["title"]).strip() or ent["title"]
                 # a numbered film without a year ("10 - The Great Longneck Migration" in "[PACK] Land Before Time")
@@ -733,8 +751,10 @@ def match_drive(conn, drive, entries, scanned=None):
         # "elvis presley - 1956 - love me tender" was catalogued as "elvis presley"): offer the new title. Titles
         # matched by hand keep theirs, except that a pack's running number caught in a title ("05 - The Mysterious
         # Island", from before the scanner dropped it) is always taken out.
-        bare = ORDER_RX.sub("", r["title"] or "")       # not "8-Bit Christmas": the new title must end in the rest
+        # ...and so is a pack's year caught in front of a title ("1987 - Predator", before year-first packs were read)
+        bare = YEAR_FIRST_RX.sub("", ORDER_RX.sub("", r["title"] or ""))   # not "8-Bit Christmas": the new title must end in the rest
         numbered = bare != (r["title"] or "") and not ORDER_RX.match(e.get("title") or "") \
+            and not YEAR_FIRST_RX.match(e.get("title") or "") \
             and bool(db.norm(bare)) and db.norm(e.get("title") or "").endswith(db.norm(bare))
         if i in pre and e.get("title") and (numbered or (r["match_source"] != "manual" and
                 db.norm(e["title"]) not in {db.norm(r["title"] or ""), db.norm(r["imdb_title"] or "")})):

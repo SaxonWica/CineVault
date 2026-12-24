@@ -134,6 +134,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   sub-folder of dated films (`is_film_shelf`: Charlie Chaplin Vol. 1) gives one title per video file.
   "<performer> - <year> - <title>" names (`PERFORMER_YEAR_RX`: "elvis presley - 1956 - love me tender - xvid.avi")
   are read as title and year only when the performer is the pack/collection's name; all-lowercase titles get capitals.
+  A pack whose entries (2+) start with their year (`YEAR_FIRST_RX`: "1970 - Hercules in New York", [PACK] Arnold
+  Schwarzenegger / Asterix) is read year-first; a pack numbered with only a space ("01 The Lovebug", `SPACED_ORDER_RX`,
+  2+ entries) loses the number. Outside packs a leading year stays part of the title ("2036 - Nexus Dawn [2017]").
+  A rescan offers the title without such a year (like a leftover running number), and a new title keeps its match
+  only when it is IMDb's with IMDb's year give or take one.
 - Disc images: a folder of ISO/NRG/IMG files of at least two different titles (4TB-A `Movies DVD`) is a category
   (`scanner.is_disc_image_shelf`), so each image is one title with its format (`ISO`, `NRG`) as `container`. A disc
   type in front of the name becomes the edition (`MEDIA_PREFIX_RX`: "DVD5 - Bravo.iso" -> Bravo, remark DVD5; DVD9,
