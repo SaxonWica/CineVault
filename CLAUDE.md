@@ -136,7 +136,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   are read as title and year only when the performer is the pack/collection's name; all-lowercase titles get capitals.
   A pack whose entries (2+) start with their year (`YEAR_FIRST_RX`: "1970 - Hercules in New York", [PACK] Arnold
   Schwarzenegger / Asterix) is read year-first; a pack numbered with only a space ("01 The Lovebug", `SPACED_ORDER_RX`,
-  2+ entries) loses the number. Outside packs a leading year stays part of the title ("2036 - Nexus Dawn [2017]").
+  2+ entries) loses the number. Dotted names ("06.Jubal.1956.DVDRip", [PACK] Charles Bronson) lose theirs too:
+  the dots turn into spaces before `ORDER_RX` runs, so `SPACED_ORDER_RX` takes the number off. Outside packs a leading year stays part of the title ("2036 - Nexus Dawn [2017]").
   A rescan offers the title without such a year (like a leftover running number), and a new title keeps its match
   only when it is IMDb's with IMDb's year give or take one.
 - Disc images: a folder of ISO/NRG/IMG files of at least two different titles (4TB-A `Movies DVD`) is a category

@@ -492,6 +492,9 @@ def _entries_of(e, report, depth=0):
                 ent["title"] = SPACED_ORDER_RX.sub("", ent["title"]).strip() or ent["title"]
             if numbered:
                 t = ORDER_RX.sub("", ent["title"]).strip() or ent["title"]
+                if t == ent["title"] and ORDER_RX.match(c.name):
+                    # "06.Jubal.1956.DVDRip": the dots became spaces before the number could go ("06 Jubal")
+                    t = SPACED_ORDER_RX.sub("", t).strip() or t
                 # a numbered film without a year ("10 - The Great Longneck Migration" in "[PACK] Land Before Time")
                 # is named after the pack, or it matches any film of that name
                 if coll and not ent["year"] and db.norm(coll) not in db.norm(t):
