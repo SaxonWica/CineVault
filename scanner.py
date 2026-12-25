@@ -48,6 +48,7 @@ ORDER_RX = re.compile(r"^\s*\d{1,2}\s*[-.]\s*(?=[^\d\s])")
 # so: "12 Strong" elsewhere is a title)
 SPACED_ORDER_RX = re.compile(r"^\s*\d{2}\s+(?=[A-Za-z])")
 # A pack whose entries start with their year: "1970 - Hercules in New York", "1967 - Asterix The Gaul"
+LEADING_YEAR_RX = re.compile(r"^\s*[\[(]((?:19|20)\d\d)[\])]\s*(?=\S)")
 YEAR_FIRST_RX = re.compile(r"^\s*((?:19|20)\d\d)\s*[-.]\s+(?=\S)")
 VOLUME_RX = re.compile(r"(?i)[\s._-]*\b(?:vol(?:ume)?)\.?\s*\d{1,2}$")
 # Disc images named by their disc type in front: "DVD5 - Arisan Disc 1.iso", "VCD - Selendang Rocker 1.nrg"
@@ -96,6 +97,10 @@ def parse_name(name, collection=None):
     if os.path.splitext(name)[1].lower() in VIDEO_EXT:
         base = os.path.splitext(name)[0]
     base = SITE_PREFIX_RX.sub("", base) or base
+    base = re.sub(r"^\[([^\]]+)\]\s*-\s+", r"\1 - ", base)     # "[Happy Tree Friends] - 30 Episodes ..."
+    ly = LEADING_YEAR_RX.match(base)
+    if ly:
+        base = f"{base[ly.end():]} ({ly.group(1)})"             # "(2001) Tom & Jerry - The Mansion Cat"
     media = None
     pm = MEDIA_PREFIX_RX.match(base)
     if pm and base[pm.end():].strip():
@@ -138,6 +143,8 @@ def parse_name(name, collection=None):
         year = year or forced_year
     title = re.sub(r"[\[(]\s*$", "", title)
     title = re.sub(r"\s+", " ", title).strip(" -_.[](){}")
+    if title.count("(") > title.count(")"):
+        title += ")"                                     # "... (All Languages)": the strip took its bracket
     if not title:
         title = re.sub(r"\s+", " ", re.sub(r"[._]", " ", base)).strip()
     quality = next((q for q, rx in QUALITY_RX if re.search(rx, low)), None)
@@ -224,9 +231,19 @@ def _entry(path, name, is_dir, collection=None):
 # ("Season 1", "Black Mirror S01", "Season 00") or the episodes directly. It becomes one entry per season,
 # with the episode range found in the file names (S01E01, 1x01, E01, Episode 1).
 
-EP_SE_RX = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?!\d)")
+EP_SE_RX = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?x?e(\d{1,3})(?!\d)")   # also "[S01XE01a]"
+EP_DISC_RX = re.compile(r"(?i)(?<![a-z0-9])d(\d{1,2})xe(\d{1,3})(?!\d)")         # "[D01XE01]": disc 1 as season 1
 EP_X_RX = re.compile(r"(?i)(?<![\dx])(\d{1,2})x(\d{2,3})(?![\dp])")
-EP_E_RX = re.compile(r"(?i)(?<![a-z0-9])(?:e|ep|episode)[ ._-]?(\d{1,3})(?!\d)")
+EP_E_RX = re.compile(r"(?i)(?<![a-z0-9])(?:e|ep\.?|episode)[ ._-]?(\d{1,3})(?!\d)")      # also "Ep. 01"
+# Episodes numbered without letters, read only when most videos of a folder are so: "101 - The Looney Begining"
+# (season 1, episode 1), "Quack Pack - 101 - The Really Mighty Ducks", "1 01 Hush". Not "Three Stooges - 101 - 1947 -
+# Brideless Groom": a year after the number makes it a running number.
+NUM_EP_RX = re.compile(r"^(?:[^\d]*?\s-\s)?([1-9])(\d{2})\s*-\s+(?!(?:19|20)\d\d\s*-)(?=\S)")
+SPACED_EP_RX = re.compile(r"^(\d{1,2})\s(\d{2})\s+(?=[^\d\s])")
+# Fansub releases: "[HorribleSubs] Bleach - 01 [480p]", "[SubsPlease] Spy x Family - 01v2 (720p) [15E07755]". Not
+# "Rocky - 2 (1979)": a year in the bracket makes it a film, nor "Bionic Ever After - 1994".
+FANSUB_EP_RX = re.compile(r"\s-\s(?!(?:19|20)\d\d(?!\d))(\d{1,4})(?:v\d)?(?=\s*[\[(](?!\s*(?:19|20)\d\d\s*[\])])|\s*$)")
+CRC_RX = re.compile(r"\[[0-9A-Fa-f]{8}\]")         # a release's checksum: "[DC673DE0]" holds no episode number
 # The "s" of "Freddy's 2" is not a season: an apostrophe before it keeps it part of the word.
 SEASON_TOKEN_RX = re.compile(r"(?i)(?<![a-z0-9'’`])(?:season|series|s)[ ._-]?(\d{1,2})(?![\d])")
 SEASON_RANGE_RX = re.compile(r"(?i)(?<![a-z0-9'’`])s(\d{1,2})\s*-\s*s?(\d{1,2})(?!\d)")
@@ -236,17 +253,36 @@ END_RX = re.compile(r"\[\s*(end|complete|completed)\s*\]|\bcomplete( series)?\b"
 
 def episode_info(filename):
     """(season, episode) from an episode file name; either may be None."""
-    base = os.path.splitext(filename)[0]
+    base = CRC_RX.sub(" ", os.path.splitext(filename)[0])
     m = EP_SE_RX.search(base)
     if m:
         return int(m.group(1)), int(m.group(2))
-    m = EP_X_RX.search(base)
+    m = EP_X_RX.search(base) or EP_DISC_RX.search(base)
     if m:
         return int(m.group(1)), int(m.group(2))
     m = EP_E_RX.search(base)
     if m:
         return None, int(m.group(1))
     return None, None
+
+
+def numbered_episodes(files):
+    """{file: (season, episode)} for a folder's videos numbered "101 - Title", "1 01 Title" or "Show - 01 [720p]"
+    (season None), when at least three and most of its videos are numbered so; else {}."""
+    vids = [f for f in files if os.path.splitext(f)[1].lower() in VIDEO_EXT]
+    found = {}
+    for f in vids:
+        base = os.path.splitext(f)[0]
+        if episode_info(f)[1] is not None:
+            continue
+        m = NUM_EP_RX.match(base) or SPACED_EP_RX.match(base)
+        if m and int(m.group(2)) >= 1:
+            found[f] = (int(m.group(1)), int(m.group(2)))
+            continue
+        m = FANSUB_EP_RX.search(CRC_RX.sub(" ", base))
+        if m:
+            found[f] = (None, int(m.group(1)))
+    return found if len(found) >= 3 and len(found) * 10 >= len(vids) * 6 else {}
 
 
 def season_of_dir(name):
@@ -285,6 +321,11 @@ def looks_like_series(path, name, nested=True):
         return True
     if has_season_subdirs(path):
         return True
+    try:          # episodes each in a folder of its own ("Chuuka Ichiban Ep. 22", "Chuuka Ichiban Ep. 23")
+        if sum(e.is_dir() and episode_info(e.name + ".x")[1] is not None for e in os.scandir(path)) >= 2:
+            return True
+    except OSError:
+        pass
     count = 0
     walker = os.walk(path, onerror=lambda e: None) if nested else [next(os.walk(path, onerror=lambda e: None), (path, [], []))]
     for root, dirs, files in walker:
@@ -294,9 +335,13 @@ def looks_like_series(path, name, nested=True):
                 count += 1
                 if count >= 2:
                     return True
+        if numbered_episodes(files):
+            return True
     return False
 
 
+YEAR_RANGE_RX = re.compile(r"(?<!\d)(?:19|20)\d\d\s*-\s*(?:19|20)\d\d(?!\d)")
+TV_WORDS_RX = re.compile(r"(?i)[\[(]\s*(?:tv\s*)?(?:series|show)?\s*[\])]")
 YEARS_IN_BRACKETS_RX = re.compile(r"[\[(]\s*((?:19|20)\d\d)(?:\s*-\s*(?:19|20)?\d{2,4})?\s*[\])]")
 
 
@@ -306,8 +351,10 @@ SEASONS_WORDS_RX = re.compile(r"(?i)(?<![a-z0-9])(?:complete\s+)?seasons?[ ._-]*
 
 def _series_title_year(name):
     clean = SEASONS_WORDS_RX.sub(" ", END_RX.sub(" ", name))
+    clean = TV_WORDS_RX.sub(" ", clean)                  # "Super Mario World (Complete TV Series)"
     years = [int(y) for y in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", clean)]
     clean = YEARS_IN_BRACKETS_RX.sub(" ", clean)
+    clean = YEAR_RANGE_RX.sub(" ", clean)                # "The Chuck Jones Collection 1963-1967"
     info = parse_name(clean)
     title = re.sub(r"[\s\-_.\[(]+$", "", info["title"]).strip() or name
     return title, (min(years) if years else info["year"])
@@ -336,6 +383,7 @@ def series_entries(path, name):
         rel = os.path.relpath(root, path)
         parts = [] if rel == "." else rel.split(os.sep)
         dir_season = next((season_of_dir(x) for x in reversed(parts) if season_of_dir(x) is not None), None)
+        numbered = numbered_episodes(files)
         for f in files:
             try:
                 size = os.path.getsize(os.path.join(root, f))
@@ -343,7 +391,13 @@ def series_entries(path, name):
                 continue
             is_video = os.path.splitext(f)[1].lower() in VIDEO_EXT
             fs, ep = episode_info(f)
-            season = fs if fs is not None else dir_season if dir_season is not None else single
+            if ep is None and f in numbered:
+                fs, ep = numbered[f]
+            if ep is None and parts and is_video:      # "Chuuka Ichiban Ep. 22\[CMBT] 22 - The Challenger!.mkv"
+                ep = episode_info(parts[-1] + ".x")[1]
+            # a numbered season folder wins over the file's own season: "Season 3 (2019)\\The Tom & Jerry Show
+            # [S01XE01a] ...", where every season's files start again at S01
+            season = dir_season if dir_season else fs if fs is not None else dir_season if dir_season is not None else single
             g = groups.setdefault(season, {"size": 0, "videos": 0, "eps": set(), "names": [], "dirs": set()})
             g["size"] += size
             if is_video:
@@ -357,7 +411,10 @@ def series_entries(path, name):
         g = groups[season]
         parsed = [parse_name(n) for n in g["names"]]
         numbered = any(k is not None for k, x in groups.items() if x["videos"])
-        label = ("Extras" if numbered else None) if season is None else ("Specials" if season == 0 else str(season))
+        # files without a season are extras beside numbered seasons, unless most are numbered episodes themselves
+        # (One Piece: "[HorribleSubs] One Piece - 940 [720p]" beside "One Piece S21e051")
+        extras = numbered and len(g["eps"]) * 2 < g["videos"]
+        label = ("Extras" if extras else None) if season is None else ("Specials" if season == 0 else str(season))
         out.append({
             "path": next(iter(g["dirs"])) if len(g["dirs"]) == 1 else path,
             "name": name + (f" / Season {label}" if label and label.isdigit() else f" / {label}" if label else ""),
@@ -519,12 +576,24 @@ def _entries_of(e, report, depth=0):
             out.extend(_entries_of(c, lambda child, c=c: report(f"{e.name} / {child}"), depth + 1))
         info = parse_name(e.name)
         _inherit(out, info["quality"], info["remark"])        # "1080p TrueHD": the titles inside are 1080p TrueHD
+        if SHORTS_DIR_RX.match(e.name.strip()):             # "Tom & Jerry\\Short Films"
+            for x in out:
+                if x.get("kind") == "movie":
+                    x["kind"] = "short"
         if COLLECTION_DIR_RX.search(e.name):        # "Super Mario Collection (TV Series, Cartoons & Movies)" -> Super Mario
             name = COLLECTION_DIR_RX.sub(" ", re.sub(r"[\[(][^\])]*[\])]", " ", e.name))
             name = re.sub(r"\s+", " ", name).strip(" -_.") or e.name
             for x in out:
                 x["collection"] = x.get("collection") or name
         return out
+    if is_dir and is_dated_shelf(e.path):
+        # "Disney Shorts": "1928 - Mickey Mouse, Minnie Mouse - Steamboat Willie.avi", ...: each a title
+        return dated_shelf_entries(e.path, shelf_collection(e.path, e.name))
+    if is_dir and is_film_shelf(e.path):
+        # "Thomas and Friends": "Thomas and Friends Big Day For Thomas (2008).avi", ...: each a title
+        coll = shelf_collection(e.path, e.name)
+        return [_entry(f.path, f.name, False, coll) for f in _listdir(e.path)
+                if f.is_file() and os.path.splitext(f.name)[1].lower() in VIDEO_EXT and _size(f) >= BIG_VIDEO]
     if is_dir and looks_like_series(e.path, e.name):
         return series_entries(e.path, e.name)
     if is_dir or os.path.splitext(e.name)[1].lower() in VIDEO_EXT:
@@ -554,6 +623,11 @@ PART_DIR_RX = re.compile(r"(?i)^(extras?|featurettes?|bonus|behind[ ._-]the[ ._-
                          r"(cd|dvd|disc|disk|part)[ ._-]?\d{1,2})$")
 COLLECTION_DIR_RX = re.compile(r"(?i)\b(collection|trilogy|quadrilogy|saga|anthology|box[ ._-]?set)\b")
 BIG_VIDEO = 50 * 1000 * 1000
+SHORT_BYTES = 300 * 1000 * 1000       # a shelf whose typical video is smaller holds shorts
+PARTS_RX = re.compile(r"(?i)[\s._-]*\b(?:part|vol(?:ume)?|disc|cd)\.?\s*\d{1,2}(?:\s*of\s*\d{1,2})?\s*$")
+# Folder names that say nothing about what they hold: a shelf there is named after the folder above
+SHORTS_DIR_RX = re.compile(r"(?i)^(short[ ._-]?films?|shorts|cartoon[ ._-]?shorts)$")
+GENERIC_DIR_RX = re.compile(r"(?i)^(episodes?|movies?|films?|videos?|shorts?|cartoons?|specials?)$")
 
 
 def is_category(path, name):
@@ -568,16 +642,25 @@ def is_category(path, name):
         return False
     if is_disc_image_shelf(items):
         return True
-    subs = []
+    subs, loose = [], []
     for i in items:
         try:
             if i.is_file() and os.path.splitext(i.name)[1].lower() in VIDEO_EXT and i.stat().st_size >= BIG_VIDEO:
-                return False                               # a film (or episode) of its own: one title
+                loose.append(i.name)
             if i.is_dir() and i.name.lower() not in SKIP_DIRS and not i.name.startswith("."):
                 subs.append(i)
         except OSError:
             continue
     if len(subs) < 2 or any(PART_DIR_RX.match(d.name) for d in subs):
+        return False
+    # a film (or episode) of its own makes it one title, unless a few dated films sit beside many title folders
+    # ("Tom & Jerry\\Movies": "(1992) Tom & Jerry The Movie", ... plus "Tom And Jerry - Special - The Mansion Cat (2000).avi")
+    if loose and (len(subs) < 3 or len(loose) * 2 > len(subs) or not all(parse_name(n)["year"] for n in loose)
+                  or any(episode_info(n)[1] is not None for n in loose)):
+        return False
+    # one show split in parts ("Quack Pack Part 1 of 2", "Quack Pack Part 2 of 2" holding its episodes): a series
+    if all(PARTS_RX.search(d.name) for d in subs) and len({db.norm(PARTS_RX.sub("", d.name)) for d in subs}) == 1 \
+            and looks_like_series(path, name):
         return False
     if has_season_subdirs(path):
         return False
@@ -599,7 +682,7 @@ def is_category(path, name):
         if YEAR_RX.search(f" {d.name} ") or SEASON_TOKEN_RX.search(d.name) or SEASON_RANGE_RX.search(d.name) \
                 or d.name.upper().startswith("[PACK]") or _holds_video(d.path) or looks_like_series(d.path, d.name, nested=False):
             titled += 1
-    return titled >= 2 and titled * 2 >= len(subs)
+    return titled >= (3 if loose else 2) and titled * 2 >= len(subs)
 
 
 def is_film_shelf(path, collection=None):
@@ -631,6 +714,99 @@ def is_film_shelf(path, collection=None):
     if named and named == vids and not any(i.is_dir() for i in items if not i.name.startswith(".")):
         return True
     return vids >= 3 and len(titles) >= 3 and dated >= 0.8 * vids
+
+
+def _size(entry):
+    try:
+        return entry.stat().st_size
+    except OSError:
+        return 0
+
+
+def shelf_collection(path, name):
+    """The collection of a shelf's titles: its folder's name ("Disney Shorts" -> "Disney Shorts Collection"), or the
+    folder above's for a folder named only "Episodes", "Movies"... ("Happy Tree Friends\\Episodes")."""
+    if GENERIC_DIR_RX.match(name.strip()):
+        name = os.path.basename(os.path.dirname(path.rstrip("\\/"))) or name
+    name = re.sub(r"\s+", " ", re.sub(r"[\[(][^\])]*[\])]", " ", name)).strip(" -_.") or name
+    return name if COLLECTION_DIR_RX.search(name) else f"{name} Collection"
+
+
+def is_dated_shelf(path):
+    """A folder of loose videos named year first ("Disney Shorts": "1922 - Cinderella.mpg", "1934 - Donald Duck - The
+    Wise Little Hen.avi"): at least five videos, of any size (shorts are small), nearly all named so, and no sub-folders
+    of titles."""
+    try:
+        items = list(os.scandir(path))
+    except OSError:
+        return False
+    vids = [i.name for i in items if i.is_file() and os.path.splitext(i.name)[1].lower() in VIDEO_EXT]
+    if any(i.is_dir() and i.name.lower() not in SKIP_DIRS and not i.name.startswith(".")
+           and not PART_DIR_RX.match(i.name) for i in items):
+        return False
+    dated = [v for v in vids if _dated_name(v)]
+    return len(vids) >= 5 and len(dated) * 10 >= len(vids) * 8
+
+
+# "001 The Pink Phink (Dec 18, 1964)": a running number, the title, and the release date (or year) in brackets
+NUMBERED_DATED_RX = re.compile(r"^\s*\d{1,3}\s*[-.]?\s+(?P<title>\S.*?)\s*\((?:[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+)?(?P<year>(?:19|20)\d\d)\)\s*$")
+
+
+def _dated_name(name):
+    """(year, rest of the name) of a shelf video named year first ("1928 - Steamboat Willie.avi") or numbered with
+    its date ("001 The Pink Phink (Dec 18, 1964).mp4"), else None."""
+    stem, ext = os.path.splitext(name)
+    yf = YEAR_FIRST_RX.match(name)
+    if yf and episode_info(name)[1] is None and int(yf.group(1)) <= datetime.date.today().year + 1:
+        return int(yf.group(1)), name[yf.end():]
+    nd = NUMBERED_DATED_RX.match(stem)
+    if nd and int(nd["year"]) <= datetime.date.today().year + 1:
+        return int(nd["year"]), nd["title"] + ext
+    return None
+
+
+NAMES_SPLIT_RX = re.compile(r"\s*(?:,|&)\s*")
+
+
+def dated_shelf_entries(path, coll):
+    """One title per video of a year-first shelf. Characters named between the year and the title ("1928 - Mickey
+    Mouse, Minnie Mouse - Steamboat Willie") go to the note: a part before " - " counts as names when it lists several
+    (comma, &) or each of its names comes back in other files ("Oswald", "Pluto", "Health for the Americas")."""
+    files = [f for f in _listdir(path) if f.is_file() and os.path.splitext(f.name)[1].lower() in VIDEO_EXT]
+    seen = {}
+    for f in files:
+        yf = _dated_name(f.name)
+        head, sep, _ = yf[1].partition(" - ") if yf else ("", "", "")
+        for n in (NAMES_SPLIT_RX.split(head) if sep else []):
+            seen[db.norm(n)] = seen.get(db.norm(n), 0) + 1
+    out = []
+    for f in files:
+        ent = _entry(f.path, f.name, False, coll)
+        yf = _dated_name(f.name)
+        if yf:
+            rest, cast = yf[1], None
+            head, sep, tail = rest.partition(" - ")
+            names = NAMES_SPLIT_RX.split(head)
+            if sep and os.path.splitext(tail)[0].strip() and (len(names) > 1 or all(seen.get(db.norm(n), 0) >= 2 for n in names)):
+                rest, cast = tail, head.strip()
+            # remarks in brackets go to the note first, so "Noah's Ark (from Fantasia 2000)" keeps its title
+            stem, ext = os.path.splitext(rest)
+            notes = [n.strip() for n in re.findall(r"\(([^()]*)\)", stem) if n.strip() and not TAG_RX.search(n)]
+            stem = re.sub(r"\s*\(([^()]*)\)", lambda m: m.group(0) if TAG_RX.search(m.group(1)) else "", stem)
+            info = parse_name(stem + ext, coll)
+            info["note"] = ", ".join(x for x in [info.get("note")] + notes if x) or None
+            ent["title"] = info["title"]
+            ent["year"] = yf[0]
+            ent["note"] = ", ".join(x for x in (cast, info.get("note")) if x) or None
+            for k in ("quality", "remark"):
+                ent[k] = ent.get(k) or info[k]
+        out.append(ent)
+    sizes = sorted(e["size_bytes"] or 0 for e in out)
+    if sizes and sizes[len(sizes) // 2] < SHORT_BYTES:      # small videos: cartoon shorts ("The Pink Panther")
+        for e in out:
+            if e["kind"] == "movie":
+                e["kind"] = "short"
+    return out
 
 
 def is_disc_image_shelf(items):

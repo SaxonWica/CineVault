@@ -18,6 +18,7 @@ from datetime import datetime
 
 from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
 
+import backup
 import db
 import diskspace
 import drivetag
@@ -1603,6 +1604,76 @@ def fs_list():
 # ---------------------------------------------------------------- extra tools: sync from server
 
 
+@app.get("/api/backups")
+def backups_list():
+    """Settings → Backup and export: the backups in data[/vault]/backups/ and the backup being made (job)."""
+    local_only("Backups")
+    items = backup.list_backups()
+    return jsonify({"backups": items, "folder": backup.folder(), "total": sum(b["size"] for b in items),
+                    "db_size": os.path.getsize(db.db_path()) if os.path.exists(db.db_path()) else 0,
+                    "job": backup.job().status()})
+
+
+@app.post("/api/backups")
+def backups_start():
+    """Start a backup: {posters: true} makes a zip of the database and the posters, else the database alone."""
+    local_only("Backups")
+    data = request.get_json(silent=True) or {}
+    try:
+        backup.job().start(posters=bool(data.get("posters")))
+    except backup.BackupError as e:
+        abort(409, str(e))
+    return jsonify({"job": backup.job().status()})
+
+
+@app.delete("/api/backups/job")
+def backups_stop():
+    local_only("Backups")
+    backup.job().stop()
+    return jsonify({"job": backup.job().status()})
+
+
+@app.get("/api/backups/<name>")
+def backups_download(name):
+    local_only("Backups")
+    try:
+        path = backup.path_of(name)
+    except backup.BackupError as e:
+        abort(404, str(e))
+    return send_file(path, mimetype="application/octet-stream", as_attachment=True, download_name=name,
+                     conditional=True, max_age=0)
+
+
+@app.post("/api/backups/<name>/restore")
+def backups_restore(name):
+    """Put a backup back as this catalogue (a full backup's posters too). The current database is backed up first
+    (cinevault-before-restore-*.db), so a restore can be undone by restoring that one."""
+    local_only("Backups")
+    if metadata.bulk.status().get("running") or jav.fetcher.status().get("running"):
+        abort(409, "A movie info or JAV look-up is running. Stop it or wait for it to finish first.")
+    if _move_running():
+        abort(409, "Organize → Move files is moving titles. Wait for it to finish or stop it first.")
+    job = sync.current()
+    if job and job.status().get("running"):
+        abort(409, "A sync from another server is running.")
+    try:
+        backup.job().restore(name)
+    except backup.BackupError as e:
+        abort(409 if "being" in str(e) else 404, str(e))
+    return jsonify({"job": backup.job().status()})
+
+
+@app.delete("/api/backups/<name>")
+def backups_delete(name):
+    """Delete a backup file for good (only files named like a backup, inside the backups folder)."""
+    local_only("Backups")
+    try:
+        backup.delete(name)
+    except backup.BackupError as e:
+        abort(404, str(e))
+    return jsonify({"deleted": name})
+
+
 @app.get("/api/sync/manifest")
 def sync_manifest():
     """For a CineVault copying this one's catalogue (this side is the source): poster list and database size."""
@@ -1633,6 +1704,8 @@ def tools_sync():
             abort(400, "Give the server's address, like http://saxonnuc:5000")
         if metadata.bulk.status().get("running") or jav.fetcher.status().get("running"):
             abort(409, "A movie info or JAV look-up is running. Stop it or wait for it to finish first.")
+        if (backup.job().status() or {}).get("running"):
+            abort(409, "A backup is being made or restored. Wait for it to finish first.")
         if db.in_vault() and not (data.get("phrase") or "").strip():
             abort(400, "Type the phrase: the server unlocks its CineVaultX with it.")
         if not sync.start(source, data.get("phrase")):

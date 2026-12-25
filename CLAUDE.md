@@ -57,6 +57,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 | `jav.py` | CineVaultX: JAV release codes in folder/file names (`parse`, `tag_entries`) and the jav.guru look-up (`details`, `save`, `fetcher`) |
 | `wishlist.py` | Extra tools → Wish List: films to look for (table `wishlist`), removed once the catalogue has them (`prune`) |
 | `sync.py` | Extra tools → Sync from server: copy another CineVault's database and posters onto this one |
+| `backup.py` | Settings → Backup and export: database (or database + posters zip) backups in `data/backups/`, list, download, delete, restore |
 | `episodes.py` | A season's episode files (`items.files`, recorded by scans) and IMDb's episodes with ratings (OMDb season look-up) |
 | `mover.py` | Organize → Move files: copy a title to another drive, check by hash, record the new path, delete the original |
 | `filedelete.py` | Duplicates → Delete files: safety checks, then a permanent delete (no Recycle Bin) |
@@ -381,6 +382,23 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   drive holding most of its franchise's films (TMDB franchise name with or without " Collection", or the items'
   collection; regular versions first, as Organize), the resolution and folder most of them have there, its free space,
   and the other drives holding some. The page lists all wishes; "To put on" filters by the suggested drive.
+- Settings → Backup and export (`setupBackups`; `GET`/`POST /api/backups`, `DELETE /api/backups/job` stops,
+  `GET`/`DELETE /api/backups/<name>`, all `local_only("Backups")`; `backup.py`): one "Back up now" button, with the tick
+  "Include the poster images" (the user wants one button, posters optional). Without it: `cinevault-backup-<stamp>.db`, a
+  copy made with sqlite's backup API in steps (pages, for the progress bar) and checked with `quick_check`; with it:
+  `cinevault-backup-<stamp>-full.zip` (`cinevault.db` + `posters/`, stored). Written as `.part` first; Stop or a failure
+  keeps nothing. One job per catalogue (`backup.jobs`, CineVaultX's own in `data/vault/backups/`); the page polls
+  every 0.7 s for phase (database, check, posters), done/total and percent. A full backup shows the posters just added
+  (`recent`) flying into an archive box that closes with a tick (`flyPosters`, `.bk-stage`; off with reduced motion).
+  The list (newest first) includes Sync's `cinevault-before-sync-*` copies, each with Download and Delete (for good,
+  confirmed); only names matching `backup.NAME_RX` are served or deleted. Backups hold the settings table, API keys too.
+  Restore… (`POST /api/backups/<name>/restore`, `Job.restore`; refused while a movie info / JAV fetch, a move or a sync
+  runs, and sync refuses while a backup job runs): checks the backup (`quick_check`, has `drives` and `items`), backs up
+  the current database first as `cinevault-before-restore-<stamp>.db` (listed, so a restore is undone by restoring it),
+  copies the backup into the live database with the backup API (no Stop from then on), runs `init_db()` for older
+  backups, and from a full zip writes posters that are missing or of another size (posters added since are kept; zip
+  names must be plain file names). The page shows the same progress bar (phases check, safety, database, upgrade,
+  posters), the posters fly back out of the box, and it reloads when done.
 - Extra tools → Sync from server (`#/tools/sync`, `local_only` on both sides; `sync.py`): makes this computer's
   catalogue a copy of a server's (default `http://saxonnuc:5000`, remembered in localStorage `cv.syncSource`). The
   source answers `/api/sync/manifest` (posters with sizes, database size, a per-process `instance` id so a server
@@ -501,6 +519,31 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `/en/<code>`; og:title must start with the code, else it is javmenu's "You May Like" page; title often Chinese,
   "Published on" date, og:image cover, small for FC2). Not used, on purpose: supjav.com and missav (Cloudflare
   browser check on every request), javdb.com, fc2ppvdb.com and FC2's own store (robots.txt disallows Claude).
+- Shelves outside packs (6TB-SERIES-D `Animation`): a folder of 5+ loose videos nearly all named year first, any size
+  (`is_dated_shelf`: "Disney Shorts\\1928 - Mickey Mouse, Minnie Mouse - Steamboat Willie.avi") gives one title per
+  video (`dated_shelf_entries`): the year in front, the characters before the title go to `note` (a list with commas/&,
+  or names that recur in the folder), bracketed remarks too ("Noah's Ark (from Fantasia 2000)"). A folder of 3+ dated
+  films (`is_film_shelf`: "Thomas and Friends") also gives one title per video. Their collection is the folder's name
+  plus " Collection" (`shelf_collection`; "Episodes"/"Movies"... take the folder above: "Happy Tree Friends\\Episodes"),
+  so "Disney Shorts Collection" makes them kind `short` (`guess_kind`).
+- Episode numbers without letters are read when most videos of a folder have them (`numbered_episodes`): "101 - Title"
+  (S1E01; not when a year follows the number, "Three Stooges - 101 - 1947 - ..."), "1 01 Title" (Pocoyo), and fansub
+  releases "[HorribleSubs] Bleach - 01 [480p]" / "- 01v2 (720p)" (episode only; not "Rocky - 2 (1979)"). "Ep. 01"
+  counts as E01, an 8-character checksum "[DC673DE0]" never gives an episode (`CRC_RX`), episodes each in a folder
+  ("Chuuka Ichiban Ep. 22") make a series and take the folder's number, and "Quack Pack Part 1 of 2" / "Part 2 of 2"
+  holding one show's episodes is that series, not a category (`PARTS_RX`). Season-less files beside numbered seasons are
+  "Extras" only when most lack episode numbers (One Piece's fansub run is the show's own entry).
+- A leading "[Name] - " is unwrapped ("[Happy Tree Friends] - 30 Episodes..."), and a closing bracket the title trim
+  cut off is put back ("MasterChef (US)", not "MasterChef (US").
+- 4TB-SERIES-B `Tom & Jerry` / `Super Mario Collection`: "[S01XE01a]" is S01E01 and "[D01XE01]" disc 1 as season 1
+  (`EP_DISC_RX`); a numbered season folder wins over the file's season ("Season 3 (2019)" holding "[S01XE01a]"); a
+  leading "(2001) " is the year (`LEADING_YEAR_RX`); series names drop year ranges ("(1975 - 1977)", "1963-1967",
+  `YEAR_RANGE_RX`) and "(Complete TV Series)" (`TV_WORDS_RX`). A category may hold a few dated loose films beside 3+
+  title folders ("Movies": "Tom And Jerry - Special - The Mansion Cat (2000).avi"); titles in a "Short Films" /
+  "Shorts" category are kind `short` (`SHORTS_DIR_RX`). A shelf of "001 The Pink Phink (Dec 18, 1964).mp4" is a dated
+  shelf too (`NUMBERED_DATED_RX`, `_dated_name`), and a dated shelf of small videos (typical one under 300 MB,
+  `SHORT_BYTES`) is kind `short` ("The Pink Panther Collection"). The fansub episode rule skips years ("Bionic Ever
+  After - 1994").
 - A film folder whose only sub-folders are `Extras` / `Specials` ("Hot Fuzz [2007]\\Extras") is one film, its size
   the whole folder: `has_season_subdirs` needs a numbered season; Extras / Specials only join a series that has one.
 - A folder with no video file under 100 MB (`scanner.NOT_A_TITLE_BYTES`) is not a title: the disk maker's "Seagate"

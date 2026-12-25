@@ -104,6 +104,7 @@ the fetch stops at the limit and carries on the next day.
 - The table edits like a spreadsheet: sort by any column, double-click a cell to edit, tick rows to move them to
   another drive, set their kind or movie-info status, or delete them (catalogue only).
 - Export the catalogue, with ratings, to Excel.
+- Back up the database (optionally with the posters) from Settings, and download, restore or delete backups.
 
 ![Library table](docs/screenshots/table.png)
 

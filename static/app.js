@@ -3522,6 +3522,140 @@ function showChangelog(sys) {
   }).catch(e => { const box = $("#clPending"); if (box) box.innerHTML = `<span class="faint">Could not check GitHub: ${esc(e.message)}</span>`; });
 }
 
+/* Settings → Backup and export: make a backup (database, or a zip with the posters too) with a progress bar while
+   it runs, and list, download or delete the backups in data/backups/ (also the copies Sync from server keeps). */
+const BACKUP_KINDS = { database: "Database only", full: "Database + posters", sync: "Database (made before a sync)",
+  restore: "Database (made before a restore)" };
+async function setupBackups() {
+  const panel = $("#backupPanel");
+  if (!panel) return;
+  let timer = null, busy = false, restoring = false;
+  const fmtWhen = iso => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  // A full backup's progress: the posters being added fly into an archive box (real poster images, a few per poll);
+  // the box hums while the database is copied and closes with a tick when the backup is saved.
+  const shown = new Set();
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const flyPosters = (names, stage, out) => {
+    if (reduced || !stage) return;
+    names.filter(n => !shown.has(n)).slice(-5).forEach((n, k) => {
+      shown.add(n);
+      setTimeout(() => {
+        if (!document.body.contains(stage)) return;
+        const card = document.createElement("img");
+        card.className = `bk-card${out ? " out" : ""}`;
+        card.src = vaultUrl(`/posters/${encodeURIComponent(n)}`);
+        card.style.setProperty("--tilt", `${(Math.random() * 30 - 15).toFixed(0)}deg`);
+        card.style.setProperty("--lift", `${(Math.random() * 26 - 13).toFixed(0)}px`);
+        card.onerror = () => card.remove();
+        card.addEventListener("animationend", () => card.remove());
+        stage.appendChild(card);
+      }, k * 140);
+    });
+  };
+  const drawJob = j => {
+    const box = $("#bkProgress");
+    if (!j) { box.hidden = true; return; }
+    const pages = j.total ? ` ${fmtInt(j.done)} of ${fmtInt(j.total)} pages` : "";
+    const res = j.result || {};
+    const step = j.error ? j.error
+      : !j.running ? (j.mode === "restore"
+          ? `Restored ${res.restored}: ${fmtInt(res.drives)} drives, ${fmtInt(res.items)} titles${res.posters ? (res.posters.written ? `, ${fmtInt(res.posters.written)} posters put back` : ", posters already in place") : ""}. The catalogue before it is saved as ${res.safety}. Reloading…`
+          : `Backup saved: ${res.name} (${fmtBytes(res.size)})`)
+      : j.mode === "restore" ? (
+          j.phase === "check" ? `Checking ${j.source}…`
+          : j.phase === "safety" ? `Backing up the current catalogue first…${pages}`
+          : j.phase === "database" ? `Putting the backup in place…${pages}`
+          : j.phase === "upgrade" ? "Updating it to this version…"
+          : `Putting posters back… ${fmtInt(j.done)} of ${fmtInt(j.total)}`)
+      : j.phase === "database" ? `Copying the database…${pages}`
+      : j.phase === "check" ? "Checking the copy…"
+      : `Adding posters… ${fmtInt(j.done)} of ${fmtInt(j.total)}`;
+    const state = j.error ? "err" : !j.running ? "ok" : "";
+    const anim = j.posters && !reduced;
+    box.hidden = false;
+    if (!$(".srv-step", box) || box.dataset.anim !== String(anim)) {
+      box.dataset.anim = String(anim);
+      box.innerHTML = `${anim ? `<div class="bk-stage"><div class="bk-box"><div class="bk-lid"></div><div class="bk-body">
+          <svg viewBox="0 0 24 24" class="bk-tick"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div></div></div>` : ""}
+        <div class="srv-step"><span></span><b></b></div><div class="bar progress"><i></i></div><div class="bk-actions"></div>`;
+    }
+    box.className = `srv-progress bk-progress ${state} ${j.running ? `running phase-${j.phase}` : ""}`;
+    $(".srv-step span", box).textContent = step;
+    $(".srv-step b", box).textContent = j.running ? `${Math.floor(j.percent || 0)}%` : j.error ? "" : "100%";
+    $(".bar > i", box).style.width = `${Math.max(2, j.error ? 100 : j.percent || 0).toFixed(1)}%`;
+    const acts = $(".bk-actions", box);
+    if (j.running && j.stoppable === false) acts.innerHTML = `<span class="faint">Do not close CineVault until this is done.</span>`;
+    else if (j.running && !$("#bkStop", acts)) {
+      acts.innerHTML = `<button class="btn small" id="bkStop">Stop</button>`;
+      const stop = $("#bkStop");
+      stop.onclick = async () => { stop.disabled = true; await api("/api/backups/job", { method: "DELETE" }).catch(() => {}); };
+    } else if (!j.running) acts.innerHTML = "";
+    if (anim && j.running && j.phase === "posters") flyPosters(j.recent || [], $(".bk-stage", box), j.mode === "restore");
+    box.classList.toggle("restore", j.mode === "restore");
+  };
+  const drawList = r => {
+    const rows = r.backups;
+    $("#bkList").innerHTML = rows.length ? `
+      <div class="muted" style="margin-bottom:8px">${rows.length} backup${rows.length === 1 ? "" : "s"}, ${fmtBytes(r.total)} in <code>${esc(r.folder)}</code>.
+        The database itself is ${fmtBytes(r.db_size)}.</div>
+      <div class="table-wrap"><table class="bk-table"><thead><tr><th>Made</th><th>What</th><th class="num">Size</th><th></th></tr></thead><tbody>
+      ${rows.map(b => `<tr><td>${esc(fmtWhen(b.created))}<div class="faint">${esc(b.name)}</div></td>
+        <td>${esc(BACKUP_KINDS[b.kind] || b.kind)}</td><td class="num">${fmtBytes(b.size)}</td>
+        <td class="num" style="white-space:nowrap"><a class="btn small" href="${esc(vaultUrl(`/api/backups/${encodeURIComponent(b.name)}`))}" download>Download</a>
+          <button class="btn small" data-restore="${esc(b.name)}" title="Put this backup back as the catalogue">Restore…</button>
+          <button class="btn small danger" data-del="${esc(b.name)}">Delete</button></td></tr>`).join("")}
+      </tbody></table></div>` : `<span class="muted">No backups yet. They are saved in <code>${esc(r.folder)}</code>.</span>`;
+    $("#bkList").querySelectorAll("[data-restore]").forEach(btn => btn.onclick = async () => {
+      const b = rows.find(x => x.name === btn.dataset.restore);
+      if (!confirm(`Restore the catalogue to the backup made ${fmtWhen(b.created)}?\n\n` +
+        `Everything changed since then (drives, titles, matches, scans, collections, settings) is replaced by the backup.` +
+        (b.kind === "full" ? ` Its posters are put back too; posters downloaded since are kept.` : "") +
+        `\n\nThe current catalogue is backed up first ("made before a restore"), so you can undo this by restoring that one.`)) return;
+      try {
+        const r = await api(`/api/backups/${encodeURIComponent(b.name)}/restore`, { method: "POST" });
+        restoring = true;
+        drawJob(r.job);
+        $("#bkProgress").scrollIntoView({ block: "center", behavior: "smooth" });
+        setTimeout(refresh, 300);
+      } catch (e) { toast(e.message, "err"); }
+    });
+    $("#bkList").querySelectorAll("[data-restore], [data-del]").forEach(x => x.disabled = busy);
+    $("#bkList").querySelectorAll("[data-del]").forEach(btn => btn.onclick = async () => {
+      const b = rows.find(x => x.name === btn.dataset.del);
+      if (!confirm(`Delete the backup made ${fmtWhen(b.created)}?\n\n${b.name} (${fmtBytes(b.size)}) is deleted for good.`)) return;
+      btn.disabled = true;
+      try { await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: "DELETE" }); toast("Backup deleted", "ok"); refresh(); }
+      catch (e) { toast(e.message, "err"); btn.disabled = false; }
+    });
+  };
+  const refresh = async () => {
+    if (!document.body.contains(panel)) { clearTimeout(timer); return; }
+    let r;
+    try { r = await api("/api/backups"); }
+    catch (e) { $("#bkList").innerHTML = `<span class="muted">${esc(e.message)}</span>`; $("#bkStart").disabled = true; return; }
+    const j = r.job;
+    busy = !!(j && j.running);
+    drawList(r);
+    $("#bkStart").disabled = !!(j && j.running);
+    if (j && (j.running || Date.now() / 1000 - j.started < 600)) drawJob(j);
+    clearTimeout(timer);
+    if (j && j.running) timer = setTimeout(refresh, 700);
+    else if (restoring && j && j.mode === "restore") {
+      restoring = false;
+      if (!j.error) setTimeout(() => location.reload(), 3500);     // drives, sidebar and counts all changed
+    }
+  };
+  $("#bkStart").onclick = async () => {
+    $("#bkStart").disabled = true;
+    try {
+      const r = await api("/api/backups", { method: "POST", body: { posters: $("#bkPosters").checked } });
+      drawJob(r.job);
+      setTimeout(refresh, 300);
+    } catch (e) { toast(e.message, "err"); $("#bkStart").disabled = false; }
+  };
+  refresh();
+}
+
 async function setupServerPanel() {
   const info = $("#serverInfo"), out = $("#srvOutput"), prog = $("#srvProgress");
   const btns = [$("#srvUpdate"), $("#srvRestart")];
@@ -3751,10 +3885,18 @@ async function renderSettings() {
       </div>
     </div>
 
-    <div class="card-panel">
+    <div class="card-panel" id="backupPanel">
       <h2>Backup and export</h2>
-      <p>Download the whole catalogue as an Excel file, with drive locations and ratings, in the same column layout as your HDD sheet.</p>
-      <a class="btn" href="${esc(vaultUrl("/api/export.xlsx"))}">Export to Excel</a>
+      <p>A backup is a complete copy of the catalogue database: drives, titles, movie information, collections, settings and API keys.
+      It is made while CineVault keeps running and checked before it is kept. Without the tick it backs up the database only, which is small and quick
+      (posters can be downloaded again); with it, one zip also holds every saved poster image.</p>
+      <div class="inline">
+        <button class="btn primary" id="bkStart">Back up now</button>
+        <label class="inline muted"><input type="checkbox" id="bkPosters"> Include the poster images</label>
+        <a class="btn ghost" href="${esc(vaultUrl("/api/export.xlsx"))}" title="The whole catalogue as an Excel file, in the column layout of your HDD sheet">Export to Excel</a>
+      </div>
+      <div id="bkProgress" class="srv-progress" hidden></div>
+      <div id="bkList" style="margin-top:16px"><span class="muted">Loading the backups…</span></div>
     </div>
 
     <div class="card-panel" id="serverPanel">
@@ -3836,6 +3978,7 @@ Titles you matched by hand are not touched. This uses up to a few OMDb lookups p
   $("#bulkStop").onclick = async () => { await api("/api/metadata/bulk", { method: "DELETE" }); toast("Stopping after the current title"); };
   showBulk(bulk);
   setupServerPanel();
+  setupBackups();
   setupImdbRatings();
   if (bulk.running) pollBulk();
 }
