@@ -2042,7 +2042,7 @@ def run_import(drive, rows_in, remove_ids, data, local, progress=lambda *a: None
                                  "meta_status = CASE WHEN match_source = 'manual' THEN meta_status ELSE 'pending' END, "
                                  "match_source = CASE WHEN match_source = 'manual' THEN match_source END, "
                                  "meta_tried_at = NULL WHERE id = ?", (int(match_id),))
-                upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k in ("size_bytes", "scan_path", "scan_name", "scan_file"))}
+                upd = {k: v for k, v in item.items() if k not in keep_existing and (v is not None or k in ("size_bytes", "scan_path", "scan_name", "scan_file", "season"))}
                 # Language and subtitles: what the scan found fills a blank; English subtitles found replace NoSub,
                 # and a new NoSub in the name replaces a blank. Values you typed ("EN, ID") are otherwise kept.
                 sub, lang = item.get("subtitle"), item.get("audio")

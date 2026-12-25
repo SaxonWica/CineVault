@@ -306,6 +306,27 @@ def init_db():
             conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('disc_titles_v1', '1')")
 
 
+        if not conn.execute("SELECT 1 FROM settings WHERE key = 'entities_v1'").fetchone():
+            # OMDb sent some titles, plots and episode names with HTML entities ("&quot;Torture,&quot;"): decode them
+            for table, key, cols in (("titles", "imdb_id", ("title", "plot", "original_title", "director", "writer",
+                                                             "actors", "awards")),
+                                     ("items", "id", ("title",)), ("episodes", "rowid", ("title",))):
+                for col in cols:
+                    for r in conn.execute(f"SELECT {key} AS k, {col} AS v FROM {table} WHERE {col} LIKE '%&%;%'").fetchall():
+                        if unescape(r["v"]) != r["v"]:
+                            conn.execute(f"UPDATE {table} SET {col} = ? WHERE {key} = ?", (unescape(r["v"]), r["k"]))
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('entities_v1', '1')")
+
+
+ENTITY_RX = re.compile(r"&(?:#\d{1,6}|#x[0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});")
+
+
+def unescape(text):
+    """Text with HTML entities decoded ("&quot;" -> '"', "&#39;" -> "'"); a plain "&" is left alone."""
+    import html
+    return html.unescape(text) if isinstance(text, str) and ENTITY_RX.search(text) else text
+
+
 DRIVE_STATUSES = ("active", "spare", "retired", "failed")
 DRIVE_TEXT_FIELDS = ("notes", "brand", "model", "serial", "purchased", "location")
 DRIVE_UPGRADES = [

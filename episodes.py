@@ -121,7 +121,7 @@ def fetch_season(conn, key, imdb_id, season):
             continue
         rating = metadata._num(e.get("imdbRating"))
         released = e.get("Released") if (e.get("Released") or "N/A") != "N/A" else None
-        eps.append((imdb_id, season, n, e.get("Title"), released, rating, e.get("imdbID")))
+        eps.append((imdb_id, season, n, db.unescape(e.get("Title")), released, rating, e.get("imdbID")))
     conn.execute("DELETE FROM episodes WHERE imdb_id = ? AND season = ?", (imdb_id, season))
     conn.executemany("INSERT OR REPLACE INTO episodes(imdb_id, season, episode, title, released, rating, "
                      "episode_imdb_id) VALUES(?, ?, ?, ?, ?, ?, ?)", eps)

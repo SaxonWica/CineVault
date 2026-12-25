@@ -1004,13 +1004,30 @@ def match_drive(conn, drive, entries, scanned=None):
         if r["scan_path"]:
             by_path.setdefault(_rel(r["scan_path"]), []).append(r)
     pre = {}
-    for i, e in enumerate(entries):
-        for r in by_path.get(_rel(e.get("path")), []):
-            if (r["id"] not in used and (e.get("season") or None) == (r["season"] or None)
-                    and (not e.get("episodes") or not r["episodes"] or e["episodes"] == r["episodes"])):
-                used.add(r["id"])
-                pre[i] = r
-                break
+
+    def pair_by_path(fits):
+        for i, e in enumerate(entries):
+            if i in pre:
+                continue
+            for r in by_path.get(_rel(e.get("path")), []):
+                if r["id"] not in used and fits(e, r):
+                    used.add(r["id"])
+                    pre[i] = r
+                    break
+
+    season_of = lambda x: None if (x or None) in (None, "Extras") else str(x)
+    # same folder, season and episodes first; then the same folder and season whatever the episodes say (the scanner
+    # learned to read them: "12 episodes" is now "1-12"; files without a season read as the show's own run, not
+    # "Extras"); then a title recorded without a season takes the first season found in its folder (a show recorded
+    # as one entry, now read as seasons), so the IMDb match, poster and collection stay with the show
+    pair_by_path(lambda e, r: (e.get("season") or None) == (r["season"] or None)
+                 and (not e.get("episodes") or not r["episodes"] or e["episodes"] == r["episodes"]))
+    pair_by_path(lambda e, r: season_of(e.get("season")) == season_of(r["season"]))
+    seasons_at = {}
+    for e in entries:
+        seasons_at.setdefault(_rel(e.get("path")), set()).add(season_of(e.get("season")))
+    pair_by_path(lambda e, r: r["season"] in (None, "") and db.is_series(r["kind"]) and db.is_series(e.get("kind"))
+                 and None not in seasons_at.get(_rel(e.get("path")), ()))
 
     for i, e in enumerate(entries):
         best = (0, pre[i]) if i in pre else None
@@ -1040,6 +1057,8 @@ def match_drive(conn, drive, entries, scanned=None):
         if i in pre and e.get("title") and (numbered or (r["match_source"] != "manual" and
                 db.norm(e["title"]) not in {db.norm(r["title"] or ""), db.norm(r["imdb_title"] or "")})):
             changed.append("title")
+        if (e.get("season") or None) != (r["season"] or None):
+            changed.append("season")                       # "Extras" -> the show's own run; one entry -> season 1
         if i in pre and db.is_series(e.get("kind")) and r["kind"] == "movie":
             changed.append("kind")                         # "Mr Bean Vol 2" is episodes 6-10, not a film
         e["status"] = "changed" if changed else "same"

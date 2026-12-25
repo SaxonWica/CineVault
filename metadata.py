@@ -495,6 +495,8 @@ def save_title(conn, data, download_poster=True):
     for k, v in row.items():
         if v == "N/A":
             row[k] = None
+        elif isinstance(v, str) and k not in ("raw_json", "poster_url"):
+            row[k] = db.unescape(v)        # OMDb sometimes sends HTML entities: 'Tis Time for &quot;Torture,&quot;
     existing = conn.execute("SELECT poster_url, poster_local, imdb_rating, imdb_votes FROM titles WHERE imdb_id = ?",
                             (imdb_id,)).fetchone()
     # OMDb often has no rating for newer films and keeps old vote counts: a rating from IMDb's own ratings file

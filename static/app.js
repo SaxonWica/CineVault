@@ -2022,11 +2022,12 @@ async function renderHealthCheck() {
   catch (e) { view.innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(e.message)}</p></div>`; return; }
   const drives = list.drives, on = d => !!(state.mounted || {})[d.label];
   const checking = new Set(), fresh = {}, failed = {};
+  let busy = false;
   view.innerHTML = `
     <a class="back-link" href="#/tools"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Extra tools</a>
     <div class="page-head"><div><h1>Drive Health Check</h1>
-      <div class="sub">Every connected drive is asked for its health, one after another (a sleeping disk takes a few seconds to spin up).
-        Drives that are not connected show their last check.</div></div>
+      <div class="sub">Each drive shows its last check. Press Check on a connected drive, or Check all connected now to ask them
+        one after another (a sleeping disk takes a few seconds to spin up).</div></div>
       <div class="inline"><button class="btn small ghost" id="hcRecheck" title="Check again which drives are connected">Recheck drives</button>
         <button class="btn small primary" id="hcAll">Check all connected now</button></div></div>
     <div class="tiles" id="hcTiles" style="margin:14px 0"></div>
@@ -2050,6 +2051,7 @@ async function renderHealthCheck() {
         <span class="hc-nums">${temp != null ? `<span title="Temperature">${temp} °C</span>` : ""}${hours != null ? `<span title="Powered on">${hours < 8766 ? `${fmtInt(hours)} h on` : `${(hours / 8766).toFixed(1)} years on`}</span>` : ""}</span>
         <span class="hc-why">${failed[d.label] ? `<span class="danger-text">${esc(failed[d.label])}</span>` : esc((h?.reasons || []).join(" · ") || counts.join(" · "))}</span>
         <span class="hc-when faint">${on(d) ? "" : `<span class="chip">Not connected</span> `}${when}</span>
+        ${on(d) ? `<button class="btn small" data-check="${esc(d.label)}" ${checking.has(d.label) || busy ? "disabled" : ""}>Check</button>` : ""}
       </summary>
       <div class="hc-body">${h ? healthHtml(h) : `<span class="faint">${on(d) ? "Not checked yet." : "Never checked: connect the drive to the computer running CineVault."}</span>`}</div>
     </details>`;
@@ -2073,30 +2075,43 @@ async function renderHealthCheck() {
       + (off.length ? `<details class="hc-offline"><summary>Not connected: ${fmtInt(off.length)} drive${off.length === 1 ? "" : "s"} (last check)</summary>
           <div class="hc-list">${off.map(row).join("")}</div></details>` : "");
   };
-  const checkAll = async () => {
-    const todo = drives.filter(on);
+  const checkOne = async d => {
+    checking.add(d.label); delete failed[d.label];
+    draw();
+    try {
+      const r = await api(`/api/drives/${encodeURIComponent(d.label)}/health`, { method: "POST" });
+      if (r.connected) fresh[d.label] = r.result;
+      else failed[d.label] = "Not connected any more";
+    } catch (e) { failed[d.label] = e.message; }
+    checking.delete(d.label);
+  };
+  // Checks run one at a time (Check all, or one drive's Check): the buttons wait while one runs.
+  const checkAll = async (todo = drives.filter(on)) => {
+    busy = true;
     $("#hcAll").disabled = true;
     for (const [i, d] of todo.entries()) {
       if (run !== healthRun || !$("#hcList")) return;
-      checking.add(d.label); delete failed[d.label];
-      $("#hcProgress").textContent = `Checking ${d.label} (${i + 1} of ${todo.length})…`;
-      draw();
-      try {
-        const r = await api(`/api/drives/${encodeURIComponent(d.label)}/health`, { method: "POST" });
-        if (r.connected) fresh[d.label] = r.result;
-        else failed[d.label] = "Not connected any more";
-      } catch (e) { failed[d.label] = e.message; }
-      checking.delete(d.label);
+      $("#hcProgress").textContent = todo.length > 1 ? `Checking ${d.label} (${i + 1} of ${todo.length})…` : `Checking ${d.label}…`;
+      await checkOne(d);
       draw();
     }
     if (run !== healthRun || !$("#hcList")) return;
-    $("#hcProgress").textContent = todo.length ? `Checked ${todo.length} drive${todo.length === 1 ? "" : "s"}.` : "";
+    busy = false;
+    $("#hcProgress").textContent = !todo.length ? "No drive is connected."
+      : todo.length === 1 ? `Checked ${todo[0].label}.` : `Checked ${todo.length} drives.`;
     $("#hcAll").disabled = false;
+    draw();
   };
-  $("#hcAll").onclick = checkAll;
+  $("#hcAll").onclick = () => checkAll();
+  $("#hcList").addEventListener("click", e => {
+    const b = e.target.closest("[data-check]");
+    if (!b) return;
+    e.preventDefault();                     // a button in the row's summary: do not open or close the row
+    const d = drives.find(x => x.label === b.dataset.check);
+    if (d && !busy) checkAll([d]);
+  });
   $("#hcRecheck").onclick = async e => { e.target.disabled = true; await loadMounted(); draw(); e.target.disabled = false; toast(`${Object.keys(state.mounted || {}).length} drives connected`, "ok"); };
   draw();
-  checkAll();
 }
 
 /* Sync from server: copy another CineVault's catalogue (database and posters) onto this one. */
@@ -3414,6 +3429,7 @@ function renderScanConfirm(scan, drives, facets) {
         const m = e.match;
         const what = { size_bytes: () => `size ${fmtBytes(m.size_bytes)} → ${fmtBytes(e.size_bytes)}`, quality: () => `${m.quality || "?"} → ${e.quality}`,
           container: () => `${m.container || "?"} → ${e.container}`, remark: () => `${m.remark || "none"} → ${e.remark}`, episodes: () => `ep ${m.episodes || "?"} → ${e.episodes}`,
+          season: () => `season ${m.season || "none"} → ${e.season || "none"}`,
           title: () => `title “${m.title}” → “${e.title}”`, kind: () => `${KIND_LABEL[m.kind] || m.kind} → ${KIND_LABEL[e.kind] || e.kind}` };
         const others = e.existing.filter(x => (x.drive || "").toLowerCase() !== label.toLowerCase());
         $(".existing", tr).innerHTML = (e.status === "new" ? `<span class="chip status-new">New</span>`

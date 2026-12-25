@@ -244,6 +244,8 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (`metadata.fill_original`, run by `save_title`; titles saved before are filled once in the background at server
   start, `fill_originals_once`, `original_checked_at`). The title window shows "Original title: Ada Apa dengan
   Cinta? (Indonesian)", library search matches it, cards and table rows show the other name (`otherName`).
+- OMDb sometimes sends HTML entities ("'Tis Time for &quot;Torture,&quot; Princess"): `save_title` and the episode
+  look-up decode them (`db.unescape`, a plain "&" stays); `init_db` decoded the stored ones once (setting `entities_v1`).
 - OMDb sometimes gives a film the year of a re-release (Shin Godzilla tt4262980: OMDb 2025, IMDb and TMDB 2016).
   `metadata.correct_year` (in `save_title` and the TMDB matching step) uses TMDB's release year when it is more
   than a year earlier; `repair_years` fixes stored films once at server start (setting `years_repaired_v1`).
@@ -291,7 +293,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   (first by recorded `scan_path` = the entry's path, whatever the title or year now says, since matching may
   have renamed it; then title or IMDb title similarity >= 0.9, same season, compatible year; the seasons of one
   series (same IMDb id) answer to each other's titles, and series titles drop "Seasons 01-09"), returning `match`/`status` per entry and
-  the drive's unmatched items as `missing`. Rescanning a folder inside the disk (`scanned`, compared without the
+  the drive's unmatched items as `missing`. Pairing by path goes in three passes: same season and episodes; same
+  season whatever the episodes say (the scanner learned to read them: "12 episodes" -> "1-12"; "Extras" and no season
+  count as the same); then a series recorded without a season takes the first season found at its folder (Demon Slayer
+  recorded as one entry, now read as seasons). A season that differs is change `season`, and the import writes it
+  even when it becomes empty. Rescanning a folder inside the disk (`scanned`, compared without the
   drive letter or share) ignores titles recorded in other folders; titles with no `scan_path` stay candidates and
   come back as `unknown_place` (kept unless ticked). Each import with a `path` stores it in `drives.last_scan_path`; `/api/drives/<label>/last_scan`
   gives it on the drive's current letter, and the drive's `root` now (via `drivetag.root_now`). `/api/scan/import` updates entries with `match_id` in place (file
@@ -323,10 +329,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `diskspace.empty_recycle_bin`): deletes for good everything inside that folder at the disk root, every account's
   `S-1-5-…` part (other computers' and accounts' too, which no Recycle Bin window shows; needs admin rights for those).
 - Extra tools → Drive Health Check (`#/tools/health`, `renderHealthCheck`; `GET /api/tools/health` lists every hdd
-  drive with its last check): on opening, the page checks every connected drive again one at a time (`POST
-  /api/drives/<label>/health`, which also keeps the result and fills empty brand/model/serial/purchased), sorted
+  drive with its last check): opening it checks nothing (the user wants checks on demand); each connected row has
+  Check, and "Check all connected now" checks every connected drive one at a time (`POST /api/drives/<label>/health`,
+  which also keeps the result and fills empty brand/model/serial/purchased; one check at a time, `busy`). Sorted
   failing, watch, unknown, healthy; each row opens the full report (`healthHtml`). Drives not connected are listed
-  collapsed with their last check. "Check all connected now" runs it again.
+  collapsed with their last check.
 - Extra tools → Renamer (`#/tools/renamer`, `/api/tools/rename/scan|tmdb|apply|undo`, all `local_only`):
   renames folders (and optionally loose video files) in one folder to `Title [Year]`, plus a tag for 3D,
   TrueHD, 2160p and `WebR`. Every web download (WEB, WEBRip, WEB-DL, WEB-HD, WebR) is one thing:
