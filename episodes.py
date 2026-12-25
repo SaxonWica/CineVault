@@ -46,6 +46,13 @@ def files_for_entry(e, chk):
     per = chk.get("files") or []
     if not per or len(per) > MAX_FILES:
         return None
+    # Fansub and "101 - Title" names ("[HorribleSubs] Shokugeki no Soma S5 - 01 [720p]") carry no S01E01 marker:
+    # read them per folder as the scanner does, when most of that folder's videos are numbered so.
+    by_dir = {}
+    for p in per:
+        by_dir.setdefault(os.path.dirname(p["file"]), []).append(os.path.basename(p["file"]))
+    numbered = {os.path.join(d, n): se for d, names in by_dir.items()
+                for n, se in scanner.numbered_episodes(names).items()}
     files = []
     for p in sorted(per, key=lambda x: x["file"].lower()):
         rel = p["file"]
@@ -56,6 +63,8 @@ def files_for_entry(e, chk):
         except OSError:
             size = None
         season, episode = scanner.episode_info(name)
+        if episode is None and rel in numbered:
+            season, episode = season or numbered[rel][0], numbered[rel][1]
         named = scanner.parse_name(os.path.splitext(name)[0])
         info = stream.probe(full)
         q_file = stream.quality_of(info.get("width"), info.get("height"))

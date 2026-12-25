@@ -177,7 +177,7 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   typed values. The library shows language and NoSub tags on posters, Lang/Subs columns and filters.
 - Episodes of a season (`episodes.py`, title window "Episodes", `GET /api/items/<id>/episodes`, `POST .../episodes/fetch`):
   a scan records each series/anime season's video files in `items.files` (JSON: path inside the season folder, size,
-  episode, quality from the header's picture size via `stream.quality_of` (width first: 1920x800 = 1080p), else from
+  episode (S01E01 markers, else per folder `scanner.numbered_episodes`: "[HorribleSubs] Show S5 - 01 [720p]"), quality from the header's picture size via `stream.quality_of` (width first: 1920x800 = 1080p), else from
   the name, `quality_from`, subtitle languages inside or beside it from `subtitles.check_entry`); the season's
   `quality` becomes the most common header quality. A rescan reads the files of a season recorded without them
   (`has_files` in `match_drive`), even when unchanged. Until then the `episodes` range ("1-12") stands in. IMDb's
@@ -262,6 +262,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
 - The bulk fetch covers movies, series, anime, shorts, documentaries and music (`BulkFetcher.AUTO_KINDS`). Before any
   lookup it reuses the IMDb id of an already matched catalogue title with the same year and a 95% alike name with
   the same digits and roman numerals (`_catalogue_twin`: "Miley Cirus" pairs with a matched "Miley Cyrus" copy).
+- OMDb's search matches whole words: matching also tries "Vol"/"Volume" swapped (`metadata.volume_variants`, in
+  `spelling_variants`; `similarity` treats them as one word), so "Happy Tree Friends Vol 1 First Blood" finds IMDb's
+  "Happy Tree Friends: Volume 1: First Blood".
 - OMDb's exact-title lookup (`?t=`) is fuzzy: "Man of God" 2021 returns "No Man of God". `find_match` drops
   that answer when it is the title plus a meaningful word (`metadata.adds_word`) and goes on to TMDB.
 - New releases are on IMDb weeks before OMDb has them. `metadata.tmdb_record` builds an OMDb-shaped record from

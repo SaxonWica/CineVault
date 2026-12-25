@@ -225,11 +225,27 @@ def and_variants(title):
 
 
 def spelling_variants(title):
-    """Other ways OMDb may spell a catalogue title: "&"/"and" swapped, lost apostrophes put back."""
-    out = and_variants(title) + apostrophe_variants(title)
+    """Other ways OMDb may spell a catalogue title: "Vol"/"Volume" swapped, "&"/"and" swapped, lost apostrophes put
+    back. OMDb's search matches whole words, so "Happy Tree Friends Vol 1 First Blood" finds nothing while IMDb
+    calls it "Happy Tree Friends: Volume 1: First Blood"."""
+    out = volume_variants(title) + and_variants(title) + apostrophe_variants(title)
     for v in and_variants(title):
         out += apostrophe_variants(v)[:1]
     return list(dict.fromkeys(out))
+
+
+VOL_RX = re.compile(r"(?i)\bvol(?:\.|\b)\s*(?=\d|[ivx]+\b)")
+VOLUME_RX = re.compile(r"(?i)\bvolume\s+(?=\d|[ivx]+\b)")
+
+
+def volume_variants(title):
+    """"X Vol 1 ..." spelt "X Volume 1 ...", and the other way round."""
+    t = title or ""
+    if VOL_RX.search(t):
+        return [VOL_RX.sub("Volume ", t)]
+    if VOLUME_RX.search(t):
+        return [VOLUME_RX.sub("Vol ", t)]
+    return []
 
 
 _ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
@@ -237,6 +253,7 @@ _ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "vi
 
 def _key(text):
     words = [_ROMAN.get(w, w) for w in db.norm((text or "").replace("&", " and ")).split()]
+    words = ["volume" if w == "vol" else w for w in words]       # "Vol 1" = "Volume 1"
     if words and words[0] in ("the", "a", "an"):
         words = words[1:]
     return " ".join(words)
