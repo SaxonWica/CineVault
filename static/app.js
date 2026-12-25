@@ -712,6 +712,17 @@ function editDrive(d) {
   $("[name=label]", m.el).focus();
   m.on("cancel", m.close);
   m.on("del", () => { m.close(); deleteDrive(d); });
+  if (!isNew) {
+    // The page's copy of the drive may be older than the catalogue (a health check since filled brand, model,
+    // serial): take the fresh values into fields not edited yet.
+    const shown = Object.fromEntries(["brand", "model", "serial", "purchased", "location", "notes"].map(k => [k, val(k)]));
+    api(`/api/drives/${encodeURIComponent(d.label)}`).then(fresh => {
+      for (const k of Object.keys(shown)) {
+        const inp = $(`[name=${k}]`, m.el);
+        if (inp && inp.value.trim() === shown[k] && fresh[k] && fresh[k] !== shown[k]) inp.value = fresh[k];
+      }
+    }).catch(() => {});
+  }
   if (!isNew && d.media !== "disc") {
     const out = $("#healthOut", m.el);
     api(`/api/drives/${encodeURIComponent(d.label)}/health`)
@@ -722,9 +733,13 @@ function editDrive(d) {
       out.innerHTML = `<span class="faint">Asking the disk… this can take a few seconds while a sleeping disk spins up.</span>`;
       try {
         const r = await api(`/api/drives/${encodeURIComponent(d.label)}/health`, { method: "POST" });
-        // Show what the check filled in, so Save keeps it (it sends every field of the form).
+        // Show what the drive has now (filled by this check or an earlier one), so Save keeps it: Save sends every
+        // field of the form, and a window opened before an earlier check filled them would otherwise blank them.
         const filled = Object.entries(r.filled || {});
-        for (const [k, v] of filled) { const inp = $(`[name=${k}]`, m.el); if (inp && !inp.value.trim()) { inp.value = v; inp.classList.add("just-filled"); } }
+        for (const [k, v] of Object.entries({ ...(r.drive || {}), ...(r.filled || {}) })) {
+          const inp = $(`[name=${k}]`, m.el);
+          if (inp && v && !inp.value.trim()) { inp.value = v; inp.classList.add("just-filled"); }
+        }
         if (filled.length) toast(`Filled in from the disk: ${filled.map(([k]) => ({ purchased: "purchase date" })[k] || k).join(", ")}`, "ok");
         out.innerHTML = r.connected ? healthHtml(r.result)
           : `<div class="danger-text">${esc(d.label)} is not connected now.</div>${r.last ? `<div class="faint" style="margin:6px 0 4px">Last check:</div>${healthHtml(r.last)}` : ""}`;
@@ -1243,10 +1258,10 @@ const TOOLS = [
     text: "Bring franchises and series spread over several drives together: Hunger Games, Star Wars, all seasons of a series. Shows recommended moves that fit the free space; nothing is moved until you choose." },
   { id: "renamer", name: "Renamer", icon: "✎",
     text: 'Rename downloaded movie folders to "Title [Year]": "Toy.Story.5.2026.1080p.BluRay.x264-KNiVES" becomes "Toy Story 5 [2026]". You check and edit every name before anything is renamed, and can undo it afterwards.' },
-  { id: "foldernames", lookup: true, name: "IMDb folder names", icon: "🏷",
-    text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
   { id: "imdbtitles", lookup: true, name: "IMDb titles", icon: "🎞",
     text: "Give one drive's catalogue entries IMDb's title and year where the bulk fetch matched them but kept your spelling: \"A Bugs Life\" becomes \"A Bug's Life\". Only the catalogue changes, not the files; you tick which ones, and can undo it." },
+  { id: "foldernames", lookup: true, name: "IMDb folder names", icon: "🏷",
+    text: 'Rename the folders of matched films on a connected drive to IMDb\'s title and year, still as "Title [Year]" and keeping tags like "KR NoSub" or "TrueHD". Only folders whose name differs are listed; you tick which ones to rename, and can undo it.' },
   { id: "collections", name: "Update Collection", icon: "▤",
     text: "Film franchises with all their titles together on one drive get the franchise's name as their collection (\"Harry Potter\"), where they have none. You tick which franchises and can edit the name, and can undo it. Also lists the films of each franchise you are missing (TMDB)." },
   { id: "wishlist", name: "Wish List", icon: "♡",
@@ -3210,6 +3225,59 @@ async function scanWithProgress(body, box) {
   }
 }
 
+// Follow a background /api/scan/import job in a window: its steps (done ones ticked), a bar, the title being
+// recorded and the time taken. A step that waits long for the catalogue says why. Resolves to the import result.
+const IMPORT_STEPS = [["open", "Opening the catalogue"], ["record", "Recording titles"],
+  ["remove", "Removing titles no longer on the drive"], ["disk", "Marking the disk"], ["save", "Saving"],
+  ["wish", "Checking the wish list"], ["collections", "Naming franchises now together on one drive"]];
+async function importWithProgress(job, heading, has) {
+  const steps = IMPORT_STEPS.filter(([k]) => has[k] !== false);
+  const m = modal(`<div class="modal-body imp-prog"><h2>${esc(heading)}</h2>
+      <ol class="imp-steps">${steps.map(([k, label]) => `<li data-step="${k}"><i></i><span>${esc(label)}</span><b></b></li>`).join("")}</ol>
+      <div class="srv-step"><span class="imp-now faint">&nbsp;</span><b class="imp-pct">0%</b></div>
+      <div class="bar progress"><i style="width:2%"></i></div>
+      <div class="scan-now"><span class="imp-hint faint">&nbsp;</span><span class="imp-time faint"></span></div>
+    </div>`, { narrow: true });
+  const el = m.el;
+  const secs = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  let phaseSince = 0, lastKey = "";
+  const draw = j => {
+    if (!el.isConnected) return;
+    const at = steps.findIndex(([k]) => k === j.phase);
+    $$("[data-step]", el).forEach((li, i) => {
+      li.className = !j.running || i < at ? "done" : i === at ? "now" : "";
+      $("b", li).textContent = li.dataset.step === "record" && j.phase === "record" && j.total ? `${Math.min(j.done + 1, j.total)} of ${j.total}` : "";
+    });
+    $(".imp-now", el).textContent = j.current || "\u00a0";
+    $(".imp-now", el).title = j.current || "";
+    $(".imp-pct", el).textContent = `${Math.round(j.percent || 0)}%`;
+    $(".bar i", el).style.width = `${Math.max(2, j.percent || 0).toFixed(1)}%`;
+    $(".imp-time", el).textContent = secs(j.elapsed || 0);
+    const key = `${j.phase}|${j.done}`;
+    if (key !== lastKey) { lastKey = key; phaseSince = j.elapsed || 0; }
+    const still = (j.elapsed || 0) - phaseSince;
+    $(".imp-hint", el).textContent = still < 4 ? "\u00a0"
+      : j.phase === "open" || j.phase === "save" ? "Waiting for the catalogue: a movie info fetch or another job may be writing to it…"
+      : j.phase === "disk" ? "Writing the drive's mark at the disk root (a sleeping disk can take a moment to wake)…"
+      : j.phase === "collections" ? "Looking through the franchises on every drive…"
+      : "Still working…";
+  };
+  try {
+    for (;;) {
+      let j;
+      try { j = await api(`/api/scan/job/${job}`); }
+      catch (e) { if (/not known/.test(e.message)) throw e; await new Promise(r => setTimeout(r, 1000)); continue; }
+      draw(j);
+      if (!j.running) {
+        if (j.error) throw new Error(j.error);
+        await new Promise(r => setTimeout(r, 350));     // let the full bar show
+        return j.result;
+      }
+      await new Promise(r => setTimeout(r, 300));
+    }
+  } finally { m.close(); }
+}
+
 function renderScanConfirm(scan, drives, facets) {
   const isRescan = !!scan.rescan_drive;
   const missing = scan.missing || [];
@@ -3422,7 +3490,8 @@ function renderScanConfirm(scan, drives, facets) {
     const btn = $("#scanSave");
     btn.disabled = true;
     try {
-      const r = await api("/api/scan/import", { method: "POST", body: {
+      const { job } = await api("/api/scan/import", { method: "POST", body: {
+        background: true,
         drive: scan.drive,
         entries: sel.map(e => ({ title: e.title, year: e.year || null, kind: e.kind, quality: e.quality || null,
           container: e.container || null, remark: e.remark || null, collection: e.collection || null,
@@ -3434,6 +3503,8 @@ function renderScanConfirm(scan, drives, facets) {
         remove_ids: rm,
         path: scan.path, mark_disk: !!scan.markDisk,
       } });
+      const r = await importWithProgress(job, isRescan ? `Updating ${scan.drive}` : `Recording on ${scan.drive}`,
+        { record: !!sel.length, remove: rm.length > 0, disk: !!(scan.markDisk && scan.path) });
       lastScan = null;
       if (r.tag?.error) toast(r.tag.error, "err");
       toast(isRescan ? `${r.drive} updated: ${r.added} added, ${r.updated} updated, ${r.removed} removed` : `Recorded ${r.added} titles on ${r.drive}`, "ok");

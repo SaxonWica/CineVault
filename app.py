@@ -472,7 +472,10 @@ def check_drive_health(label):
                 if not (have[field] or "").strip():
                     conn.execute(f"UPDATE drives SET {field} = ? WHERE label = ?", (value, label))
                     filled[field] = value
-    return jsonify({"connected": True, "result": result, "last": previous, "filled": filled})
+    with db.connect() as conn:      # what the drive has now, so an Edit window opened before shows it (and Save keeps it)
+        now = conn.execute("SELECT brand, model, serial, purchased FROM drives WHERE label = ?", (label,)).fetchone()
+    return jsonify({"connected": True, "result": result, "last": previous, "filled": filled,
+                    "drive": dict(now) if now else {}})
 
 
 @app.post("/api/drives")
@@ -1966,11 +1969,60 @@ def scan_import():
         if files:
             item["files"] = files
         rows_in.append((item, e.get("match_id"), bool(e.get("retitle")), bool(e.get("rekind"))))
+    local = os.environ.get("CINEVAULT_ALLOW_REMOTE_SCAN") == "1" or \
+        request.remote_addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+    if not data.get("background"):
+        return jsonify(run_import(drive, rows_in, remove_ids, data, local))
+    import time
+    import uuid
+    job_id = uuid.uuid4().hex[:12]
+    job = {"id": job_id, "running": True, "done": 0, "total": len(rows_in), "percent": 0, "phase": "open",
+           "label": IMPORT_PHASES["open"][2], "current": None, "started": time.time(), "vault": db.in_vault(),
+           "import": True}
+    with SCAN_LOCK:
+        SCAN_JOBS[job_id] = job
+
+    def work():
+        try:
+            result = run_import(drive, rows_in, remove_ids, data, local, lambda *a: _import_progress(job, *a))
+            with SCAN_LOCK:
+                job.update(running=False, percent=100, label="Done", result=result)
+        except Exception as e:                    # never leave the page waiting on a dead thread
+            with SCAN_LOCK:
+                saved = job.get("phase") in ("wish", "collections")     # after the commit: the titles are recorded
+                job.update(running=False, error=f"Recording stopped with an error: {e}. "
+                           + ("The titles were recorded." if saved else "Nothing was changed."))
+    threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True).start()
+    return jsonify({"job": job_id})
+
+
+# (from %, to %, label) of the progress bar for each step of recording a scan
+IMPORT_PHASES = {"open": (0, 2, "Opening the catalogue"), "record": (2, 80, "Recording titles"),
+                 "remove": (80, 84, "Removing titles no longer on the drive"), "disk": (84, 87, "Marking the disk"),
+                 "save": (87, 90, "Saving"), "wish": (90, 93, "Checking the wish list"),
+                 "collections": (93, 100, "Naming franchises now together on one drive")}
+
+
+def _import_progress(job, phase, done=0, total=0, current=None):
+    lo, hi, label = IMPORT_PHASES[phase]
+    with SCAN_LOCK:
+        job.update(phase=phase, label=label, done=done, total=total, current=current,
+                   percent=round(lo + (hi - lo) * (done / total if total else 0), 1))
+
+
+def run_import(drive, rows_in, remove_ids, data, local, progress=lambda *a: None):
+    """The work of /api/scan/import, reporting each step to progress(phase, done, total, current)."""
     added = updated = removed = 0
+    progress("open")
     with db.connect() as conn:
         db.ensure_drive(conn, drive)
         on_drive = {r["id"] for r in conn.execute("SELECT id FROM items WHERE drive = ?", (drive,))}
-        for item, match_id, retitle, rekind in rows_in:
+        for n, (item, match_id, retitle, rekind) in enumerate(rows_in):
+            if n % 5 == 0 or n == len(rows_in) - 1:
+                label = item.get("title") or ""
+                if item.get("season"):
+                    label += f" · {'Season ' if str(item['season']).isdigit() else ''}{item['season']}"
+                progress("record", n, len(rows_in), label)
             if match_id and int(match_id) in on_drive:
                 # Refresh what the files say; keep what you added (kind, collection, notes, IMDb match, poster).
                 keep_existing = ("collection", "note", "subtitle", "audio") + (() if rekind else ("kind",))
@@ -2009,23 +2061,30 @@ def scan_import():
                 added += 1
         stale = [i for i in remove_ids if i in on_drive]
         if stale:
+            progress("remove", 0, 1, f"{len(stale)} {'title' if len(stale) == 1 else 'titles'}")
             removed = delete_items(conn, stale)
-        tag = mark_disk(conn, drive, data.get("path")) if data.get("mark_disk") and data.get("path") else None
+        tag = None
+        if data.get("mark_disk") and data.get("path"):
+            progress("disk", 0, 1, drivetag.disk_root(data["path"]))
+            tag = mark_disk(conn, drive, data.get("path"), local)
         if data.get("path"):        # offered again when this drive is rescanned
             conn.execute("UPDATE drives SET last_scan_path = ? WHERE label = ?", (str(data["path"])[:1000], drive))
+        progress("save")
         conn.commit()
+        progress("wish")
         wish_found = wishlist.prune(conn)    # wishes this scan fulfilled leave the wish list
+    progress("collections")
     collections = organize.auto_collections_quietly()    # franchises now together on one drive get their name
-    return jsonify({"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag,
-                    "wish_found": wish_found,
-                    "collections_set": [{"name": n, "drive": d, "titles": c} for n, d, c in collections]})
+    return {"added": added, "updated": updated, "removed": removed, "drive": drive, "tag": tag,
+            "wish_found": wish_found,
+            "collections_set": [{"name": n, "drive": d, "titles": c} for n, d, c in collections]}
 
 
-def mark_disk(conn, drive, path):
+def mark_disk(conn, drive, path, local):
     """Write CineVault-drive.json at the root of the scanned disk, so later scans and "Open folder" recognise it.
-    Returns {file, written} or {error}; a read-only disk is not an error for the import."""
-    if os.environ.get("CINEVAULT_ALLOW_REMOTE_SCAN") != "1" and \
-            request.remote_addr not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+    Returns {file, written} or {error}; a read-only disk is not an error for the import. local: the request came
+    from this computer (or remote scanning is allowed)."""
+    if not local:
         return {"error": "Disks are only marked from the computer running CineVault."}
     root = drivetag.disk_root(path)
     row = conn.execute("SELECT disk_id FROM drives WHERE label = ?", (drive,)).fetchone()

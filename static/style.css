@@ -629,6 +629,20 @@ tr.mounted td:first-child { box-shadow: inset 3px 0 0 rgba(79, 192, 141, .8); }
   64%, 100% { fill: var(--panel-2); stroke: var(--line); } }
 @keyframes sa-f3 { 0%, 70% { fill: var(--panel-2); stroke: var(--line); } 80%, 100% { fill: rgba(var(--accent-rgb), .55); stroke: var(--accent); } }
 @media (prefers-reduced-motion: reduce) { .scan-anim * { animation: none !important; } }
+.imp-prog h2 { margin-bottom: 12px; }
+.imp-steps { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 7px; font-size: 13px; }
+.imp-steps li { display: flex; align-items: center; gap: 10px; color: var(--muted); opacity: .55; }
+.imp-steps li b { margin-left: auto; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.imp-steps li i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; flex: none; box-sizing: border-box; }
+.imp-steps li.now { color: var(--text); opacity: 1; }
+.imp-steps li.now i { border-color: var(--accent); border-right-color: transparent; animation: imp-spin .8s linear infinite; }
+@keyframes imp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .imp-steps li.now i { animation: none; } }
+.imp-steps li.done { opacity: .9; }
+.imp-steps li.done i { border: 0; background: var(--accent); position: relative; }
+.imp-steps li.done i::after { content: ""; position: absolute; left: 4px; top: 2px; width: 4px; height: 7px; border: solid #111;
+  border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.imp-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scan-now { display: flex; align-items: center; gap: 12px; margin-top: 6px; font-size: 12px; }
 .scan-now span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

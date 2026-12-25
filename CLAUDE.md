@@ -282,6 +282,11 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   `/api/scan/job/<id>` (`DELETE` stops it) for phase (`read` folders, `subs` subtitle check, `compare`), done/total,
   current name and percent (`SCAN_PHASES`); `run_scan` does the work, `scanner.scan(path, progress)` reports per
   top-level entry. Without `background` it answers directly as before. Finished jobs are forgotten after an hour.
+  Recording the result (Record… / Update <drive>) does the same: `/api/scan/import` with `background: true` runs
+  `run_import` in a thread as a job in `SCAN_JOBS` (same `/api/scan/job/<id>`, no Stop: it commits once) with steps
+  `IMPORT_PHASES` (open, record n of N with the title, remove, disk, save, wish, collections); the page shows them in a
+  window (`importWithProgress`) that says what it is waiting for when a step takes over 4 s (the catalogue being
+  written by a movie info fetch, a sleeping disk). `mark_disk` takes `local` from the request beforehand.
 - Rescan (`/api/scan` with `rescan_drive`): `scanner.match_drive` pairs scan entries with the drive's items
   (first by recorded `scan_path` = the entry's path, whatever the title or year now says, since matching may
   have renamed it; then title or IMDb title similarity >= 0.9, same season, compatible year; the seasons of one
