@@ -237,3 +237,10 @@ body.cv-back-in > :not(.cv-back) { animation: cv-back-settle .7s ease-out both; 
 
 /* the CineVaultX phrase: a text field shown as dots, so password managers leave it alone */
 input.masked { -webkit-text-security: disc; text-security: disc; }
+/* player: previous / next episode, and "Next episode" at the end of one */
+.player .bar .icon-btn:disabled { opacity: .35; }
+.player .upnext { position: absolute; right: 16px; bottom: 76px; max-width: min(360px, calc(100% - 32px)); background: rgba(20, 22, 28, .94); border: 1px solid var(--line); padding: 14px; border-radius: 12px; color: #ddd; animation: upIn .3s ease-out; }
+.player .upnext .nm { margin: 4px 0 10px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player .upnext .row { display: flex; gap: 8px; }
+.player .upnext .faint { font-size: 12px; color: var(--muted, #999); }
+@keyframes upIn { from { transform: translateY(12px); opacity: 0; } }

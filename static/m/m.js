@@ -13,6 +13,8 @@ const ICON = {
   cast: `<svg viewBox="0 0 24 24"><path d="M2 17.5a4.5 4.5 0 0 1 4.5 4.5H5a3 3 0 0 0-3-3zm0-3.5A8 8 0 0 1 10 22H8.5A6.5 6.5 0 0 0 2 15.5zM2 10.5A11.5 11.5 0 0 1 13.5 22H12A10 10 0 0 0 2 12zM20 3H4a2 2 0 0 0-2 2v3.5h1.5V5a.5.5 0 0 1 .5-.5h16a.5.5 0 0 1 .5.5v14a.5.5 0 0 1-.5.5h-4.5V21H20a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/></svg>`,
   vlc: `<svg viewBox="0 0 24 24"><path d="M12 2l3 7.5h-6zm-4 10h8l1.5 4.5h-11zM4 18h16l1 3H3z"/></svg>`,
   back: `<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>`,
+  prev: `<svg viewBox="0 0 24 24"><path d="M18 6l-8 6 8 6zM6 6v12"/></svg>`,
+  next: `<svg viewBox="0 0 24 24"><path d="M6 6l8 6-8 6zM18 6v12"/></svg>`,
   gear: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`,
   refresh: `<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>`,
   pause: `<svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zm8 0h4v16h-4z"/></svg>`,
@@ -309,27 +311,72 @@ function play(t, d, v, sub) {
   location.hash = `#/play/${d.id}/${v.n}`;
 }
 
+// The same subtitle choice for the next episode: the same language (and file or track inside), else the default.
+function sameSub(v, sub) {
+  if (sub === undefined) { const i = defaultSub(v.subs); return i >= 0 ? v.subs[i] : null; }
+  if (!sub) return null;
+  return v.subs.find(s => s.lang === sub.lang && !!s.inner === !!sub.inner && !s.forced)
+    || v.subs.find(s => s.lang === sub.lang && !s.forced) || null;
+}
+
+const epLabel = (d, v) => v.episode != null ? `S${v.season || d.season || "?"}E${String(v.episode).padStart(2, "0")}` : "";
+
+// A season's episodes in order (no extras): the player steps through these with Previous / Next.
+function episodeList(t, d) {
+  const main = d.videos.filter(x => !isExtra(x, d.videos));
+  return (isSeriesKind(t.kind) || main.some(x => x.episode != null)) && main.length > 1 ? main : [];
+}
+
 function renderPlayer(id, n) {
   const p = S.playing;
   if (!p || String(p.d.id) !== String(id) || p.v.n !== Number(n)) { history.back(); return; }
-  const { t, d, v, sub } = p;
-  const label = `${t.title}${v.episode != null ? ` · S${d.season || "?"}E${v.episode}` : ""}`;
+  const { t, d } = p;
+  const eps = p.local ? [] : episodeList(t, d);
   app.innerHTML = `<div class="player">
-    <div class="bar"><a class="icon-btn" href="javascript:history.back()" aria-label="Back">${ICON.back}</a><div class="t">${esc(label)}</div></div>
-    <video controls autoplay playsinline x-webkit-airplay="allow" preload="metadata" src="${esc(v.stream)}">
-      ${sub ? `<track kind="subtitles" src="${esc(sub.url)}" srclang="${esc(sub.lang)}" label="${esc(sub.label)}" default>` : ""}
-    </video></div>`;
-  const video = $("video", app), key = p.local ? `pos.${d.id}.${v.n}` : posKey(d.id, v.n);
-  if (sub && sub.inner && !sub.ready && !p.local) watchInnerSub(sub, $("track", video));
-  const saved = store.get(key, null);
-  let last = 0;
+    <div class="bar"><a class="icon-btn" href="javascript:history.back()" aria-label="Back">${ICON.back}</a><div class="t"></div>
+      ${eps.length ? `<button class="icon-btn" data-ep="-1" aria-label="Previous episode">${ICON.prev}</button>
+        <button class="icon-btn" data-ep="1" aria-label="Next episode">${ICON.next}</button>` : ""}</div>
+    <video controls autoplay playsinline x-webkit-airplay="allow" preload="metadata"></video></div>`;
+  const player = $(".player", app), video = $("video", app);
+  let cur = null, last = 0;
+  const clearBoxes = () => $$(".resume, .err, .upnext, .subnote", player).forEach(x => x.remove());
+  const at = () => eps.findIndex(x => x.n === cur.v.n);
+
+  // load an episode (or the film) into the same video element, so fullscreen and the controls stay
+  const load = (v, sub) => {
+    clearBoxes();
+    cur = { v, sub, key: p.local ? `pos.${d.id}.${v.n}` : posKey(d.id, v.n) };
+    cur.saved = store.get(cur.key, null);
+    S.playing = { ...p, v, sub };
+    if (location.hash !== `#/play/${d.id}/${v.n}`) history.replaceState(null, "", `#/play/${d.id}/${v.n}`);
+    $(".bar .t", player).textContent = `${t.title}${epLabel(d, v) ? ` · ${epLabel(d, v)}` : ""}`;
+    $$("track", video).forEach(x => x.remove());
+    video.src = v.stream;
+    if (sub) {
+      const tr = document.createElement("track");
+      Object.assign(tr, { kind: "subtitles", src: sub.url, srclang: sub.lang, label: sub.label, default: true });
+      video.appendChild(tr);
+      if (sub.inner && !sub.ready && !p.local) watchInnerSub(sub, tr);
+    }
+    last = 0;
+    const i = at();
+    $$("[data-ep]", player).forEach(b => b.disabled = i < 0 || !eps[i + Number(b.dataset.ep)]);
+    video.play().catch(() => {});
+  };
+  const step = dir => {
+    const i = at(), nx = i >= 0 ? eps[i + dir] : null;
+    if (nx) load(nx, sameSub(nx, cur.sub));
+  };
+  $$("[data-ep]", player).forEach(b => b.onclick = () => step(Number(b.dataset.ep)));
+
   video.addEventListener("loadedmetadata", () => {
+    const saved = cur.saved;
     if (saved && saved.t > 60 && saved.t < video.duration - 120) {
       video.pause();
       const box = document.createElement("div");
       box.className = "resume";
       box.innerHTML = `<button class="btn primary">${ICON.play}Resume from ${clock(saved.t)}</button><button class="btn">Start over</button>`;
-      $(".player", app).appendChild(box);
+      player.appendChild(box);
       const [r, s] = $$("button", box);
       r.onclick = () => { video.currentTime = saved.t; video.play(); box.remove(); };
       s.onclick = () => { video.play(); box.remove(); };
@@ -338,23 +385,49 @@ function renderPlayer(id, n) {
   video.addEventListener("timeupdate", () => {
     if (Math.abs(video.currentTime - last) < 5) return;
     last = video.currentTime;
-    if (video.duration && video.currentTime > video.duration - 90) localStorage.removeItem("cv." + key);
-    else store.set(key, { t: video.currentTime, d: video.duration, at: Date.now() });
+    if (video.duration && video.currentTime > video.duration - 90) localStorage.removeItem("cv." + cur.key);
+    else store.set(cur.key, { t: video.currentTime, d: video.duration, at: Date.now() });
+  });
+  // at the end of an episode: the next one starts in 10 s, unless cancelled
+  video.addEventListener("ended", () => {
+    const i = at(), nx = i >= 0 ? eps[i + 1] : null;
+    if (!nx) return;
+    const box = document.createElement("div");
+    box.className = "upnext";
+    let left = 10;
+    const draw = () => box.innerHTML = `<div class="faint">Next episode${left ? ` in ${left} s` : ""}</div>
+      <div class="nm">${esc(epLabel(d, nx))} ${esc(nx.name)}</div>
+      <div class="row"><button class="btn primary" data-go>${ICON.play}Play now</button><button class="btn" data-no>Cancel</button></div>`;
+    draw();
+    player.appendChild(box);
+    const tick = setInterval(() => {
+      if (!document.body.contains(box)) { clearInterval(tick); return; }
+      left--;
+      if (left <= 0) { clearInterval(tick); step(1); } else draw();
+    }, 1000);
+    box.onclick = e => {
+      if (e.target.closest("[data-go]")) { clearInterval(tick); step(1); }
+      else if (e.target.closest("[data-no]")) { clearInterval(tick); box.remove(); }
+    };
   });
   video.addEventListener("error", () => {
+    if (!video.getAttribute("src")) return;
+    const { v, sub } = cur;
     const box = document.createElement("div");
     box.className = "err";
     const local = p.local;
-    if (local && !navigator.canShare) { box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the downloaded file (${esc(v.format)}).</p>`; $(".player", app).appendChild(box); return; }
+    if (local && !navigator.canShare) { box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the downloaded file (${esc(v.format)}).</p>`; player.appendChild(box); return; }
     box.innerHTML = `<p>This ${IOS ? "iPhone" : "phone"} could not play the ${local ? "downloaded " : ""}file (${esc(v.format)}).</p><button class="btn primary">${ICON.vlc}${local ? "Open in…" : "Open in VLC"}</button>`;
-    $(".player", app).appendChild(box);
+    player.appendChild(box);
     $("button", box).onclick = () => local ? dlAction(local.key, "share") : openVlc(t, d, v, sub);
   });
   video.addEventListener("play", () => {
-    if (screen.orientation && document.fullscreenElement == null) {
-      video.requestFullscreen?.().then(() => screen.orientation.lock?.("landscape").catch(() => {})).catch(() => {});
+    // the whole player goes fullscreen (not just the video), so Previous / Next and "Next episode" stay visible
+    if (screen.orientation && document.fullscreenElement == null && player.requestFullscreen) {
+      player.requestFullscreen().then(() => screen.orientation.lock?.("landscape").catch(() => {})).catch(() => {});
     }
   }, { once: true });
+  load(p.v, p.sub);
 }
 
 // A subtitle track inside the video is read out of the file on first use (up to a minute or two for older

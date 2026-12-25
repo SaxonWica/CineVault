@@ -130,11 +130,21 @@ def item_videos(item, path):
         own = [v for v in videos if scanner.episode_info(os.path.basename(v))[0] in (season, None)]
         videos = own or videos
     out = []
+    # a season's episodes numbered without letters ("[SubsPlease] Show - 01 (720p)", "101 - Title"), read as a scan does
+    numbered = {}
+    if db.is_series(item.get("kind")) and is_dir:
+        by_dir = {}
+        for v in videos:
+            by_dir.setdefault(os.path.dirname(v), []).append(os.path.basename(v))
+        for d, names in by_dir.items():
+            numbered.update({os.path.join(d, n): se for n, se in scanner.numbered_episodes(names).items()})
     for v in sorted(videos, key=lambda p: p.lower()):
         stem = os.path.splitext(os.path.basename(v))[0].lower()
         mine = [os.path.basename(s) for s in subs
                 if os.path.dirname(s) == os.path.dirname(v) and os.path.basename(s).lower().startswith(stem)]
         season, episode = scanner.episode_info(os.path.basename(v))
+        if episode is None and v in numbered:
+            season, episode = numbered[v]
         try:
             size = os.path.getsize(v)
         except OSError:
@@ -152,7 +162,8 @@ def item_videos(item, path):
         return bool(EXTRA_RX.search(o["file"])) or bool(big) and (o["size"] or 0) < big * 0.2
     for o in out:
         o["extra"] = extra(o)
-    out.sort(key=lambda o: (o["extra"], o["file"].lower()))
+    # episodes in their order (season, then episode), the rest by name, extras last
+    out.sort(key=lambda o: (o["extra"], o["episode"] is None, o["season"] or 0, o["episode"] or 0, o["file"].lower()))
     return out
 
 

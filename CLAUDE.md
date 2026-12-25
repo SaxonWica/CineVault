@@ -460,6 +460,12 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   a season for VLC. VLC opens through an Android `intent://` with `S.title` / `S.subtitles_location`. Casting uses
   the Cast Web Sender SDK (only on https pages: Tailscale `tailscale serve` in front of the server); the Chromecast
   gets `http://<home address>:<port>` (`/api/m/config`, `stream.lan_addresses`, overridable in the page's settings).
+  A season lists each episode with its own Play / VLC / Cast; `item_videos` numbers fansub and "101 - Title" names
+  with `scanner.numbered_episodes` (series kinds only) and sorts episodes by season and episode. The player
+  (`renderPlayer`) has Previous / Next episode buttons (`episodeList`: the season's videos without extras) and at the
+  end of an episode offers the next one, starting it after 10 s unless cancelled; episodes load into the same video
+  element (fullscreen is on the whole `.player`, so the buttons stay visible), keep the subtitle language
+  (`sameSub`), and the address is replaced, so Back returns to the title.
   The list filters by kind, genre (from IMDb genres, with counts) and minimum IMDb rating; filters, sort and
   playback positions live in the phone's localStorage. Nothing is converted: what neither the phone nor the
   Chromecast plays goes to VLC.
