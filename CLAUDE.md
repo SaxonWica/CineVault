@@ -553,6 +553,13 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   shelf too (`NUMBERED_DATED_RX`, `_dated_name`), and a dated shelf of small videos (typical one under 300 MB,
   `SHORT_BYTES`) is kind `short` ("The Pink Panther Collection"). The fansub episode rule skips years ("Bionic Ever
   After - 1994").
+- Franchise folders (4TB-SERIES-A `Series\Mr. Bean`; `scanner._franchise_parts`, run by `series_entries`): a
+  sub-folder whose episodes repeat (season, episode) numbers found elsewhere in the folder and are whole seasons from E01
+  (`_is_run`; not "Family Guy\Xtras - ..." clips) is a series of its own, titled by its files' name before "S01E01"
+  when that differs ("Mr Bean The Animated Series"), else by the folder ("Handy Bean"); a sub-folder named like the show
+  itself ("TV Episodes", `MAIN_SHOW_DIR_RX`) stays the show. A films category inside ("Movies") gives film entries
+  without the franchise prefix ("Mr. Bean - Bean" -> "Bean"). Both get the franchise as collection. Specials gathered
+  from several folders that each count from E01 show a count ("24 episodes").
 - A film folder whose only sub-folders are `Extras` / `Specials` ("Hot Fuzz [2007]\\Extras") is one film, its size
   the whole folder: `has_season_subdirs` needs a numbered season; Extras / Specials only join a series that has one.
 - A folder with no video file under 100 MB (`scanner.NOT_A_TITLE_BYTES`) is not a title: the disk maker's "Seagate"

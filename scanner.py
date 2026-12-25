@@ -372,14 +372,100 @@ def _most_common(values):
     return max(set(values), key=values.count) if values else None
 
 
+# A sub-folder of a franchise folder that holds the show itself, not a spin-off: "Mr. Bean\\TV Episodes"
+MAIN_SHOW_DIR_RX = re.compile(r"(?i)^(?:the\s+)?(?:tv[ ._-]?|original[ ._-]|main[ ._-])?(?:episodes?|series|shows?)$")
+
+
+def _episode_pairs(path):
+    """The (season, episode) pairs of the episode-numbered videos under a folder, seasons 1 and up."""
+    pairs = set()
+    for root, dirs, files in os.walk(path, onerror=lambda e: None):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        for f in files:
+            if os.path.splitext(f)[1].lower() in VIDEO_EXT:
+                s, ep = episode_info(f)
+                if s and ep is not None:
+                    pairs.add((s, ep))
+    return pairs
+
+
+def _is_run(pairs):
+    """Whole seasons of a show: each season starts at E01 and has at least half of its episodes up to the last.
+    Not a few bonus clips numbered after the episodes they belong to ("Family Guy\\Xtras - ...": S08E17, S15E03)."""
+    seasons = {}
+    for s, ep in pairs:
+        seasons.setdefault(s, set()).add(ep)
+    return all(1 in eps and len(eps) * 2 >= max(eps) for eps in seasons.values())
+
+
+def _without_prefix(title, coll):
+    """"Mr. Bean - Bean" in the Mr. Bean folder is "Bean"."""
+    head, sep, rest = title.partition(" - ")
+    return rest.strip() if sep and rest.strip() and db.norm(head) == db.norm(coll) else title
+
+
+def _franchise_parts(path, title):
+    """Sub-folders of a series folder that are titles of their own, as in a franchise folder ("Mr. Bean"):
+    a spin-off whose episode numbers repeat those elsewhere in the folder ("Handy Bean" and "The Animated Series
+    S01-05" beside "TV Episodes", all starting at S01E01), and a category of films ("Movies"). Returns the paths
+    to leave out of this series and their entries."""
+    try:
+        dirs = [d for d in os.scandir(path) if d.is_dir() and d.name.lower() not in SKIP_DIRS and not d.name.startswith(".")]
+    except OSError:
+        return set(), []
+    subs = [d for d in dirs if season_of_dir(d.name) is None and not PART_DIR_RX.match(d.name)]
+    if not subs:
+        return set(), []
+    pairs = {d.path: _episode_pairs(d.path) for d in dirs}
+    loose = set()
+    for f in _listdir(path):
+        if f.is_file() and os.path.splitext(f.name)[1].lower() in VIDEO_EXT:
+            s, ep = episode_info(f.name)
+            if s and ep is not None:
+                loose.add((s, ep))
+    skip, out = set(), []
+    for d in subs:
+        mine = pairs[d.path]
+        elsewhere = loose.union(*(v for k, v in pairs.items() if k != d.path))
+        if len(mine) >= 3 and _is_run(mine) and not MAIN_SHOW_DIR_RX.match(d.name.strip()) and mine & elsewhere:
+            own = series_entries(d.path, d.name)
+            names = []
+            for x in own:        # the show's name in its files: what comes before "S01E01" / "[S01XE01]"
+                m = x.get("main_file") and (EP_SE_RX.search(x["main_file"]) or EP_DISC_RX.search(x["main_file"]))
+                if m and m.start():
+                    names.append(parse_name(x["main_file"][:m.start()].replace(".", " "))["title"])
+            files_title = re.sub(r"[\s\-_.\[(]+$", "", _most_common(names) or "").strip()
+            sub_title = files_title if files_title and db.norm(files_title) != db.norm(title) \
+                else (own[0]["title"] if own else d.name)
+            for x in own:
+                x["title"] = sub_title
+                x["collection"] = x.get("collection") or title
+            skip.add(d.path)
+            out.extend(own)
+        elif not mine and is_category(d.path, d.name):
+            films = []
+            for c in _listdir(d.path):
+                if c.name.lower() in SKIP_DIRS or c.name.startswith("."):
+                    continue
+                films.extend(_entries_of(c, lambda *_: None, CATEGORY_MAX_DEPTH))
+            for x in films:
+                x["title"] = _without_prefix(x["title"], title)
+                x["collection"] = x.get("collection") or title
+            if films:
+                skip.add(d.path)
+                out.extend(films)
+    return skip, out
+
+
 def series_entries(path, name):
-    """One entry per season found in a series folder."""
+    """One entry per season found in a series folder (plus the spin-offs and films of a franchise folder)."""
     title, year = _series_title_year(name)
     folder = parse_name(END_RX.sub(" ", name))
     single = season_of_dir(name)              # "Andor S01": files without a season are season 1
+    skip, extra = _franchise_parts(path, title)
     groups = {}
     for root, dirs, files in os.walk(path, onerror=lambda e: None):
-        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS and os.path.join(root, d) not in skip]
         rel = os.path.relpath(root, path)
         parts = [] if rel == "." else rel.split(os.sep)
         dir_season = next((season_of_dir(x) for x in reversed(parts) if season_of_dir(x) is not None), None)
@@ -424,12 +510,14 @@ def series_entries(path, name):
             "remark": folder["remark"] or _most_common(p["remark"] for p in parsed),
             "container": _most_common(os.path.splitext(n)[1][1:].upper() for n in g["names"]),
             "kind": "series", "season": label,
-            "episodes": _episodes_text(set() if label == "Extras" else g["eps"], g["videos"]),
+            # specials gathered from several folders that each count from E01 ("Comic Relief", "Commercials"): a count
+            "episodes": _episodes_text(set() if label == "Extras" or (season == 0 and len(g["dirs"]) > 1
+                                                                       and g["videos"] > len(g["eps"])) else g["eps"], g["videos"]),
             "collection": None, "main_file": min(g["names"], key=str.lower),
         })
     if len(out) == 1 and groups.get(None) and out[0]["season"] is None:
         out[0]["name"] = name
-    return out
+    return out + extra
 
 
 def _listdir(path):
