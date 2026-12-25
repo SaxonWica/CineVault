@@ -1014,3 +1014,8 @@ input.masked { -webkit-text-security: disc; text-security: disc; }
   45%  { transform: translate(calc(min(560px, 100cqw) * .58), -40px) rotate(var(--tilt)) scale(.9); }
   100% { transform: translate(40px, var(--lift)) rotate(calc(var(--tilt) * -1)); opacity: 0; } }
 .bk-progress.restore.running .bk-lid { transform: rotate(-40deg) translateY(-10px); }
+/* Delete drive: move its titles, or delete them with it */
+.del-choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; cursor: pointer; }
+.del-choice:has(input[name=how]:checked) { border-color: rgba(var(--accent-rgb), .6); background: rgba(var(--accent-rgb), .06); }
+.del-choice > input { margin-top: 3px; }
+.del-choice .faint { font-size: 13px; margin-top: 2px; }

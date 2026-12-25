@@ -91,6 +91,9 @@ There is no build step and no test suite. Python 3.14, Flask, openpyxl, requests
   the same version (1080p vs 720p) are duplicates, as the user wants. A copy not matched yet takes the IMDb id
   of a matched copy with the same norm title and year (`GKEY_WITH`/`GKEY_JOIN`), so a newly scanned drive pairs up. The page (`#/duplicates?drive=<label>`) is a
   card on Extra tools, not in the sidebar; the drive filter keeps titles with a copy on that drive.
+- Deleting a drive that holds titles (`deleteDrive`, `DELETE /api/drives/<label>`) offers two choices: move them to
+  another drive (`?move_to=`), or delete them with it (`?with_items=1`, `delete_items`; needs a tick; answers
+  `removed_items`). Neither touches the disk. Without either the server answers 409.
 - Deleting an item only removes the catalogue entry, never files on disk. The one exception is Duplicates (cards view)
   → "Delete files…" (`/api/items/<id>/delete_files?keep=` / POST, `local_only`, `filedelete.py`): shown when that copy
   and another are on connected drives; the server re-checks that the kept copy is on disk, the target is not a disk

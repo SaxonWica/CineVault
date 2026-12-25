@@ -506,17 +506,45 @@ function deleteDrive(d) {
       .catch(e => toast(e.message, "err"));
     return;
   }
+  const n = fmtInt(d.items);
   const m = modal(`
     <div class="modal-body">
       <h2>Delete ${esc(d.label)}</h2>
-      <p class="muted" style="margin:8px 0 16px">${esc(d.label)} still holds ${fmtInt(d.items)} titles. Choose the drive they are on now, and they are moved there before ${esc(d.label)} is deleted.
+      <p class="muted" style="margin:8px 0 14px">${esc(d.label)} still holds ${n} titles. What should happen to them?
       If the drive is just out of use, mark it Retired or Failed in Edit instead. That keeps its history.</p>
-      <div class="field"><label>Move its titles to</label><input type="text" name="target" list="dl-del" placeholder="Drive label">
-        <datalist id="dl-del">${driveOptions(d.label)}</datalist></div>
+      <label class="del-choice"><input type="radio" name="how" value="move" checked>
+        <div><b>Move them to another drive</b><div class="faint">The titles are now on another drive: they move there, then ${esc(d.label)} is deleted.</div>
+          <div class="field" style="margin-top:8px"><input type="text" name="target" list="dl-del" placeholder="Drive label">
+          <datalist id="dl-del">${driveOptions(d.label)}</datalist></div></div></label>
+      <label class="del-choice"><input type="radio" name="how" value="drop">
+        <div><b>Delete them with the drive</b><div class="faint">The ${n} titles are removed from the catalogue together with ${esc(d.label)}
+          (their IMDb info stays for other copies). Nothing on the disk itself is touched. Copies on other drives are kept.</div>
+          <label class="inline" style="margin-top:8px"><input type="checkbox" name="sure"> Yes, remove ${n} titles from the catalogue</label></div></label>
     </div>
     <div class="modal-foot"><button class="btn" data-act="cancel">Cancel</button><button class="btn danger" data-act="go">Move titles and delete</button></div>`, { narrow: true });
+  const how = () => $("[name=how]:checked", m.el).value;
+  const sync = () => {
+    const drop = how() === "drop";
+    $("[data-act=go]", m.el).textContent = drop ? `Delete ${d.label} and its ${n} titles` : "Move titles and delete";
+    $("[name=target]", m.el).disabled = drop;
+    $("[name=sure]", m.el).disabled = !drop;
+  };
+  m.el.addEventListener("change", sync);
+  $("[name=target]", m.el).addEventListener("focus", () => { $("[name=how][value=move]", m.el).checked = true; sync(); });
+  sync();
   m.on("cancel", m.close);
   m.on("go", async b => {
+    if (how() === "drop") {
+      if (!$("[name=sure]", m.el).checked) return toast(`Tick the box to remove the ${n} titles`, "err");
+      b.disabled = true;
+      try {
+        const r = await api(`/api/drives/${encodeURIComponent(d.label)}?with_items=1`, { method: "DELETE" });
+        m.close();
+        toast(`Deleted ${d.label} and its ${fmtInt(r.removed_items)} titles from the catalogue.`, "ok");
+        afterDriveDelete();
+      } catch (e) { toast(e.message, "err"); b.disabled = false; }
+      return;
+    }
     const target = $("[name=target]", m.el).value.trim();
     if (!target) return toast("Choose where the titles go", "err");
     b.disabled = true;

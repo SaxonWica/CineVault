@@ -558,18 +558,25 @@ def move_drive_contents(label):
 
 @app.delete("/api/drives/<label>")
 def delete_drive(label):
-    """Delete a drive. With ?move_to=X its items move to X; otherwise it must be empty."""
+    """Delete a drive. With ?move_to=X its items move to X; with ?with_items=1 its items are removed from the
+    catalogue too (only the catalogue: nothing on the disk is touched); otherwise it must be empty."""
     move_to = request.args.get("move_to")
+    with_items = request.args.get("with_items") == "1"
+    removed = 0
     with db.connect() as conn:
         if not conn.execute("SELECT 1 FROM drives WHERE label = ?", (label,)).fetchone():
             abort(404)
         if move_to:
             _move_contents(conn, label, move_to)
+        elif with_items:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM items WHERE drive = ?", (label,))]
+            for k in range(0, len(ids), 500):
+                removed += delete_items(conn, ids[k:k + 500])
         n = conn.execute("SELECT COUNT(*) FROM items WHERE drive = ?", (label,)).fetchone()[0]
         if n:
-            abort(409, f"{label} still holds {n} items. Move them to another drive first.")
+            abort(409, f"{label} still holds {n} items. Move them to another drive first, or delete them with it.")
         conn.execute("DELETE FROM drives WHERE label = ?", (label,))
-    return "", 204
+    return jsonify({"deleted": label, "removed_items": removed})
 
 
 @app.post("/api/discs/delete_all")
